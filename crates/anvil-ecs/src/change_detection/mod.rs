@@ -1,11 +1,9 @@
 //! Types that detect when their internal data mutate.
 
-mod maybe_location;
 mod params;
 mod tick;
 mod traits;
 
-pub use maybe_location::MaybeLocation;
 pub use params::*;
 pub use tick::*;
 pub use traits::{DetectChanges, DetectChangesMut};

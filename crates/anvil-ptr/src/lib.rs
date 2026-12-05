@@ -1,6 +1,7 @@
 //! Untyped pointers with alignment and ownership encoded in the type: `Ptr`, `PtrMut`, `OwningPtr`, `MovingPtr`.
 #![no_std]
-#![expect(unsafe_code, reason = "Raw pointers are inherently unsafe.")]
+#[cfg(test)]
+extern crate std;
 
 use core::{
     cell::UnsafeCell,
@@ -782,8 +783,6 @@ impl<'a, T> ThinSlicePtr<'a, T> {
     }
 }
 
-impl<'a, T> ThinSlicePtr<'a, UnsafeCell<T>> {}
-
 impl<'a, T> Clone for ThinSlicePtr<'a, T> {
     fn clone(&self) -> Self {
         *self
@@ -953,7 +952,6 @@ macro_rules! deconstruct_moving_ptr {
         // - `mem::forget` is called on `self` immediately after these calls
         // - Each field is distinct, since otherwise the block of code above would fail compilation
         $(let $pattern = unsafe { ptr.move_field(|f| &raw mut (*f).$field_index) };)*
-        #[expect(clippy::mem_forget, reason = "`deconstruct_moving_ptr` needs to forget the `MovingPtr` due to its safety requirements.")]
         ::core::mem::forget(ptr);
     };
     ({ let MaybeUninit::<tuple> { $($field_index:tt: $pattern:pat),* $(,)? } = $ptr:expr ;}) => {
@@ -978,7 +976,9 @@ macro_rules! deconstruct_moving_ptr {
         // - `mem::forget` is called on `self` immediately after these calls
         // - Each field is distinct, since otherwise the block of code above would fail compilation
         $(let $pattern = unsafe { ptr.move_maybe_uninit_field(|f| &raw mut (*f).$field_index) };)*
-        #[expect(clippy::mem_forget, reason = "`deconstruct_moving_ptr` needs to forget the `MovingPtr` due to its safety requirements.")]
         ::core::mem::forget(ptr);
     };
 }
+
+#[cfg(test)]
+mod tests;

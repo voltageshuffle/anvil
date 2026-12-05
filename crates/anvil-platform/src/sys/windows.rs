@@ -1,5 +1,9 @@
 //! Win32 declarations this crate calls (kernel32 and the synchronization import library).
-#![allow(non_snake_case, clippy::upper_case_acronyms)]
+#![allow(
+    non_snake_case,
+    clippy::upper_case_acronyms,
+    reason = "Win32 names as documented"
+)]
 
 use core::ffi::c_void;
 
@@ -166,17 +170,13 @@ unsafe extern "system" {
         data: *mut WIN32_FILE_ATTRIBUTE_DATA,
     ) -> BOOL;
     pub fn GetEnvironmentVariableW(name: *const u16, buf: *mut u16, size: DWORD) -> DWORD;
-    pub fn GetEnvironmentStringsW() -> *mut u16;
-    pub fn FreeEnvironmentStringsW(block: *mut u16) -> BOOL;
     pub fn GetCommandLineW() -> *const u16;
     pub fn LocalFree(mem: *mut c_void) -> *mut c_void;
     pub fn GetModuleFileNameW(module: HANDLE, buf: *mut u16, size: DWORD) -> DWORD;
     pub fn GetCurrentDirectoryW(size: DWORD, buf: *mut u16) -> DWORD;
-    pub fn GetTempPathW(size: DWORD, buf: *mut u16) -> DWORD;
     pub fn ExitProcess(code: DWORD) -> !;
     pub fn TerminateProcess(process: HANDLE, code: DWORD) -> BOOL;
     pub fn GetCurrentProcess() -> HANDLE;
-    pub fn GetCurrentProcessId() -> DWORD;
     pub fn GetStdHandle(which: DWORD) -> HANDLE;
     pub fn GetSystemTimePreciseAsFileTime(out: *mut FILETIME);
 }
@@ -186,11 +186,10 @@ unsafe extern "system" {
     pub fn CommandLineToArgvW(cmd: *const u16, argc: *mut i32) -> *mut *mut u16;
 }
 
-// The C runtime (the allocator's heap and Lua's C code share it); `libc` links `msvcrt` for the rest.
+// The C runtime behind the allocator; `libc` links `msvcrt` for the rest.
 #[link(name = "msvcrt")]
 unsafe extern "C" {
     pub fn _aligned_malloc(size: usize, align: usize) -> *mut c_void;
-    pub fn _aligned_realloc(ptr: *mut c_void, size: usize, align: usize) -> *mut c_void;
     pub fn _aligned_free(ptr: *mut c_void);
 }
 

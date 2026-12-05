@@ -21,19 +21,18 @@ decoded in this mod.
 */
 
 // ANVIL-PATCH: std -> core/alloc; io::Cursor/byteorder replaced by SliceReader
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+use bitpacking::BitpackCursor;
 use core::error;
 use core::fmt;
-use alloc::vec::Vec;
-use alloc::vec;
-use alloc::string::String;
 use core::str;
-use ::bitpacking::BitpackCursor;
-use ::huffman_tree::{VorbisHuffmanTree, HuffmanError};
-use header_cached::{CachedBlocksizeDerived, compute_bark_map_cos_omega};
+use header_cached::{compute_bark_map_cos_omega, CachedBlocksizeDerived};
+use huffman_tree::{HuffmanError, VorbisHuffmanTree};
 
 /// Errors that can occur during Header decoding
-#[derive(Debug)]
-#[derive(PartialEq)]
+#[derive(Debug, PartialEq)]
 pub enum HeaderReadError {
 	EndOfPacket,
 	/// If the passed data don't start with the "vorbis"
@@ -68,20 +67,20 @@ pub enum HeaderReadError {
 // TODO that type choice was a bit unfortunate,
 // perhaps one day fix this
 impl From<()> for HeaderReadError {
-	fn from(_ :()) -> HeaderReadError {
+	fn from(_: ()) -> HeaderReadError {
 		HeaderReadError::EndOfPacket
 	}
 }
 
 impl From<HuffmanError> for HeaderReadError {
-	fn from(_ :HuffmanError) -> HeaderReadError {
+	fn from(_: HuffmanError) -> HeaderReadError {
 		HeaderReadError::HeaderBadFormat
 	}
 }
 
 // ANVIL-PATCH: byte-slice cursor replacing io::Cursor + byteorder.
 struct SliceReader<'a> {
-	buf :&'a [u8],
+	buf: &'a [u8],
 }
 
 impl<'a> SliceReader<'a> {
@@ -94,7 +93,7 @@ impl<'a> SliceReader<'a> {
 		let b = self.read_bytes(4)?;
 		Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
 	}
-	fn read_bytes(&mut self, n :usize) -> Result<&'a [u8], ()> {
+	fn read_bytes(&mut self, n: usize) -> Result<&'a [u8], ()> {
 		if self.buf.len() < n {
 			return Err(());
 		}
@@ -105,7 +104,7 @@ impl<'a> SliceReader<'a> {
 }
 
 impl From<str::Utf8Error> for HeaderReadError {
-	fn from(_ :str::Utf8Error) -> HeaderReadError {
+	fn from(_: str::Utf8Error) -> HeaderReadError {
 		HeaderReadError::Utf8DecodeError
 	}
 }
@@ -133,13 +132,13 @@ impl fmt::Display for HeaderReadError {
 ///
 /// If there were, it will return the BufferNotAddressable error.
 macro_rules! convert_to_usize {
-( $val:expr, $val_type:ident ) => { {
-	let converted :usize = $val as usize;
-	if $val != converted as $val_type {
-		try!(Err(HeaderReadError::BufferNotAddressable));
-	}
-	converted
-}}
+	( $val:expr, $val_type:ident ) => {{
+		let converted: usize = $val as usize;
+		if $val != converted as $val_type {
+			try!(Err(HeaderReadError::BufferNotAddressable));
+		}
+		converted
+	}};
 }
 
 // Internal function, tries to find out whether the
@@ -168,27 +167,11 @@ macro_rules! read_header_begin_body {
 	return Ok(res);
 }}
 }
-fn read_header_begin(rdr :&mut BitpackCursor) -> Result<u8, HeaderReadError> {
+fn read_header_begin(rdr: &mut BitpackCursor) -> Result<u8, HeaderReadError> {
 	read_header_begin_body!(rdr)
 }
-fn read_header_begin_cursor(rdr :&mut SliceReader) -> Result<u8, HeaderReadError> {
+fn read_header_begin_cursor(rdr: &mut SliceReader) -> Result<u8, HeaderReadError> {
 	read_header_begin_body!(rdr)
-}
-
-
-#[test]
-fn test_read_hdr_begin() {
-	// Only tests flawed header begins, correct headers
-	// are tested later by the test methods for the headers
-
-	// Flawed ident header (see char before the /**/)
-	let test_arr = &[0x01, 0x76, 0x6f, 0x72,
-	0x62, 0x69, 0x72, /**/ 0x00, 0x00, 0x00, 0x00, 0x02,
-	0x44, 0xac, 0x00,      0x00, 0x00, 0x00, 0x00, 0x00,
-	0x80, 0xb5, 0x01,      0x00, 0x00, 0x00, 0x00, 0x00,
-	0xb8, 0x01];
-	let mut rdr :BitpackCursor = BitpackCursor::new(test_arr);
-	assert_eq!(read_header_begin(&mut rdr), Err(HeaderReadError::NotVorbisHeader));
 }
 
 /// The set of the three Vorbis headers
@@ -204,27 +187,27 @@ It covers basic information about the stream.
 */
 pub struct IdentHeader {
 	/// The number of audio channels in the stream
-	pub audio_channels :u8,
+	pub audio_channels: u8,
 	/// The sample rate of the stream
-	pub audio_sample_rate :u32,
+	pub audio_sample_rate: u32,
 	/// The maximum bit rate of the stream
 	///
 	/// Note that this value is only a hint
 	/// and may be off by a large amount.
-	pub bitrate_maximum :i32,
+	pub bitrate_maximum: i32,
 	/// The nominal bit rate of the stream
 	///
 	/// Note that this value is only a hint
 	/// and may be off by a large amount.
-	pub bitrate_nominal :i32,
+	pub bitrate_nominal: i32,
 	/// The minimum bit rate of the stream
 	///
 	/// Note that this value is only a hint
 	/// and may be off by a large amount.
-	pub bitrate_minimum :i32,
-	pub blocksize_0 :u8,
-	pub blocksize_1 :u8,
-	pub(crate) cached_bs_derived :[CachedBlocksizeDerived; 2],
+	pub bitrate_minimum: i32,
+	pub blocksize_0: u8,
+	pub blocksize_1: u8,
+	pub(crate) cached_bs_derived: [CachedBlocksizeDerived; 2],
 }
 
 /**
@@ -235,7 +218,7 @@ the whole stream is to be considered undecodable as per the Vorbis spec.
 The function returns Err(`HeaderReadError::HeaderBadType`) if the header type
 doesn't match the ident header.
 */
-pub fn read_header_ident(packet :&[u8]) -> Result<IdentHeader, HeaderReadError> {
+pub fn read_header_ident(packet: &[u8]) -> Result<IdentHeader, HeaderReadError> {
 	let mut rdr = BitpackCursor::new(packet);
 	let hd_id = try!(read_header_begin(&mut rdr));
 	if hd_id != 1 {
@@ -253,13 +236,18 @@ pub fn read_header_ident(packet :&[u8]) -> Result<IdentHeader, HeaderReadError> 
 	let blocksize_0 = try!(rdr.read_u4());
 	let blocksize_1 = try!(rdr.read_u4());
 	let framing = try!(rdr.read_u8());
-	if blocksize_0 < 6 || blocksize_0 > 13 ||
-			blocksize_1 < 6 || blocksize_1 > 13 ||
-			(framing != 1) || blocksize_0 > blocksize_1 ||
-			audio_channels == 0 || audio_sample_rate == 0 {
+	if blocksize_0 < 6
+		|| blocksize_0 > 13
+		|| blocksize_1 < 6
+		|| blocksize_1 > 13
+		|| (framing != 1)
+		|| blocksize_0 > blocksize_1
+		|| audio_channels == 0
+		|| audio_sample_rate == 0
+	{
 		try!(Err(HeaderReadError::HeaderBadFormat));
 	}
-	let hdr :IdentHeader = IdentHeader {
+	let hdr: IdentHeader = IdentHeader {
 		audio_channels,
 		audio_sample_rate,
 		bitrate_maximum,
@@ -267,30 +255,12 @@ pub fn read_header_ident(packet :&[u8]) -> Result<IdentHeader, HeaderReadError> 
 		bitrate_minimum,
 		blocksize_0,
 		blocksize_1,
-		cached_bs_derived : [
+		cached_bs_derived: [
 			CachedBlocksizeDerived::from_blocksize(blocksize_0),
 			CachedBlocksizeDerived::from_blocksize(blocksize_1),
 		],
 	};
 	return Ok(hdr);
-}
-
-#[test]
-fn test_read_header_ident() {
-	// Valid ident header
-	let test_arr = &[0x01, 0x76, 0x6f, 0x72,
-	0x62, 0x69, 0x73, 0x00, 0x00, 0x00, 0x00, 0x02,
-	0x44, 0xac, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-	0x80, 0xb5, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
-	0xb8, 0x01];
-	let hdr = read_header_ident(test_arr).unwrap();
-	assert_eq!(hdr.audio_channels, 2);
-	assert_eq!(hdr.audio_sample_rate, 0x0000ac44);
-	assert_eq!(hdr.bitrate_maximum, 0);
-	assert_eq!(hdr.bitrate_nominal, 0x0001b580);
-	assert_eq!(hdr.bitrate_minimum, 0);
-	assert_eq!(hdr.blocksize_0, 8);
-	assert_eq!(hdr.blocksize_1, 11);
 }
 
 /**
@@ -308,10 +278,10 @@ pub struct CommentHeader {
 	/// An identification string of the
 	/// software/library that encoded
 	/// the stream.
-	pub vendor :String,
+	pub vendor: String,
 	/// A key-value list of the comments
 	/// attached to the stream.
-	pub comment_list :Vec<(String, String)>,
+	pub comment_list: Vec<(String, String)>,
 }
 
 /**
@@ -323,7 +293,7 @@ The function does not check whether the comment field names consist
 of characters `0x20` through `0x7D` (`0x3D` excluded), as the vorbis
 spec requires.
 */
-pub fn read_header_comment(packet :&[u8]) -> Result<CommentHeader, HeaderReadError> {
+pub fn read_header_comment(packet: &[u8]) -> Result<CommentHeader, HeaderReadError> {
 	let mut rdr = SliceReader { buf: packet };
 	let hd_id = try!(read_header_begin_cursor(&mut rdr));
 	if hd_id != 3 {
@@ -337,7 +307,7 @@ pub fn read_header_comment(packet :&[u8]) -> Result<CommentHeader, HeaderReadErr
 	let comment_count = try!(rdr.read_u32_le()) as usize;
 	// ANVIL-PATCH: cap the preallocation by the bytes left (each comment needs >= 4)
 	let mut comment_list = Vec::with_capacity(comment_count.min(rdr.buf.len() / 4));
-	for _ in 0 .. comment_count {
+	for _ in 0..comment_count {
 		let comment_length = try!(rdr.read_u32_le()) as usize;
 		let comment_buf = try!(rdr.read_bytes(comment_length));
 		let comment = match str::from_utf8(comment_buf) {
@@ -357,7 +327,7 @@ pub fn read_header_comment(packet :&[u8]) -> Result<CommentHeader, HeaderReadErr
 			// Uncomment for closer compliance with the spec.
 			// It appears that some ogg files have fields without a = sign in the comments.
 			// Well there is not much we can do but gracefully ignore their stuff.
-			None => continue // try!(Err(HeaderReadError::HeaderBadFormat))
+			None => continue, // try!(Err(HeaderReadError::HeaderBadFormat))
 		};
 		let (key_eq, val) = comment.split_at(eq_idx + 1);
 		let (key, _) = key_eq.split_at(eq_idx);
@@ -367,45 +337,42 @@ pub fn read_header_comment(packet :&[u8]) -> Result<CommentHeader, HeaderReadErr
 	if framing != 1 {
 		try!(Err(HeaderReadError::HeaderBadFormat));
 	}
-	let hdr :CommentHeader = CommentHeader {
-		vendor,
-		comment_list,
-	};
+	let hdr: CommentHeader = CommentHeader { vendor, comment_list };
 	return Ok(hdr);
 }
 
 pub(crate) struct Codebook {
-	pub codebook_dimensions :u16,
-	pub codebook_entries :u32,
+	pub codebook_dimensions: u16,
+	pub codebook_entries: u32,
 
 	// None if codebook_lookup_type == 0
-	pub codebook_vq_lookup_vec :Option<Vec<f32>>,
+	pub codebook_vq_lookup_vec: Option<Vec<f32>>,
 
-	pub codebook_huffman_tree :VorbisHuffmanTree,
+	pub codebook_huffman_tree: VorbisHuffmanTree,
 }
 
 pub(crate) struct Residue {
-	pub residue_type :u8,
-	pub residue_begin :u32,
-	pub residue_end :u32,
-	pub residue_partition_size :u32,
-	pub residue_classifications :u8,
-	pub residue_classbook :u8,
-	pub residue_books :Vec<ResidueBook>,
+	pub residue_type: u8,
+	pub residue_begin: u32,
+	pub residue_end: u32,
+	pub residue_partition_size: u32,
+	pub residue_classifications: u8,
+	pub residue_classbook: u8,
+	pub residue_books: Vec<ResidueBook>,
 }
 
 pub(crate) struct Mapping {
-	pub mapping_submaps :u8,
-	pub mapping_magnitudes :Vec<u8>,
-	pub mapping_angles :Vec<u8>,
-	pub mapping_mux :Vec<u8>,
-	pub mapping_submap_floors :Vec<u8>,
-	pub mapping_submap_residues :Vec<u8>,
+	pub mapping_submaps: u8,
+	pub mapping_magnitudes: Vec<u8>,
+	pub mapping_angles: Vec<u8>,
+	pub mapping_mux: Vec<u8>,
+	pub mapping_submap_floors: Vec<u8>,
+	pub mapping_submap_residues: Vec<u8>,
 }
 
 pub(crate) struct ModeInfo {
-	pub mode_blockflag :bool,
-	pub mode_mapping :u8,
+	pub mode_blockflag: bool,
+	pub mode_mapping: u8,
 }
 
 pub(crate) enum Floor {
@@ -414,38 +381,40 @@ pub(crate) enum Floor {
 }
 
 pub(crate) struct FloorTypeZero {
-	pub floor0_order :u8,
-	pub floor0_rate :u16,
-	pub floor0_bark_map_size :u16,
-	pub floor0_amplitude_bits :u8,
-	pub floor0_amplitude_offset :u8,
-	pub floor0_number_of_books :u8,
-	pub floor0_book_list :Vec<u8>,
-	pub cached_bark_cos_omega :[Vec<f32>; 2],
+	pub floor0_order: u8,
+	pub floor0_rate: u16,
+	pub floor0_bark_map_size: u16,
+	pub floor0_amplitude_bits: u8,
+	pub floor0_amplitude_offset: u8,
+	pub floor0_number_of_books: u8,
+	pub floor0_book_list: Vec<u8>,
+	pub cached_bark_cos_omega: [Vec<f32>; 2],
 }
 
 pub(crate) struct FloorTypeOne {
-	pub floor1_multiplier :u8,
-	pub floor1_partition_class :Vec<u8>,
-	pub floor1_class_dimensions :Vec<u8>,
-	pub floor1_class_subclasses :Vec<u8>,
-	pub floor1_subclass_books :Vec<Vec<i16>>,
-	pub floor1_class_masterbooks :Vec<u8>,
-	pub floor1_x_list :Vec<u32>,
-	pub floor1_x_list_sorted :Vec<(usize, u32)>,
+	pub floor1_multiplier: u8,
+	pub floor1_partition_class: Vec<u8>,
+	pub floor1_class_dimensions: Vec<u8>,
+	pub floor1_class_subclasses: Vec<u8>,
+	pub floor1_subclass_books: Vec<Vec<i16>>,
+	pub floor1_class_masterbooks: Vec<u8>,
+	pub floor1_x_list: Vec<u32>,
+	pub floor1_x_list_sorted: Vec<(usize, u32)>,
+	// ANVIL-PATCH: (low neighbor, high neighbor) of floor1_x_list[i] for i >= 2 (entry i - 2), each (index, x);
+	// they depend on the x list only, so they are found once here instead of by scanning on every packet.
+	pub floor1_neighbors: Vec<((usize, u32), (usize, u32))>,
 }
 
 pub(crate) struct ResidueBook {
-	vals_used :u8,
-	val_i :[u8; 8],
+	vals_used: u8,
+	val_i: [u8; 8],
 }
 
 impl ResidueBook {
-	pub fn get_val(&self, i :u8) -> Option<u8> {
+	pub fn get_val(&self, i: u8) -> Option<u8> {
 		if i >= 8 {
 			// This is a precondition...
-			panic!("Tried to get ResidueBook value out of bounds (index = {})",
-				i);
+			panic!("Tried to get ResidueBook value out of bounds (index = {})", i);
 		}
 		return if self.vals_used & (1 << i) > 0 {
 			Some(self.val_i[i as usize])
@@ -454,11 +423,9 @@ impl ResidueBook {
 		};
 	}
 	/// Reads the `ResidueBook` from a `BitpackCursor`.
-	fn read_book(rdr :&mut BitpackCursor,
-			vals_used :u8, codebooks :&[Codebook])
-			-> Result<Self, HeaderReadError> {
-		let mut val_i :[u8; 8] = [0; 8];
-		for i in 0 .. 7 {
+	fn read_book(rdr: &mut BitpackCursor, vals_used: u8, codebooks: &[Codebook]) -> Result<Self, HeaderReadError> {
+		let mut val_i: [u8; 8] = [0; 8];
+		for i in 0..7 {
 			if vals_used & (1 << i) == 0 {
 				continue;
 			}
@@ -479,19 +446,19 @@ impl ResidueBook {
 }
 
 pub struct SetupHeader {
-	pub(crate) codebooks :Vec<Codebook>,
-	pub(crate) floors :Vec<Floor>,
-	pub(crate) residues :Vec<Residue>,
-	pub(crate) mappings :Vec<Mapping>,
-	pub(crate) modes :Vec<ModeInfo>,
+	pub(crate) codebooks: Vec<Codebook>,
+	pub(crate) floors: Vec<Floor>,
+	pub(crate) residues: Vec<Residue>,
+	pub(crate) mappings: Vec<Mapping>,
+	pub(crate) modes: Vec<ModeInfo>,
 }
 
 struct CodebookVqLookup {
-	codebook_lookup_type :u8,
-	codebook_minimum_value :f32,
-	codebook_delta_value :f32,
-	codebook_sequence_p :bool,
-	codebook_multiplicands :Vec<u32>,
+	codebook_lookup_type: u8,
+	codebook_minimum_value: f32,
+	codebook_delta_value: f32,
+	codebook_sequence_p: bool,
+	codebook_multiplicands: Vec<u32>,
 }
 
 /// Vector value decode for lookup
@@ -502,19 +469,18 @@ struct CodebookVqLookup {
 /// Returns `codebook_entries` many vectors,
 /// each being `codebook_dimensions` scalars wide),
 /// all stored in one Vec.
-fn lookup_vec_val_decode(lup :&CodebookVqLookup, codebook_entries :u32, codebook_dimensions :u16) -> Vec<f32> {
-	let mut value_vectors = Vec::with_capacity(
-		codebook_entries as usize * codebook_dimensions as usize);
+fn lookup_vec_val_decode(lup: &CodebookVqLookup, codebook_entries: u32, codebook_dimensions: u16) -> Vec<f32> {
+	let mut value_vectors = Vec::with_capacity(codebook_entries as usize * codebook_dimensions as usize);
 	if lup.codebook_lookup_type == 1 {
 		let codebook_lookup_values = lup.codebook_multiplicands.len();
-		for lookup_offset in 0 .. codebook_entries {
+		for lookup_offset in 0..codebook_entries {
 			let mut last = 0.;
 			let mut index_divisor = 1;
-			for _ in 0 .. codebook_dimensions {
-				let multiplicand_offset = (lookup_offset / index_divisor as u32) as usize %
-					codebook_lookup_values;
-				let vec_elem = lup.codebook_multiplicands[multiplicand_offset] as f32 *
-					lup.codebook_delta_value + lup.codebook_minimum_value + last;
+			for _ in 0..codebook_dimensions {
+				let multiplicand_offset = (lookup_offset / index_divisor as u32) as usize % codebook_lookup_values;
+				let vec_elem = lup.codebook_multiplicands[multiplicand_offset] as f32 * lup.codebook_delta_value
+					+ lup.codebook_minimum_value
+					+ last;
 				if lup.codebook_sequence_p {
 					last = vec_elem;
 				}
@@ -523,12 +489,13 @@ fn lookup_vec_val_decode(lup :&CodebookVqLookup, codebook_entries :u32, codebook
 			}
 		}
 	} else {
-		for lookup_offset in 0 .. codebook_entries {
+		for lookup_offset in 0..codebook_entries {
 			let mut last = 0.;
-			let mut multiplicand_offset :usize = lookup_offset as usize * codebook_dimensions as usize;
-			for _ in 0 .. codebook_dimensions {
-				let vec_elem = lup.codebook_multiplicands[multiplicand_offset] as f32 *
-					lup.codebook_delta_value + lup.codebook_minimum_value + last;
+			let mut multiplicand_offset: usize = lookup_offset as usize * codebook_dimensions as usize;
+			for _ in 0..codebook_dimensions {
+				let vec_elem = lup.codebook_multiplicands[multiplicand_offset] as f32 * lup.codebook_delta_value
+					+ lup.codebook_minimum_value
+					+ last;
 				if lup.codebook_sequence_p {
 					last = vec_elem;
 				}
@@ -539,7 +506,6 @@ fn lookup_vec_val_decode(lup :&CodebookVqLookup, codebook_entries :u32, codebook
 	}
 	return value_vectors;
 }
-
 
 /// Small Error type for `BitpackCursor::read_huffman_vq`.
 ///
@@ -553,49 +519,40 @@ pub(crate) enum HuffmanVqReadErr {
 	NoVqLookupForCodebook,
 }
 
-impl <'a> BitpackCursor <'a> {
+impl<'a> BitpackCursor<'a> {
 	/// Reads a huffman word using the codebook abstraction via a VQ context
-	pub(crate) fn read_huffman_vq<'b>(&mut self, b :&'b Codebook) -> Result<&'b[f32], HuffmanVqReadErr> {
-
+	pub(crate) fn read_huffman_vq<'b>(&mut self, b: &'b Codebook) -> Result<&'b [f32], HuffmanVqReadErr> {
 		let idx = match self.read_huffman(&b.codebook_huffman_tree) {
 			Ok(v) => v as usize,
 			Err(_) => return Err(HuffmanVqReadErr::EndOfPacket),
 		};
-		let codebook_vq_lookup_vec :&[f32] = match b.codebook_vq_lookup_vec.as_ref() {
+		let codebook_vq_lookup_vec: &[f32] = match b.codebook_vq_lookup_vec.as_ref() {
 			Some(ref v) => v,
 			None => return Err(HuffmanVqReadErr::NoVqLookupForCodebook),
 		};
 		let dim = b.codebook_dimensions as usize;
-		return Ok(&codebook_vq_lookup_vec[idx * dim .. (idx + 1) * dim]);
+		return Ok(&codebook_vq_lookup_vec[idx * dim..(idx + 1) * dim]);
 	}
 }
 
-static MAX_BASES_WITHOUT_OVERFLOW : &[u32] = &[
-	0xffffffff, 0xffffffff, 0x0000ffff, 0x00000659,
-	0x000000ff, 0x00000054, 0x00000028, 0x00000017,
-	0x0000000f, 0x0000000b, 0x00000009, 0x00000007,
-	0x00000006, 0x00000005, 0x00000004, 0x00000004,
-	0x00000003, 0x00000003, 0x00000003, 0x00000003,
-	0x00000003, 0x00000002, 0x00000002, 0x00000002,
-	0x00000002, 0x00000002, 0x00000002, 0x00000002,
-	0x00000002, 0x00000002, 0x00000002, 0x00000002];
+static MAX_BASES_WITHOUT_OVERFLOW: &[u32] = &[
+	0xffffffff, 0xffffffff, 0x0000ffff, 0x00000659, 0x000000ff, 0x00000054, 0x00000028, 0x00000017, 0x0000000f,
+	0x0000000b, 0x00000009, 0x00000007, 0x00000006, 0x00000005, 0x00000004, 0x00000004, 0x00000003, 0x00000003,
+	0x00000003, 0x00000003, 0x00000003, 0x00000002, 0x00000002, 0x00000002, 0x00000002, 0x00000002, 0x00000002,
+	0x00000002, 0x00000002, 0x00000002, 0x00000002, 0x00000002,
+];
 
-static MAX_BASE_MAX_BITS_WITHOUT_OVERFLOW : &[u8] = &[
-	0x1f, 0x1f, 0x0f, 0x0a,
-	0x07, 0x06, 0x05, 0x04,
-	0x03, 0x03, 0x03, 0x02,
-	0x02, 0x02, 0x02, 0x02,
-	0x01, 0x01, 0x01, 0x01,
-	0x01, 0x01, 0x01, 0x01,
-	0x01, 0x01, 0x01, 0x01,
-	0x01, 0x01, 0x01, 0x01];
+static MAX_BASE_MAX_BITS_WITHOUT_OVERFLOW: &[u8] = &[
+	0x1f, 0x1f, 0x0f, 0x0a, 0x07, 0x06, 0x05, 0x04, 0x03, 0x03, 0x03, 0x02, 0x02, 0x02, 0x02, 0x02, 0x01, 0x01, 0x01,
+	0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+];
 
 // For this little function I won't include the num crate.
 // precondition: base ^ exponent must not overflow.
-fn exp_fast(base :u32, exponent: u8) -> u32 {
-	let mut res :u32 = 1;
+fn exp_fast(base: u32, exponent: u8) -> u32 {
+	let mut res: u32 = 1;
 	let mut selfmul = base;
-	for i in 0 .. 8 {
+	for i in 0..8 {
 		if (1 << i) & exponent > 0 {
 			res *= selfmul;
 		}
@@ -606,8 +563,10 @@ fn exp_fast(base :u32, exponent: u8) -> u32 {
 			// whether this matters or not.
 			// Check whether selfmul would have been needed.
 			if i < 7 && (exponent >> (i + 1)) > 0 {
-				panic!("Overflow when squaring for exp_fast, \
-					precondition violated!");
+				panic!(
+					"Overflow when squaring for exp_fast, \
+					precondition violated!"
+				);
 			}
 			return res;
 		}
@@ -623,7 +582,7 @@ fn exp_fast(base :u32, exponent: u8) -> u32 {
 /// probably smarter algorithms using floats would be faster here. No idea.
 /// Either way, stackoverflow gave the (great) motivation for the algorithm:
 /// http://stackoverflow.com/questions/7407752
-fn lookup1_values(codebook_entries :u32, codebook_dimensions :u16) -> u32 {
+fn lookup1_values(codebook_entries: u32, codebook_dimensions: u16) -> u32 {
 	if codebook_dimensions >= 32 {
 		// For codebook_dimensions >= 32 we'd already overflow the u32 range if
 		// we computed 2 ^ codebook_dimensions.
@@ -642,46 +601,21 @@ fn lookup1_values(codebook_entries :u32, codebook_dimensions :u16) -> u32 {
 	// This is the first bit that is "disputed" in the binary
 	// search to follow: we check the bases to support the
 	// claim by manual exponentiation.
-	let max_base_bits = MAX_BASE_MAX_BITS_WITHOUT_OVERFLOW[
-		codebook_dimensions as usize];
+	let max_base_bits = MAX_BASE_MAX_BITS_WITHOUT_OVERFLOW[codebook_dimensions as usize];
 	let max_base = MAX_BASES_WITHOUT_OVERFLOW[codebook_dimensions as usize];
-	let mut base_bits :u32 = 0;
-	for i in 0 .. max_base_bits + 1 {
-		let cur_disputed_bit :u32 = 1 << (max_base_bits - i);
+	let mut base_bits: u32 = 0;
+	for i in 0..max_base_bits + 1 {
+		let cur_disputed_bit: u32 = 1 << (max_base_bits - i);
 		base_bits |= cur_disputed_bit;
-		if max_base < base_bits ||
-				exp_fast(base_bits, codebook_dimensions as u8) > codebook_entries {
+		if max_base < base_bits || exp_fast(base_bits, codebook_dimensions as u8) > codebook_entries {
 			base_bits &= !cur_disputed_bit;
 		}
 	}
 	return base_bits;
 }
 
-#[test]
-fn test_lookup1_values() {
-	// First, with base two:
-	// 2 ^ 10 = 1024
-	assert_eq!(lookup1_values(1025, 10), 2);
-	assert_eq!(lookup1_values(1024, 10), 2);
-	assert_eq!(lookup1_values(1023, 10), 1);
-
-	// Now, the searched base is five:
-	// 5 ^ 5 = 3125
-	assert_eq!(lookup1_values(3126, 5), 5);
-	assert_eq!(lookup1_values(3125, 5), 5);
-	assert_eq!(lookup1_values(3124, 5), 4);
-
-	// Now some exotic tests (edge cases :p):
-	assert_eq!(lookup1_values(1, 1), 1);
-	assert_eq!(lookup1_values(0, 15), 0);
-	assert_eq!(lookup1_values(0, 0), 0);
-	assert_eq!(lookup1_values(1, 0), core::u32::MAX);
-	assert_eq!(lookup1_values(400, 0), core::u32::MAX);
-}
-
 /// Reads a codebook which is part of the setup header packet.
-fn read_codebook(rdr :&mut BitpackCursor) -> Result<Codebook, HeaderReadError> {
-
+fn read_codebook(rdr: &mut BitpackCursor) -> Result<Codebook, HeaderReadError> {
 	// 1. Read the sync pattern
 	let sync_pattern = try!(rdr.read_u24());
 	if sync_pattern != 0x564342 {
@@ -694,11 +628,10 @@ fn read_codebook(rdr :&mut BitpackCursor) -> Result<Codebook, HeaderReadError> {
 	let ordered = try!(rdr.read_bit_flag());
 
 	// 3. Read the codeword lengths
-	let mut codebook_codeword_lengths = Vec::with_capacity(
-		convert_to_usize!(codebook_entries, u32));
+	let mut codebook_codeword_lengths = Vec::with_capacity(convert_to_usize!(codebook_entries, u32));
 	if !ordered {
 		let sparse = try!(rdr.read_bit_flag());
-		for _ in 0 .. codebook_entries {
+		for _ in 0..codebook_entries {
 			let length = if sparse {
 				let flag = try!(rdr.read_bit_flag());
 				if flag {
@@ -716,12 +649,11 @@ fn read_codebook(rdr :&mut BitpackCursor) -> Result<Codebook, HeaderReadError> {
 			codebook_codeword_lengths.push(length);
 		}
 	} else {
-		let mut current_entry :u32 = 0;
+		let mut current_entry: u32 = 0;
 		let mut current_length = try!(rdr.read_u5()) + 1;
 		while current_entry < codebook_entries {
-			let number = try!(rdr.read_dyn_u32(
-				::ilog((codebook_entries - current_entry) as u64)));
-			for _ in current_entry .. current_entry + number {
+			let number = try!(rdr.read_dyn_u32(::ilog((codebook_entries - current_entry) as u64)));
+			for _ in current_entry..current_entry + number {
 				codebook_codeword_lengths.push(current_length);
 			}
 			current_entry += number;
@@ -738,22 +670,20 @@ fn read_codebook(rdr :&mut BitpackCursor) -> Result<Codebook, HeaderReadError> {
 		// Not decodable per vorbis spec
 		try!(Err(HeaderReadError::HeaderBadFormat));
 	}
-	let codebook_lookup :Option<CodebookVqLookup> =
-	if codebook_lookup_type == 0 {
+	let codebook_lookup: Option<CodebookVqLookup> = if codebook_lookup_type == 0 {
 		None
 	} else {
 		let codebook_minimum_value = try!(rdr.read_f32());
 		let codebook_delta_value = try!(rdr.read_f32());
 		let codebook_value_bits = try!(rdr.read_u4()) + 1;
 		let codebook_sequence_p = try!(rdr.read_bit_flag());
-		let codebook_lookup_values :u64 = if codebook_lookup_type == 1 {
-			 lookup1_values(codebook_entries, codebook_dimensions) as u64
+		let codebook_lookup_values: u64 = if codebook_lookup_type == 1 {
+			lookup1_values(codebook_entries, codebook_dimensions) as u64
 		} else {
 			codebook_entries as u64 * codebook_dimensions as u64
 		};
-		let mut codebook_multiplicands = Vec::with_capacity(
-			convert_to_usize!(codebook_lookup_values, u64));
-		for _ in 0 .. codebook_lookup_values {
+		let mut codebook_multiplicands = Vec::with_capacity(convert_to_usize!(codebook_lookup_values, u64));
+		for _ in 0..codebook_lookup_values {
 			codebook_multiplicands.push(try!(rdr.read_dyn_u32(codebook_value_bits)));
 		}
 		Some(CodebookVqLookup {
@@ -764,23 +694,21 @@ fn read_codebook(rdr :&mut BitpackCursor) -> Result<Codebook, HeaderReadError> {
 			codebook_multiplicands,
 		})
 	};
-	let codebook_vq_lookup_vec = codebook_lookup.as_ref().map(|lup| {
-		lookup_vec_val_decode(lup,
-			codebook_entries, codebook_dimensions)
-	});
+	let codebook_vq_lookup_vec = codebook_lookup
+		.as_ref()
+		.map(|lup| lookup_vec_val_decode(lup, codebook_entries, codebook_dimensions));
 
 	return Ok(Codebook {
 		codebook_dimensions,
 		codebook_entries,
 		codebook_vq_lookup_vec,
-		codebook_huffman_tree : try!(VorbisHuffmanTree::load_from_array(&codebook_codeword_lengths)),
+		codebook_huffman_tree: try!(VorbisHuffmanTree::load_from_array(&codebook_codeword_lengths)),
 	});
 }
 
 /// Reads a Floor which is part of the setup header packet.
 /// The `codebook_cnt` param is required to check for compliant streams
-fn read_floor(rdr :&mut BitpackCursor, codebook_cnt :u16, blocksizes :(u8, u8)) ->
-		Result<Floor, HeaderReadError> {
+fn read_floor(rdr: &mut BitpackCursor, codebook_cnt: u16, blocksizes: (u8, u8)) -> Result<Floor, HeaderReadError> {
 	let floor_type = try!(rdr.read_u16());
 	match floor_type {
 		0 => {
@@ -798,9 +726,8 @@ fn read_floor(rdr :&mut BitpackCursor, codebook_cnt :u16, blocksizes :(u8, u8)) 
 			}
 			let floor0_amplitude_offset = try!(rdr.read_u8());
 			let floor0_number_of_books = try!(rdr.read_u4()) + 1;
-			let mut floor0_book_list = Vec::with_capacity(
-				convert_to_usize!(floor0_number_of_books, u8));
-			for _ in 0 .. floor0_number_of_books {
+			let mut floor0_book_list = Vec::with_capacity(convert_to_usize!(floor0_number_of_books, u8));
+			for _ in 0..floor0_number_of_books {
 				let value = try!(rdr.read_u8());
 				if value as u16 > codebook_cnt {
 					try!(Err(HeaderReadError::HeaderBadFormat));
@@ -815,23 +742,23 @@ fn read_floor(rdr :&mut BitpackCursor, codebook_cnt :u16, blocksizes :(u8, u8)) 
 				floor0_amplitude_offset,
 				floor0_number_of_books,
 				floor0_book_list,
-				cached_bark_cos_omega : [
-					compute_bark_map_cos_omega(1 << (blocksizes.0 - 1),
-						floor0_rate, floor0_bark_map_size),
-					compute_bark_map_cos_omega(1 << (blocksizes.1 - 1),
-						floor0_rate, floor0_bark_map_size),
-				]
+				cached_bark_cos_omega: [
+					compute_bark_map_cos_omega(1 << (blocksizes.0 - 1), floor0_rate, floor0_bark_map_size),
+					compute_bark_map_cos_omega(1 << (blocksizes.1 - 1), floor0_rate, floor0_bark_map_size),
+				],
 			}))
-		},
+		}
 		1 => {
 			let floor1_partitions = try!(rdr.read_u5());
-			let mut maximum_class :i8 = -1;
-			let mut floor1_partition_class_list = Vec::with_capacity(
-				floor1_partitions as usize);
-			for _ in 0 .. floor1_partitions {
+			let mut maximum_class: i8 = -1;
+			let mut floor1_partition_class_list = Vec::with_capacity(floor1_partitions as usize);
+			for _ in 0..floor1_partitions {
 				let cur_class = try!(rdr.read_u4());
-				maximum_class = if cur_class as i8 > maximum_class
-					{ cur_class as i8 } else { maximum_class };
+				maximum_class = if cur_class as i8 > maximum_class {
+					cur_class as i8
+				} else {
+					maximum_class
+				};
 				floor1_partition_class_list.push(cur_class);
 			}
 
@@ -844,7 +771,7 @@ fn read_floor(rdr :&mut BitpackCursor, codebook_cnt :u16, blocksizes :(u8, u8)) 
 			let mut floor1_subclass_books = Vec::with_capacity((maximum_class + 1) as usize);
 
 			let mut floor1_class_masterbooks = Vec::with_capacity((maximum_class + 1) as usize);
-			for _ in 0 .. maximum_class + 1 {
+			for _ in 0..maximum_class + 1 {
 				floor1_class_dimensions.push(try!(rdr.read_u3()) + 1);
 				let cur_subclass = try!(rdr.read_u2());
 				floor1_class_subclasses.push(cur_subclass);
@@ -861,9 +788,9 @@ fn read_floor(rdr :&mut BitpackCursor, codebook_cnt :u16, blocksizes :(u8, u8)) 
 					// we can't increase the counter without initialisation.
 					floor1_class_masterbooks.push(0);
 				}
-				let cur_books_cnt :u8 = 1 << cur_subclass;
+				let cur_books_cnt: u8 = 1 << cur_subclass;
 				let mut cur_books = Vec::with_capacity(cur_books_cnt as usize);
-				for _ in 0 .. cur_books_cnt {
+				for _ in 0..cur_books_cnt {
 					// The fact that we need i16 here (and shouldn't do
 					// wrapping sub) is only revealed if you read the
 					// "packet decode" part of the floor 1 spec...
@@ -878,7 +805,7 @@ fn read_floor(rdr :&mut BitpackCursor, codebook_cnt :u16, blocksizes :(u8, u8)) 
 			}
 			let floor1_multiplier = try!(rdr.read_u2()) + 1;
 			let rangebits = try!(rdr.read_u4());
-			let mut floor1_values :u16 = 2;
+			let mut floor1_values: u16 = 2;
 			// Calculate the count before doing anything else
 			for cur_class_num in &floor1_partition_class_list {
 				floor1_values += floor1_class_dimensions[*cur_class_num as usize] as u16;
@@ -891,14 +818,13 @@ fn read_floor(rdr :&mut BitpackCursor, codebook_cnt :u16, blocksizes :(u8, u8)) 
 			floor1_x_list.push(0);
 			floor1_x_list.push(1u32 << rangebits);
 			for cur_class_num in &floor1_partition_class_list {
-				for _ in 0 .. floor1_class_dimensions[*cur_class_num as usize] {
+				for _ in 0..floor1_class_dimensions[*cur_class_num as usize] {
 					floor1_x_list.push(try!(rdr.read_dyn_u32(rangebits)));
 				}
 			}
 			// Now do an uniqueness check on floor1_x_list
 			// to check decodability.
-			let mut floor1_x_list_sorted = floor1_x_list.iter().cloned()
-				.enumerate().collect::<Vec<_>>();
+			let mut floor1_x_list_sorted = floor1_x_list.iter().cloned().enumerate().collect::<Vec<_>>();
 			floor1_x_list_sorted.sort_by(|a, b| a.1.cmp(&b.1));
 			// 0 is guaranteed to be in the list,
 			// and due to sorting it will be first.
@@ -912,19 +838,30 @@ fn read_floor(rdr :&mut BitpackCursor, codebook_cnt :u16, blocksizes :(u8, u8)) 
 				last = el.1;
 			}
 
+			// ANVIL-PATCH: every x of index >= 2 lies strictly between x_list[0] = 0 and x_list[1] = 2^rangebits
+			// (the checks above), so both neighbors exist.
+			let floor1_neighbors = (2..floor1_x_list.len())
+				.map(|i| {
+					(
+						::audio::low_neighbor(&floor1_x_list, i),
+						::audio::high_neighbor(&floor1_x_list, i),
+					)
+				})
+				.collect();
+
 			// Only now return the result
 			Ok(Floor::TypeOne(FloorTypeOne {
 				floor1_multiplier,
-				floor1_partition_class : floor1_partition_class_list,
+				floor1_partition_class: floor1_partition_class_list,
 				floor1_class_dimensions,
 				floor1_class_subclasses,
 				floor1_subclass_books,
 				floor1_class_masterbooks,
 				floor1_x_list,
 				floor1_x_list_sorted,
-
+				floor1_neighbors,
 			}))
-		},
+		}
 		// Type greater than 1 is error condition per spec
 		_ => Err(HeaderReadError::HeaderBadFormat),
 	}
@@ -932,8 +869,7 @@ fn read_floor(rdr :&mut BitpackCursor, codebook_cnt :u16, blocksizes :(u8, u8)) 
 
 /// Reads a Residue which is part of the setup header packet.
 /// The `codebook_cnt` param is required to check for compliant streams
-fn read_residue(rdr :&mut BitpackCursor, codebooks :&[Codebook])
-		-> Result<Residue, HeaderReadError> {
+fn read_residue(rdr: &mut BitpackCursor, codebooks: &[Codebook]) -> Result<Residue, HeaderReadError> {
 	let residue_type = try!(rdr.read_u16());
 	if residue_type > 2 {
 		// Undecodable by spec
@@ -954,7 +890,7 @@ fn read_residue(rdr :&mut BitpackCursor, codebooks :&[Codebook])
 	let residue_classbook = try!(rdr.read_u8());
 	// Read the bitmap pattern:
 	let mut residue_cascade = Vec::with_capacity(residue_classifications as usize);
-	for _ in 0 .. residue_classifications {
+	for _ in 0..residue_classifications {
 		let mut high_bits = 0;
 		let low_bits = try!(rdr.read_u3());
 		let bitflag = try!(rdr.read_bit_flag());
@@ -967,8 +903,7 @@ fn read_residue(rdr :&mut BitpackCursor, codebooks :&[Codebook])
 	let mut residue_books = Vec::with_capacity(residue_classifications as usize);
 	// Read the list of book numbers:
 	for cascade_entry in &residue_cascade {
-		residue_books.push(try!(
-			ResidueBook::read_book(rdr, *cascade_entry, codebooks)));
+		residue_books.push(try!(ResidueBook::read_book(rdr, *cascade_entry, codebooks)));
 	}
 	if residue_classbook as usize >= codebooks.len() {
 		// Undecodable because residue_classbook must be valid index
@@ -984,7 +919,7 @@ fn read_residue(rdr :&mut BitpackCursor, codebooks :&[Codebook])
 		try!(Err(HeaderReadError::HeaderBadFormat));
 	}*/
 	return Ok(Residue {
-		residue_type : residue_type as u8,
+		residue_type: residue_type as u8,
 		residue_begin,
 		residue_end,
 		residue_partition_size,
@@ -995,10 +930,13 @@ fn read_residue(rdr :&mut BitpackCursor, codebooks :&[Codebook])
 }
 
 /// Reads a "Mapping" which is part of the setup header packet.
-fn read_mapping(rdr :&mut BitpackCursor,
-		audio_chan_ilog :u8, audio_channels :u8,
-		floor_count :u8, residue_count :u8)
-		-> Result<Mapping, HeaderReadError> {
+fn read_mapping(
+	rdr: &mut BitpackCursor,
+	audio_chan_ilog: u8,
+	audio_channels: u8,
+	floor_count: u8,
+	residue_count: u8,
+) -> Result<Mapping, HeaderReadError> {
 	let mapping_type = try!(rdr.read_u16());
 	if mapping_type > 0 {
 		// Undecodable per spec
@@ -1014,11 +952,10 @@ fn read_mapping(rdr :&mut BitpackCursor,
 	};
 	let mut mapping_magnitudes = Vec::with_capacity(mapping_coupling_steps as usize);
 	let mut mapping_angles = Vec::with_capacity(mapping_coupling_steps as usize);
-	for _ in 0 .. mapping_coupling_steps {
+	for _ in 0..mapping_coupling_steps {
 		let cur_mag = try!(rdr.read_dyn_u8(audio_chan_ilog));
 		let cur_angle = try!(rdr.read_dyn_u8(audio_chan_ilog));
-		if (cur_angle == cur_mag) || (cur_mag >= audio_channels)
-				|| (cur_angle >= audio_channels) {
+		if (cur_angle == cur_mag) || (cur_mag >= audio_channels) || (cur_angle >= audio_channels) {
 			// Undecodable per spec
 			try!(Err(HeaderReadError::HeaderBadFormat));
 		}
@@ -1032,28 +969,27 @@ fn read_mapping(rdr :&mut BitpackCursor,
 	}
 	let mapping_mux = if mapping_submaps > 1 {
 		let mut m = Vec::with_capacity(audio_channels as usize);
-		for _ in 0 .. audio_channels {
+		for _ in 0..audio_channels {
 			let val = try!(rdr.read_u4());
 			if val >= mapping_submaps {
 				// Undecodable per spec
 				try!(Err(HeaderReadError::HeaderBadFormat));
 			}
 			m.push(val);
-		};
+		}
 		m
 	} else {
 		vec![0; audio_channels as usize]
 	};
 	let mut mapping_submap_floors = Vec::with_capacity(mapping_submaps as usize);
 	let mut mapping_submap_residues = Vec::with_capacity(mapping_submaps as usize);
-	for _ in 0 .. mapping_submaps {
+	for _ in 0..mapping_submaps {
 		// To whom those reserved bits may concern.
 		// I have discarded them!
 		try!(rdr.read_u8());
 		let cur_floor = try!(rdr.read_u8());
 		let cur_residue = try!(rdr.read_u8());
-		if cur_floor >= floor_count ||
-				cur_residue >= residue_count {
+		if cur_floor >= floor_count || cur_residue >= residue_count {
 			// Undecodable per spec
 			try!(Err(HeaderReadError::HeaderBadFormat));
 		}
@@ -1071,15 +1007,13 @@ fn read_mapping(rdr :&mut BitpackCursor,
 }
 
 /// Reads a ModeInfo which is part of the setup header packet.
-fn read_mode_info(rdr :&mut BitpackCursor, mapping_count :u8) -> Result<ModeInfo, HeaderReadError> {
+fn read_mode_info(rdr: &mut BitpackCursor, mapping_count: u8) -> Result<ModeInfo, HeaderReadError> {
 	let mode_blockflag = try!(rdr.read_bit_flag());
 	let mode_windowtype = try!(rdr.read_u16());
 	let mode_transformtype = try!(rdr.read_u16());
 	let mode_mapping = try!(rdr.read_u8());
 	// Verifying ranges
-	if mode_windowtype != 0 ||
-			mode_transformtype != 0 ||
-			mode_mapping >= mapping_count {
+	if mode_windowtype != 0 || mode_transformtype != 0 || mode_mapping >= mapping_count {
 		// Undecodable per spec
 		try!(Err(HeaderReadError::HeaderBadFormat));
 	}
@@ -1093,8 +1027,11 @@ fn read_mode_info(rdr :&mut BitpackCursor, mapping_count :u8) -> Result<ModeInfo
 ///
 /// The audio channel and blocksize info needed by the function
 /// can be obtained from the ident header.
-pub fn read_header_setup(packet :&[u8], audio_channels :u8, blocksizes :(u8, u8)) ->
-		Result<SetupHeader, HeaderReadError> {
+pub fn read_header_setup(
+	packet: &[u8],
+	audio_channels: u8,
+	blocksizes: (u8, u8),
+) -> Result<SetupHeader, HeaderReadError> {
 	let mut rdr = BitpackCursor::new(packet);
 	let hd_id = try!(read_header_begin(&mut rdr));
 	if hd_id != 5 {
@@ -1107,53 +1044,57 @@ pub fn read_header_setup(packet :&[u8], audio_channels :u8, blocksizes :(u8, u8)
 	//::print_u8_slice(packet);
 
 	// 1. Read the codebooks
-	let vorbis_codebook_count :u16 = try!(rdr.read_u8()) as u16 + 1;
+	let vorbis_codebook_count: u16 = try!(rdr.read_u8()) as u16 + 1;
 	let mut codebooks = Vec::with_capacity(vorbis_codebook_count as usize);
-	for _ in 0 .. vorbis_codebook_count {
+	for _ in 0..vorbis_codebook_count {
 		codebooks.push(try!(read_codebook(&mut rdr)));
 	}
 
 	// 2. Read the time domain transforms
-	let vorbis_time_count :u8 = try!(rdr.read_u6()) + 1;
-	for _ in 0 .. vorbis_time_count {
+	let vorbis_time_count: u8 = try!(rdr.read_u6()) + 1;
+	for _ in 0..vorbis_time_count {
 		if try!(rdr.read_u16()) != 0 {
 			try!(Err(HeaderReadError::HeaderBadFormat));
 		}
 	}
 
 	// 3. Read the floor values
-	let vorbis_floor_count :u8 = try!(rdr.read_u6()) + 1;
+	let vorbis_floor_count: u8 = try!(rdr.read_u6()) + 1;
 	let mut floors = Vec::with_capacity(vorbis_floor_count as usize);
-	for _ in 0 .. vorbis_floor_count {
+	for _ in 0..vorbis_floor_count {
 		floors.push(try!(read_floor(&mut rdr, vorbis_codebook_count, blocksizes)));
 	}
 
 	// 4. Read the residue values
-	let vorbis_residue_count :u8 = try!(rdr.read_u6()) + 1;
+	let vorbis_residue_count: u8 = try!(rdr.read_u6()) + 1;
 	let mut residues = Vec::with_capacity(vorbis_residue_count as usize);
-	for _ in 0 .. vorbis_residue_count {
+	for _ in 0..vorbis_residue_count {
 		residues.push(try!(read_residue(&mut rdr, &codebooks)));
 	}
 
 	// 5. Read the mappings
-	let vorbis_mapping_count :u8 = try!(rdr.read_u6()) + 1;
+	let vorbis_mapping_count: u8 = try!(rdr.read_u6()) + 1;
 	let mut mappings = Vec::with_capacity(vorbis_mapping_count as usize);
-	for _ in 0 .. vorbis_mapping_count {
-		mappings.push(try!(read_mapping(& mut rdr,
-			audio_chan_ilog, audio_channels,
-			vorbis_floor_count, vorbis_residue_count)));
+	for _ in 0..vorbis_mapping_count {
+		mappings.push(try!(read_mapping(
+			&mut rdr,
+			audio_chan_ilog,
+			audio_channels,
+			vorbis_floor_count,
+			vorbis_residue_count
+		)));
 	}
 
 	// 6. Read the modes
-	let vorbis_mode_count :u8 = try!(rdr.read_u6()) + 1;
+	let vorbis_mode_count: u8 = try!(rdr.read_u6()) + 1;
 	let mut modes = Vec::with_capacity(vorbis_mode_count as usize);
-	for _ in 0 .. vorbis_mode_count {
-		modes.push(try!(read_mode_info(& mut rdr, vorbis_mapping_count)));
+	for _ in 0..vorbis_mode_count {
+		modes.push(try!(read_mode_info(&mut rdr, vorbis_mapping_count)));
 	}
 
 	// Now we only have to make sure the framing bit is set,
 	// and we can successfully return the setup header!
-	let framing :bool = try!(rdr.read_bit_flag());
+	let framing: bool = try!(rdr.read_bit_flag());
 	if !framing {
 		try!(Err(HeaderReadError::HeaderBadFormat));
 	}

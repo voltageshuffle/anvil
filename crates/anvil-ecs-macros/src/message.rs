@@ -1,4 +1,4 @@
-use anvil_macro_utils::fq_std::{FQSend, FQSync};
+use crate::fq_std::{FQSend, FQSync};
 use proc_macro::TokenStream;
 use quote::quote;
 use syn::{DeriveInput, Path, parse_macro_input, parse_quote};

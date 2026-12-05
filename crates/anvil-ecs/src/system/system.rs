@@ -16,9 +16,7 @@ use crate::{
 };
 
 use alloc::{boxed::Box, vec::Vec};
-use core::any::{Any, TypeId};
-
-use super::SystemParamValidationError;
+use core::any::TypeId;
 
 bitflags! {
     /// Bitflags representing system states and requirements.
@@ -30,17 +28,8 @@ bitflags! {
         const DEFERRED       = 1 << 2;
     }
 }
-/// An ECS system that can be added to a [`Schedule`](crate::schedule::Schedule)
-///
-/// Systems are functions with all arguments implementing
-/// [`SystemParam`](crate::system::SystemParam).
-///
-/// Systems are added to an application using `App::add_systems(Update, my_system)`
-/// or similar methods, and will generally run once per pass of the main loop.
-///
-/// Systems are executed in parallel, in opportunistic order; data access is managed automatically.
-/// It's possible to specify explicit execution order between specific systems,
-/// see [`IntoScheduleConfigs`](crate::schedule::IntoScheduleConfigs).
+/// An ECS system that can be added to a [`Schedule`](crate::schedule::Schedule): usually a function whose arguments
+/// are all [`SystemParam`](crate::system::SystemParam)s. Data access is managed automatically.
 #[diagnostic::on_unimplemented(message = "`{Self}` is not a system", label = "invalid system")]
 pub trait System: Send + Sync + 'static {
     /// The system's input.
@@ -71,33 +60,22 @@ pub trait System: Send + Sync + 'static {
         self.flags().intersects(SystemStateFlags::DEFERRED)
     }
 
-    /// Runs the system with the given input in the world. Unlike [`System::run`], this function
-    /// can be called in parallel with other systems and may break Rust's aliasing rules
-    /// if used incorrectly, making it unsafe to call.
-    ///
-    /// Unlike [`System::run`], this will not apply deferred parameters, which must be independently
-    /// applied by calling [`System::apply_deferred`] at later point in time.
+    /// Runs the system with the given input in the world; unlike [`System::run`] it may run in parallel with other
+    /// systems and does not apply deferred parameters (call [`System::apply_deferred`] later).
     ///
     /// # Safety
     ///
-    /// - The caller must ensure that [`world`](UnsafeWorldCell) has permission to access any world data
-    ///   registered in the access returned from [`System::initialize`]. There must be no conflicting
-    ///   simultaneous accesses while the system is running.
-    /// - If [`System::initialize`] returns [`SystemAccess::Exclusive`], then it
-    ///   must be valid to call [`UnsafeWorldCell::world_mut`] on `world`.
+    /// - [`world`](UnsafeWorldCell) must have permission to access the data registered in the access returned from
+    ///   [`System::initialize`], with no conflicting simultaneous accesses while the system runs.
+    /// - If that access is [`SystemAccess::Exclusive`], [`UnsafeWorldCell::world_mut`] must be valid on `world`.
     unsafe fn run_unsafe(
         &mut self,
         input: SystemIn<'_, Self>,
         world: UnsafeWorldCell,
     ) -> Result<Self::Out, RunSystemError>;
 
-    /// Runs the system with the given input in the world.
-    ///
-    /// For [read-only](ReadOnlySystem) systems, see [`run_readonly`], which can be called using `&World`.
-    ///
-    /// Unlike [`System::run_unsafe`], this will apply deferred parameters *immediately*.
-    ///
-    /// [`run_readonly`]: ReadOnlySystem::run_readonly
+    /// Runs the system with the given input in the world, applying deferred parameters immediately
+    /// (see [`ReadOnlySystem::run_readonly`] for read-only systems).
     fn run(
         &mut self,
         input: SystemIn<'_, Self>,
@@ -108,9 +86,7 @@ pub trait System: Send + Sync + 'static {
         Ok(ret)
     }
 
-    /// Runs the system with the given input in the world.
-    ///
-    /// [`run_readonly`]: ReadOnlySystem::run_readonly
+    /// Like [`System::run`], without applying deferred parameters.
     fn run_without_applying_deferred(
         &mut self,
         input: SystemIn<'_, Self>,
@@ -122,29 +98,19 @@ pub trait System: Send + Sync + 'static {
         unsafe { self.run_unsafe(input, world_cell) }
     }
 
-    /// Applies any [`Deferred`](crate::system::Deferred) system parameters (or other system buffers) of this system to the world.
-    ///
-    /// This is where [`Commands`](crate::system::Commands) get applied.
+    /// Applies the system's [`Deferred`](crate::system::Deferred) buffers (e.g. [`Commands`](crate::system::Commands)) to the world.
     fn apply_deferred(&mut self, world: &mut World);
 
-    /// Enqueues any [`Deferred`](crate::system::Deferred) system parameters (or other system buffers)
-    /// of this system into the world's command buffer.
+    /// Enqueues the system's [`Deferred`](crate::system::Deferred) buffers into the world's command buffer.
     fn queue_deferred(&mut self, world: DeferredWorld);
 
-    /// Initialize the system.
-    ///
-    /// Returns a [`SystemAccess`] with the access required to run the system.
+    /// Initializes the system and returns the [`SystemAccess`] it requires.
     fn initialize(&mut self, _world: &mut World) -> SystemAccess;
 
-    /// Checks any [`Tick`]s stored on this system and wraps their value if they get too old.
-    ///
-    /// This method must be called periodically to ensure that change detection behaves correctly.
-    /// When using the engine's default configuration, this will be called for you as needed.
+    /// Wraps any stored [`Tick`]s that got too old; called periodically by the engine.
     fn check_change_tick(&mut self, check: CheckChangeTicks);
 
     /// Returns the system's default [system sets](crate::schedule::SystemSet).
-    ///
-    /// Each system will create a default system set that contains the system.
     fn default_system_sets(&self) -> Vec<InternedSystemSet> {
         Vec::new()
     }
@@ -153,36 +119,21 @@ pub trait System: Send + Sync + 'static {
     fn get_last_run(&self) -> Tick;
 
     /// Overwrites the tick indicating the last time this system ran.
-    ///
-    /// # Warning
-    /// This is a complex and error-prone operation, that can have unexpected consequences on any system relying on this code.
-    /// However, it can be an essential escape hatch when, for example,
-    /// you are trying to synchronize representations using change detection and need to avoid infinite recursion.
     fn set_last_run(&mut self, last_run: Tick);
 }
 
-/// [`System`] types that do not modify the [`World`] when run.
-/// This is implemented for any systems whose parameters all implement [`ReadOnlySystemParam`].
-///
-/// Note that systems which perform [deferred](System::apply_deferred) mutations (such as with [`Commands`])
-/// may implement this trait.
-///
-/// [`ReadOnlySystemParam`]: crate::system::ReadOnlySystemParam
-/// [`Commands`]: crate::system::Commands
+/// [`System`]s that do not modify the [`World`] when run (all parameters are [`ReadOnlySystemParam`](crate::system::ReadOnlySystemParam));
+/// they may still queue deferred mutations such as [`Commands`](crate::system::Commands).
 ///
 /// # Safety
 ///
-/// This must only be implemented for system types which do not mutate the `World`
-/// when [`System::run_unsafe`] is called.
+/// This must only be implemented for system types which do not mutate the `World` when [`System::run_unsafe`] is called.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a read-only system",
     label = "invalid read-only system"
 )]
 pub unsafe trait ReadOnlySystem: System {
-    /// Runs this system with the given input in the world.
-    ///
-    /// Unlike [`System::run`], this can be called with a shared reference to the world,
-    /// since this system is known not to modify the world.
+    /// Like [`System::run`], but takes a shared reference to the world.
     fn run_readonly(
         &mut self,
         input: SystemIn<'_, Self>,
@@ -228,41 +179,19 @@ where
 
 /// Running system failed.
 #[derive(Debug)]
-pub enum RunSystemError {
-    /// System could not be run due to parameters that failed validation.
-    /// This is not considered an error.
-    Skipped(SystemParamValidationError),
-    /// System returned an error or failed required parameter validation.
-    Failed(EngineError),
-}
+pub struct RunSystemError(pub EngineError);
 
 impl Display for RunSystemError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Self::Skipped(err) => write!(
-                f,
-                "System did not run due to failed parameter validation: {err}"
-            ),
-            Self::Failed(err) => write!(f, "{err}"),
-        }
+        write!(f, "{}", self.0)
     }
 }
 
-impl<E: Any> From<E> for RunSystemError
+impl<E> From<E> for RunSystemError
 where
     EngineError: From<E>,
 {
-    fn from(mut value: E) -> Self {
-        // Specialize the impl so that a skipped `SystemParamValidationError`
-        // is converted to `Skipped` instead of `Failed`.
-        // Note that the `downcast_mut` check is based on the static type,
-        // and can be optimized out after monomorphization.
-        let any: &mut dyn Any = &mut value;
-        if let Some(err) = any.downcast_mut::<SystemParamValidationError>()
-            && err.skipped
-        {
-            return Self::Skipped(core::mem::replace(err, SystemParamValidationError::EMPTY));
-        }
-        Self::Failed(From::from(value))
+    fn from(value: E) -> Self {
+        Self(From::from(value))
     }
 }

@@ -1,4 +1,4 @@
-//! `ANVIL_GPU_TIMES`: per-stage GPU times from timestamp queries, logged once a second (dev builds).
+//! Per-stage GPU times from timestamp queries, logged once a second (dev builds).
 //!
 //! [`GpuTimes::mark`] writes a timestamp between two stages of the frame encoder; a stage's time is
 //! the gap since the previous mark, so a stage that recorded nothing reads ~0. The gpu layer keeps
@@ -29,7 +29,7 @@ pub struct GpuTimes {
 impl GpuTimes {
     pub fn new(gfx: &GfxDevice, surface: &mut GfxSurface) -> Option<Self> {
         if !gfx.device.supports_timestamps() {
-            warn!("ANVIL_GPU_TIMES: this device has no timestamp queries");
+            warn!("gputime: this device has no timestamp queries");
             return None;
         }
         surface.surface.set_timestamps(true);

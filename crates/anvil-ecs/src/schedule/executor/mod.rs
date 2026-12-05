@@ -1,16 +1,14 @@
 mod multi_threaded;
 mod single_threaded;
 
-use alloc::{boxed::Box, vec, vec::Vec};
+use alloc::{vec, vec::Vec};
 use anvil_utils::prelude::DebugName;
 use core::any::TypeId;
+use fixedbitset::FixedBitSet;
 
 pub use self::single_threaded::SingleThreadedExecutor;
 
-pub use self::multi_threaded::{MainThreadExecutor, MultiThreadedExecutor};
-
-pub use fixedbitset::FixedBitSet;
-
+use self::multi_threaded::MultiThreadedExecutor;
 use crate::{
     change_detection::{CheckChangeTicks, Tick},
     error::{ErrorHandler, Result},
@@ -23,33 +21,48 @@ use crate::{
     world::{DeferredWorld, World, unsafe_world_cell::UnsafeWorldCell},
 };
 
-/// Types that can run a [`SystemSchedule`] on a [`World`].
-pub trait SystemExecutor: Send + Sync {
+/// Runs a [`SystemSchedule`] on a [`World`]. Schedules use the multi-threaded executor unless
+/// switched with [`Schedule::set_executor`](super::Schedule::set_executor).
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one executor per schedule; boxing would only add an indirection"
+)]
+pub(super) enum Executor {
+    Single(SingleThreadedExecutor),
+    Multi(MultiThreadedExecutor),
+}
+
+impl Executor {
+    pub(super) fn new() -> Self {
+        Self::Multi(MultiThreadedExecutor::new())
+    }
+
     /// Called once after the schedule is built or rebuilt.
-    fn init(&mut self, schedule: &SystemSchedule);
-    /// Runs the systems in the schedule.
-    fn run(
+    pub(super) fn init(&mut self, schedule: &SystemSchedule) {
+        match self {
+            Self::Single(e) => e.init(schedule),
+            Self::Multi(e) => e.init(schedule),
+        }
+    }
+
+    pub(super) fn run(
         &mut self,
         schedule: &mut SystemSchedule,
         world: &mut World,
         error_handler: ErrorHandler,
-    );
-    /// Sets whether deferred system buffers should be applied after all systems have run.
-    fn set_apply_final_deferred(&mut self, value: bool);
+    ) {
+        match self {
+            Self::Single(e) => e.run(schedule, world, error_handler),
+            Self::Multi(e) => e.run(schedule, world, error_handler),
+        }
+    }
 }
 
-/// Returns the default executor, a [`MultiThreadedExecutor`].
-pub fn default_executor() -> Box<dyn SystemExecutor> {
-    Box::new(MultiThreadedExecutor::new())
-}
-
-/// Holds systems and conditions of a [`Schedule`](super::Schedule) sorted in topological order
-/// (along with dependency information for `multi_threaded` execution).
-///
-/// Since the arrays are sorted in the same order, elements are referenced by their index.
-/// [`FixedBitSet`] is used as a smaller, more efficient substitute of `HashSet<usize>`.
+/// Systems and conditions of a [`Schedule`](super::Schedule) in topological order, with the
+/// dependency information the multi-threaded executor needs. All arrays share one order and are
+/// indexed by system (or set) position.
 #[derive(Default)]
-pub struct SystemSchedule {
+pub(super) struct SystemSchedule {
     /// List of system node ids.
     pub(super) system_ids: Vec<SystemKey>,
     /// Indexed by system node id.
@@ -76,48 +89,11 @@ pub struct SystemSchedule {
     pub(super) systems_in_sets_with_conditions: Vec<FixedBitSet>,
 }
 
-impl SystemSchedule {
-    /// Creates an empty [`SystemSchedule`].
-    pub const fn new() -> Self {
-        Self {
-            systems: Vec::new(),
-            system_conditions: Vec::new(),
-            set_conditions: Vec::new(),
-            system_ids: Vec::new(),
-            set_ids: Vec::new(),
-            system_dependencies: Vec::new(),
-            system_dependents: Vec::new(),
-            sets_with_conditions_of_systems: Vec::new(),
-            systems_in_sets_with_conditions: Vec::new(),
-        }
-    }
-}
-
-/// A special [`System`] that instructs the executor to call
-/// [`System::apply_deferred`] on the systems that have run but not applied
-/// their [`Deferred`] system parameters (like [`Commands`]) or other system buffers.
+/// A special [`System`] that makes the executor call [`System::apply_deferred`] on the systems that
+/// have run but not yet applied their deferred buffers (like [`Commands`](crate::prelude::Commands)).
 ///
-/// ## Scheduling
-///
-/// `ApplyDeferred` systems are scheduled *by default*
-/// - later in the same schedule run (for example, if a system with `Commands` param
-///   is scheduled in `Update`, all the changes will be visible in `PostUpdate`)
-/// - between systems with dependencies if the dependency [has deferred buffers]
-///   (if system `bar` directly or indirectly depends on `foo`, and `foo` uses
-///   `Commands` param, changes to the world in `foo` will be visible in `bar`)
-///
-/// ## Notes
-/// - This system (currently) does nothing if it's called manually or wrapped
-///   inside a [`PipeSystem`].
-/// - Modifying a [`Schedule`] may change the order buffers are applied.
-///
-/// [`System::apply_deferred`]: crate::system::System::apply_deferred
-/// [`Deferred`]: crate::system::Deferred
-/// [`Commands`]: crate::prelude::Commands
-/// [has deferred buffers]: crate::system::System::has_deferred
-/// [`PipeSystem`]: crate::system::PipeSystem
-/// [`Schedule`]: super::Schedule
-#[doc(alias = "apply_system_buffers")]
+/// The schedule build inserts these automatically between ordered systems when the earlier one has
+/// deferred buffers, and one runs at the end of every schedule run.
 pub struct ApplyDeferred;
 
 /// Returns `true` if the [`System`] is an instance of [`ApplyDeferred`].
@@ -187,93 +163,5 @@ impl IntoSystemSet<()> for ApplyDeferred {
 
     fn into_system_set(self) -> Self::Set {
         SystemTypeSet::<Self>::new()
-    }
-}
-
-/// These functions hide the bottom of the callstack from `RUST_BACKTRACE=1` (assuming the default panic handler is used).
-///
-/// The full callstack will still be visible with `RUST_BACKTRACE=full`.
-/// They are specialized for `System::run` & co instead of being generic over closures because this avoids an
-/// extra frame in the backtrace.
-///
-/// This is reliant on undocumented behavior in Rust's default panic handler, which checks the call stack for symbols
-/// containing the string `__rust_begin_short_backtrace` in their mangled name.
-mod __rust_begin_short_backtrace {
-    use core::hint::black_box;
-
-    use crate::world::unsafe_world_cell::UnsafeWorldCell;
-    use crate::{
-        error::Result,
-        system::{ReadOnlySystem, RunSystemError, ScheduleSystem},
-        world::World,
-    };
-
-    /// # Safety
-    /// See `System::run_unsafe`.
-    // This is only used by `MultiThreadedExecutor`, and would be dead code without it.
-    #[inline(never)]
-    pub(super) unsafe fn run_unsafe(
-        system: &mut ScheduleSystem,
-        world: UnsafeWorldCell,
-    ) -> Result<(), RunSystemError> {
-        // SAFETY: Upheld by caller
-        let result = unsafe { system.run_unsafe((), world) };
-        // Call `black_box` to prevent this frame from being tail-call optimized away
-        black_box(());
-        result
-    }
-
-    /// # Safety
-    /// See `ReadOnlySystem::run_unsafe`.
-    // This is only used by `MultiThreadedExecutor`, and would be dead code without it.
-    #[inline(never)]
-    pub(super) unsafe fn readonly_run_unsafe<O: 'static>(
-        system: &mut dyn ReadOnlySystem<In = (), Out = O>,
-        world: UnsafeWorldCell,
-    ) -> Result<O, RunSystemError> {
-        // Call `black_box` to prevent this frame from being tail-call optimized away
-        // SAFETY: Upheld by caller
-        black_box(unsafe { system.run_unsafe((), world) })
-    }
-
-    #[inline(never)]
-    pub(super) fn run(
-        system: &mut ScheduleSystem,
-        world: &mut World,
-    ) -> Result<(), RunSystemError> {
-        let result = system.run((), world);
-        // Call `black_box` to prevent this frame from being tail-call optimized away
-        black_box(());
-        result
-    }
-
-    #[inline(never)]
-    pub(super) fn run_without_applying_deferred(
-        system: &mut ScheduleSystem,
-        world: &mut World,
-    ) -> Result<(), RunSystemError> {
-        let result = system.run_without_applying_deferred((), world);
-        // Call `black_box` to prevent this frame from being tail-call optimized away
-        black_box(());
-        result
-    }
-
-    #[inline(never)]
-    pub(super) fn readonly_run<O: 'static>(
-        system: &mut dyn ReadOnlySystem<In = (), Out = O>,
-        world: &mut World,
-    ) -> Result<O, RunSystemError> {
-        // Call `black_box` to prevent this frame from being tail-call optimized away
-        black_box(system.run((), world))
-    }
-
-    #[inline(never)]
-    pub(super) fn error_handler(
-        error_handler: crate::error::ErrorHandler,
-        err: crate::error::EngineError,
-        err_context: crate::error::ErrorContext,
-    ) {
-        error_handler(err, err_context);
-        black_box(());
     }
 }

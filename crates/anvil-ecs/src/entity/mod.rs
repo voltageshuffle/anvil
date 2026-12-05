@@ -1,108 +1,19 @@
 //! This module contains all entity types and utilities for interacting with their ids.
-//!
-//! # What is an Entity?
-//!
-//! The ecs [docs](crate) give an overview of what entities are and generally how to use them.
-//! These docs provide more detail into how they actually work.
-//! In these docs [`Entity`] and "entity id" are synonymous and refer to the [`Entity`] type, which identifies an entity.
-//! The term "entity" used on its own refers to the "thing"/"game object" that id references.
-//!
-//! # In this Module
-//!
-//! This module contains three main things:
-//!
-//!  - Core ECS types like [`Entity`], [`Entities`], and [`EntityAllocator`].
-//!  - Utilities for [`Entity`] ids like [`MapEntities`], [`EntityHash`], and `UniqueEntityVec`.
-//!  - Entity-related error types like [`EntityNotSpawnedError`].
-//!
-//! # Entity Life Cycle
-//!
-//! Entities have life cycles.
-//! They are created, used for a while, and eventually destroyed.
-//! Let's start from the top:
-//!
-//! **Spawn:** An entity is created.
-//! In engine, this is called spawning.
-//! Most commonly, this is done through [`World::spawn`](crate::world::World::spawn) or [`Commands::spawn`](crate::system::Commands::spawn).
-//! This creates a fresh entity in the world and returns its [`Entity`] id, which can be used to interact with the entity it identifies.
-//! These methods initialize the entity with a [`Bundle`], a group of [components](crate::component::Component) that it starts with.
-//! It is also possible to use [`World::spawn_empty`](crate::world::World::spawn_empty) or [`Commands::spawn_empty`](crate::system::Commands::spawn_empty), which are similar but do not add any components to the entity.
-//! In either case, the returned [`Entity`] id is used to further interact with the entity.
-//!
-//! **Update:** Once an entity is created, you will need its [`Entity`] id to perform further actions on it.
-//! This can be done through [`World::entity_mut`](crate::world::World::entity_mut) and [`Commands::entity`](crate::system::Commands::entity).
-//! Even if you don't store the id, you can still find the entity you spawned by searching for it in a [`Query`].
-//! Queries are also the primary way of interacting with an entity's components.
-//! You can use [`EntityWorldMut::remove`](crate::world::EntityWorldMut::remove) and [`EntityCommands::remove`](crate::system::EntityCommands::remove) to remove components,
-//! and you can use [`EntityWorldMut::insert`](crate::world::EntityWorldMut::insert) and [`EntityCommands::insert`](crate::system::EntityCommands::insert) to insert more components.
-//! Be aware that each entity can only have 0 or 1 values for each kind of component, so inserting a bundle may overwrite existing component values.
-//! This can also be further configured based on the insert method.
-//!
-//! **Despawn:** Despawn an entity when it is no longer needed.
-//! This destroys it and all its components.
-//! The entity is no longer reachable through the [`World`], [`Commands`], or [`Query`]s.
-//! Note that this means an [`Entity`] id may refer to an entity that has since been despawned!
-//! Not all [`Entity`] ids refer to active entities.
-//! If an [`Entity`] id is used when its entity has been despawned, an [`EntityNotSpawnedError`] is emitted.
-//! Any [`System`](crate::system) could despawn any entity; even if you never share its id, it could still be despawned unexpectedly.
-//! Your code should do its best to handle these errors gracefully.
-//!
-//! In short:
-//!
-//! - Entities are spawned through methods like [`World::spawn`](crate::world::World::spawn), which return an [`Entity`] id for the new entity.
-//! - Once spawned, they can be accessed and modified through [`Query`]s and other apis.
-//! - You can get the [`Entity`] id of an entity through [`Query`]s, so losing an [`Entity`] id is not a problem.
-//! - Entities can have components inserted and removed via [`World::entity_mut`](crate::world::World::entity_mut) and [`Commands::entity`](crate::system::Commands::entity).
-//! - Entities are eventually despawned, destroying the entity and causing its [`Entity`] id to no longer refer to an entity.
-//! - Not all [`Entity`] ids point to actual entities, which makes many entity methods fallible.
-//!
-//! # [`Entity`] Allocation
-//!
-//! Entity spawning is actually done in two stages:
-//! 1. Allocate: We generate a new valid / unique [`Entity`].
-//! 2. Spawn: We make the entity "exist" in the [`World`]. It will show up in queries, it can have components, etc.
-//!
-//! The reason for this split is that we need to be able to _allocate_ entity ids concurrently,
-//! whereas spawning requires unique (non-concurrent) access to the world.
-//!
-//! An [`Entity`] therefore goes through the following lifecycle:
-//! 1. Unallocated (and "valid"): Only the allocator has any knowledge of this [`Entity`], but it _could_ be spawned, theoretically.
-//! 2. Allocated (and "valid"): The allocator has handed out the [`Entity`], but it is not yet spawned.
-//! 3. Spawned: The entity now "exists" in the [`World`]. It will show up in queries, it can have components, etc.
-//! 4. Despawned: The entity no longer "exist" in the [`World`].
-//! 5. Freed (and "invalid"): The [`Entity`] is returned to the allocator. The [`Entity::generation`] is bumped, which makes all existing [`Entity`] references with the previous generation "invalid".
-//!
-//! Note that by default, most spawn and despawn APIs handle the [`Entity`] allocation and freeing process for developers.
-//!
-//! [`World`]: crate::world::World
-//! [`Query`]: crate::system::Query
-//! [`Bundle`]: crate::bundle::Bundle
-//! [`Component`]: crate::component::Component
-//! [`Commands`]: crate::system::Commands
 
 mod entity_set;
-mod map_entities;
 
 pub use entity_set::*;
-pub use map_entities::*;
 
-mod remote_allocator;
-pub use remote_allocator::RemoteAllocator;
-
+mod allocator;
 mod hash;
 pub use hash::*;
 
-pub mod hash_map;
-
-pub use hash_map::{EntityEquivalentHashMap, EntityHashMap};
-
 use crate::{
     archetype::{ArchetypeId, ArchetypeRow},
-    change_detection::{CheckChangeTicks, MaybeLocation, Tick},
     storage::{SparseSetIndex, TableId, TableRow},
 };
 use alloc::vec::Vec;
-use core::{fmt, hash::Hash, mem, num::NonZero, panic::Location};
+use core::{fmt, hash::Hash, mem, num::NonZero};
 use derive_more::derive::Display;
 use log::warn;
 use nonmax::NonMaxU32;
@@ -143,19 +54,6 @@ impl EntityIndex {
         unsafe { mem::transmute::<NonMaxU32, u32>(self.0) }
     }
 
-    /// Reconstruct an [`EntityIndex`] previously destructured with [`EntityIndex::to_bits`].
-    ///
-    /// Only useful when applied to results from `to_bits` in the same instance of an application.
-    ///
-    /// # Panics
-    ///
-    /// This method will likely panic if given `u32` values that did not come from [`EntityIndex::to_bits`].
-    #[inline]
-    const fn from_bits(bits: u32) -> Self {
-        Self::try_from_bits(bits).expect("Attempted to initialize invalid bits as an entity index")
-    }
-
-    /// Reconstruct an [`EntityIndex`] previously destructured with [`EntityIndex::to_bits`].
     ///
     /// Only useful when applied to results from `to_bits` in the same instance of an application.
     ///
@@ -177,27 +75,12 @@ impl SparseSetIndex for EntityIndex {
     fn sparse_set_index(&self) -> usize {
         self.index() as usize
     }
-
-    #[inline]
-    fn get_sparse_set_index(value: usize) -> Self {
-        Self::from_bits(value as u32)
-    }
 }
 
 /// This tracks different versions or generations of an [`EntityIndex`].
 /// Importantly, this can wrap, meaning each generation is not necessarily unique per [`EntityIndex`].
 ///
 /// This should be treated as a opaque identifier, and its internal representation may be subject to change.
-///
-/// # Aliasing
-///
-/// Internally [`EntityGeneration`] wraps a `u32`, so it can't represent *every* possible generation.
-/// Eventually, generations can (and do) wrap or alias.
-/// This can cause [`Entity`] and [`EntityGeneration`] values to be equal while still referring to different conceptual entities.
-/// This can cause some surprising behavior:
-///
-/// This can cause some unintended side effects.
-/// See [`Entity`] docs for practical concerns and how to minimize any risks.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Display)]
 #[repr(transparent)]
 pub struct EntityGeneration(u32);
@@ -221,12 +104,6 @@ impl EntityGeneration {
         Self(bits)
     }
 
-    /// Returns the [`EntityGeneration`] that would result from this many more `versions` of the corresponding [`EntityIndex`] from passing.
-    #[inline]
-    pub const fn after_versions(self, versions: u32) -> Self {
-        Self(self.0.wrapping_add(versions))
-    }
-
     /// Identical to [`after_versions`](Self::after_versions) but also returns a `bool` indicating if,
     /// after these `versions`, one such version could conflict with a previous one.
     ///
@@ -243,45 +120,6 @@ impl EntityGeneration {
 /// Note that this is just an id, not the entity itself.
 /// Further, the entity this id refers to may no longer exist in the [`World`].
 /// For more information about entities, their ids, and how to use them, see the module [docs](crate::entity).
-///
-/// # Aliasing
-///
-/// Once an entity is despawned, it ceases to exist.
-/// However, its [`Entity`] id is still present, and may still be contained in some data.
-/// This becomes problematic because it is possible for a later entity to be spawned at the exact same id!
-/// If this happens, which is rare but very possible, it will be logged.
-///
-/// Aliasing can happen without warning.
-/// Holding onto a [`Entity`] id corresponding to an entity well after that entity was despawned can cause un-intuitive behavior for both ordering, and comparing in general.
-/// To prevent these bugs, it is generally best practice to stop holding an [`Entity`] or [`EntityGeneration`] value as soon as you know it has been despawned.
-/// If you must do otherwise, do not assume the [`Entity`] id corresponds to the same entity it originally did.
-/// See [`EntityGeneration`]'s docs for more information about aliasing and why it occurs.
-///
-/// # Stability warning
-/// For all intents and purposes, `Entity` should be treated as an opaque identifier. The internal bit
-/// representation is liable to change from release to release as are the behaviors or performance
-/// characteristics of any of its trait implementations (i.e. `Ord`, `Hash`, etc.). This means that changes in
-/// `Entity`'s representation, though made readable through various functions on the type, are not considered
-/// breaking changes under [SemVer].
-///
-/// In particular, directly serializing with `Serialize` and `Deserialize` make zero guarantee of long
-/// term wire format compatibility. Changes in behavior will cause serialized `Entity` values persisted
-/// to long term storage (i.e. disk, databases, etc.) will fail to deserialize upon being updated.
-///
-/// # Usage
-///
-/// This data type is returned by iterating a `Query` that has `Entity` as part of its query fetch type parameter ([learn more]).
-/// It can also be obtained by calling [`EntityCommands::id`] or [`EntityWorldMut::id`].
-///
-/// It can be used to refer to a specific entity to apply [`EntityCommands`], or to call [`Query::get`] (or similar methods) to access its components.
-///
-/// [learn more]: crate::system::Query#entity-id-access
-/// [`EntityCommands::id`]: crate::system::EntityCommands::id
-/// [`EntityWorldMut::id`]: crate::world::EntityWorldMut::id
-/// [`EntityCommands`]: crate::system::EntityCommands
-/// [`Query::get`]: crate::system::Query::get
-/// [`World`]: crate::world::World
-/// [SemVer]: https://semver.org/
 #[derive(Clone, Copy)]
 // Alignment repr necessary to allow LLVM to better output
 // optimized codegen for `to_bits`, `PartialEq` and `Ord`.
@@ -359,17 +197,6 @@ impl Entity {
     pub const PLACEHOLDER: Self = Self::from_index(EntityIndex::PLACEHOLDER);
 
     /// Creates a new entity ID with the specified `index` and an unspecified generation.
-    ///
-    /// # Note
-    ///
-    /// Spawning a specific `entity` value is __rarely the right choice__. Most apps should favor
-    /// [`Commands::spawn`](crate::system::Commands::spawn). This method should generally
-    /// only be used for sharing entities across apps, and only when they have a scheme
-    /// worked out to share an index space (which doesn't happen by default).
-    ///
-    /// In general, one should not try to synchronize the ECS by attempting to ensure that
-    /// `Entity` lines up between instances, but instead insert a secondary identifier as
-    /// a component.
     #[inline(always)]
     pub const fn from_index(index: EntityIndex) -> Entity {
         Self::from_index_and_generation(index, EntityGeneration::FIRST)
@@ -386,19 +213,13 @@ impl Entity {
         self.index.to_bits() as u64 | ((self.generation.to_bits() as u64) << 32)
     }
 
-    /// Reconstruct an `Entity` previously destructured with [`Entity::to_bits`].
-    ///
-    /// Only useful when applied to results from `to_bits` in the same instance of an application.
-    ///
-    /// # Panics
-    ///
-    /// This method will likely panic if given `u64` values that did not come from [`Entity::to_bits`].
-    #[inline]
+    /// Reconstruct an `Entity` previously destructured with [`Entity::to_bits`]; panics on bits that are no
+    /// entity.
+    #[inline(always)]
     pub const fn from_bits(bits: u64) -> Self {
-        if let Some(id) = Self::try_from_bits(bits) {
-            id
-        } else {
-            panic!("Attempted to initialize invalid bits as an entity")
+        match Self::try_from_bits(bits) {
+            Some(entity) => entity,
+            None => panic!("invalid entity bits"),
         }
     }
 
@@ -485,11 +306,6 @@ impl SparseSetIndex for Entity {
     fn sparse_set_index(&self) -> usize {
         self.index().sparse_set_index()
     }
-
-    #[inline]
-    fn get_sparse_set_index(value: usize) -> Self {
-        Entity::from_index(EntityIndex::get_sparse_set_index(value))
-    }
 }
 
 /// Allocates [`Entity`] ids uniquely.
@@ -500,13 +316,13 @@ impl SparseSetIndex for Entity {
 /// See the module docs for how these ids and this allocator participate in the life cycle of an entity.
 #[derive(Default, Debug)]
 pub struct EntityAllocator {
-    pub(crate) inner: remote_allocator::Allocator,
+    pub(crate) inner: allocator::Allocator,
 }
 
 impl EntityAllocator {
     /// Restarts the allocator.
     pub(crate) fn restart(&mut self) {
-        self.inner = remote_allocator::Allocator::new();
+        self.inner = allocator::Allocator::new();
     }
 
     /// This allows `freed` to be retrieved from [`alloc`](Self::alloc), etc.
@@ -538,47 +354,10 @@ impl EntityAllocator {
     ///
     /// These ids must be used; otherwise, they will be forgotten.
     /// For example, the result must be eventually used to either spawn an entity or be [`free`](Self::free)d.
-    ///
-    /// # Panics
-    ///
-    /// If there are no more entities available, this panics.
-    ///
-    ///
-    /// # Example
-    ///
-    /// This is particularly useful when spawning entities in special ways.
-    /// For example, [`Commands`](crate::system::Commands) uses this to allocate an entity and [`spawn_at`](crate::world::World::spawn_at) it later.
-    /// But remember, since this entity is not queryable and is not discoverable, losing the returned [`Entity`] effectively leaks it, never to be used again!
-    ///
-    /// More generally, manually spawning and `despawn_no_free`ing entities allows you to skip the engine's default entity allocator.
-    /// This is useful if you want to enforce properties about the [`EntityIndex`]s of a group of entities, make a custom allocator, etc.
     pub fn alloc(&self) -> Entity {
         self.inner.alloc()
     }
 }
-
-/// An [`Iterator`] returning a sequence of unique [`Entity`] values from [`Entities`].
-/// Dropping this will still retain the entities as allocated; this is effectively a leak.
-/// To prevent this, ensure the iterator is exhausted before dropping it.
-pub struct AllocEntitiesIterator<'a> {
-    inner: remote_allocator::AllocEntitiesIterator<'a>,
-}
-
-impl<'a> Iterator for AllocEntitiesIterator<'a> {
-    type Item = Entity;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        self.inner.next()
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        self.inner.size_hint()
-    }
-}
-
-impl<'a> ExactSizeIterator for AllocEntitiesIterator<'a> {}
-
-impl<'a> core::iter::FusedIterator for AllocEntitiesIterator<'a> {}
 
 /// [`Entities`] tracks all known [`EntityIndex`]s and their metadata.
 /// This is like a base table of information all entities have.
@@ -613,10 +392,7 @@ impl Entities {
         };
         meta.location
             .ok_or(EntityNotSpawnedError::ValidButNotSpawned(
-                EntityValidButNotSpawnedError {
-                    entity,
-                    location: meta.spawned_or_despawned.by,
-                },
+                EntityValidButNotSpawnedError { entity },
             ))
     }
 
@@ -742,29 +518,6 @@ impl Entities {
         Entity::from_index_and_generation(index, meta.generation)
     }
 
-    /// Mark an [`EntityIndex`] as spawned or despawned in the given tick.
-    ///
-    /// # Safety
-    ///  - `index` must have been spawned at least once, ensuring its index is valid.
-    #[inline]
-    pub(crate) unsafe fn mark_spawned_or_despawned(
-        &mut self,
-        index: EntityIndex,
-        by: MaybeLocation,
-        tick: Tick,
-    ) {
-        // SAFETY: Caller guarantees that `index` already had a location, so `declare` must have made the index valid already.
-        let meta = unsafe { self.meta.get_unchecked_mut(index.index() as usize) };
-        meta.spawned_or_despawned = SpawnedOrDespawned { by, tick };
-    }
-
-    #[inline]
-    pub(crate) fn check_change_ticks(&mut self, check: CheckChangeTicks) {
-        for meta in &mut self.meta {
-            meta.spawned_or_despawned.tick.check_tick(check);
-        }
-    }
-
     /// The count of currently allocated entity indices.
     /// For information on active entities, see [`Self::count_spawned`].
     #[inline]
@@ -821,20 +574,11 @@ pub struct InvalidEntityError {
 pub struct EntityValidButNotSpawnedError {
     /// The entity's ID.
     pub entity: Entity,
-    /// The location of what last despawned the entity.
-    pub location: MaybeLocation<&'static Location<'static>>,
 }
 
 impl fmt::Display for EntityValidButNotSpawnedError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let entity = self.entity;
-        match self.location.into_option() {
-            Some(location) => write!(
-                f,
-                "The entity with ID {entity} is not spawned; its index was last despawned by {location}."
-            ),
-            None => write!(f, "The entity with ID {entity} is not spawned."),
-        }
+        write!(f, "The entity with ID {} is not spawned.", self.entity)
     }
 }
 
@@ -854,30 +598,12 @@ pub enum EntityNotSpawnedError {
     ValidButNotSpawned(#[from] EntityValidButNotSpawnedError),
 }
 
-impl EntityNotSpawnedError {
-    /// The entity that did not exist or was not spawned.
-    pub fn entity(&self) -> Entity {
-        match self {
-            EntityNotSpawnedError::Invalid(err) => err.entity,
-            EntityNotSpawnedError::ValidButNotSpawned(err) => err.entity,
-        }
-    }
-}
-
 #[derive(Copy, Clone, Debug)]
 struct EntityMeta {
     /// The current [`EntityGeneration`] of the [`EntityIndex`].
     generation: EntityGeneration,
     /// The current location of the [`EntityIndex`].
     location: Option<EntityLocation>,
-    /// Location and tick of the last spawn/despawn
-    spawned_or_despawned: SpawnedOrDespawned,
-}
-
-#[derive(Copy, Clone, Debug)]
-struct SpawnedOrDespawned {
-    by: MaybeLocation,
-    tick: Tick,
 }
 
 impl EntityMeta {
@@ -885,10 +611,6 @@ impl EntityMeta {
     const FRESH: EntityMeta = EntityMeta {
         generation: EntityGeneration::FIRST,
         location: None,
-        spawned_or_despawned: SpawnedOrDespawned {
-            by: MaybeLocation::caller(),
-            tick: Tick::new(0),
-        },
     };
 }
 
@@ -898,22 +620,14 @@ impl EntityMeta {
 #[repr(align(8))]
 pub struct EntityLocation {
     /// The ID of the [`Archetype`] the [`Entity`] belongs to.
-    ///
-    /// [`Archetype`]: crate::archetype::Archetype
     pub archetype_id: ArchetypeId,
 
     /// The index of the [`Entity`] within its [`Archetype`].
-    ///
-    /// [`Archetype`]: crate::archetype::Archetype
     pub archetype_row: ArchetypeRow,
 
     /// The ID of the [`Table`] the [`Entity`] belongs to.
-    ///
-    /// [`Table`]: crate::storage::Table
     pub table_id: TableId,
 
     /// The index of the [`Entity`] within its [`Table`].
-    ///
-    /// [`Table`]: crate::storage::Table
     pub table_row: TableRow,
 }

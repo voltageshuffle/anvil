@@ -9,13 +9,7 @@
 //!
 //! [`devices`] lists the active render endpoints: id from `IMMDevice::GetId`, name from the property store's
 //! `PKEY_Device_FriendlyName`.
-#![allow(
-    clippy::undocumented_unsafe_blocks,
-    clippy::multiple_unsafe_ops_per_block,
-    non_snake_case,
-    non_camel_case_types,
-    clippy::upper_case_acronyms
-)]
+#![allow(non_snake_case, non_camel_case_types, clippy::upper_case_acronyms)]
 
 use super::{Fill, OUT_HZ, OutputDevice};
 use alloc::string::String;

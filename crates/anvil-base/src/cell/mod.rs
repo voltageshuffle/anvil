@@ -1,6 +1,4 @@
-//! Provides cell primitives.
-//!
-//! This is a drop-in replacement for `std::cell::SyncCell`/`std::cell::SyncUnsafeCell`.
+//! `SyncCell` and `SyncUnsafeCell`, stand-ins for the unstable std types.
 
 mod sync_cell;
 mod sync_unsafe_cell;

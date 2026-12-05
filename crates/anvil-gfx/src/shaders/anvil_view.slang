@@ -1,5 +1,5 @@
 // The engine's view and globals (gfx::view: ViewUniform, Globals). Shaders reach them through `View*` / `Globals*`
-// pointers in their push constants. The doll light rig rides in `color_grading`.
+// pointers in their push constants. An offscreen view's light rig rides in `color_grading`.
 struct ColorGrading {
     float4 balance[3];
     float4 saturation;

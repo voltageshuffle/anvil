@@ -1,5 +1,4 @@
 use crate::{
-    change_detection::MaybeLocation,
     system::{Command, SystemBuffer, SystemMeta},
     world::{DeferredWorld, World},
 };
@@ -37,36 +36,24 @@ pub struct CommandQueue {
     /// to store the command itself. To interpret these bytes, a pointer must
     /// be passed to the corresponding `CommandMeta.apply_command_and_get_size` fn pointer.
     pub(crate) bytes: Vec<MaybeUninit<u8>>,
-    pub(crate) caller: MaybeLocation,
-    /// Always emit a warning if a command is dropped before it is applied.
-    /// Defaults to `true`.
-    ///
-    /// This setting can be turned off for commands that might be dropped (due to application exit) before those
-    /// commands are applied in ordinary situations, for example delayed commands.
+    /// Warn if a command is dropped before it is applied (off for the world's own queue).
     warn_on_unapplied: bool,
 }
 
 impl Default for CommandQueue {
-    #[track_caller]
     fn default() -> Self {
         Self {
             bytes: Default::default(),
-            caller: MaybeLocation::caller(),
             warn_on_unapplied: true,
         }
     }
 }
 
-// CommandQueue needs to implement Debug manually, rather than deriving it, because the derived impl just prints
-// [core::mem::maybe_uninit::MaybeUninit<u8>, core::mem::maybe_uninit::MaybeUninit<u8>, ..] for every byte in the vec,
-// which gets extremely verbose very quickly, while also providing no useful information.
-// It is not possible to soundly print the values of the contained bytes, as some of them may be padding or uninitialized (#4863)
-// So instead, the manual impl just prints the length of vec.
+// Manual `Debug`: the bytes may be padding or uninitialized, so only the length is printed.
 impl Debug for CommandQueue {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("CommandQueue")
             .field("len_bytes", &self.bytes.len())
-            .field("caller", &self.caller)
             .finish_non_exhaustive()
     }
 }
@@ -79,11 +66,9 @@ unsafe impl Sync for CommandQueue {}
 
 impl CommandQueue {
     /// Create a queue that does not warn when dropped.
-    #[track_caller]
     pub fn silent() -> Self {
         CommandQueue {
             bytes: Default::default(),
-            caller: MaybeLocation::caller(),
             warn_on_unapplied: false,
         }
     }
@@ -110,22 +95,18 @@ impl CommandQueue {
                 // `command` must point to a value of type `C`.
                 let command: C = unsafe { command.read_unaligned() };
 
-                let f = || {
-                    match world.as_deref_mut() {
-                        // Apply command to the provided world...
-                        Some(world) => {
-                            command.apply(world);
-                            // The command may have queued up world commands, which we flush here to ensure they are also picked up.
-                            // If the current command queue already the World Command queue, this will still behave appropriately because the global cursor
-                            // is still at the current `stop`, ensuring only the newly queued Commands will be applied.
-                            flush_after_command(world);
-                        }
-                        // ...or discard it.
-                        None => drop(command),
+                match world.as_deref_mut() {
+                    // Apply command to the provided world...
+                    Some(world) => {
+                        command.apply(world);
+                        // The command may have queued up world commands, which we flush here to ensure they are also picked up.
+                        // If the current command queue already the World Command queue, this will still behave appropriately because the global cursor
+                        // is still at the current `stop`, ensuring only the newly queued Commands will be applied.
+                        flush_after_command(world);
                     }
-                };
-
-                (f)();
+                    // ...or discard it.
+                    None => drop(command),
+                }
             },
         };
 
@@ -190,15 +171,9 @@ impl CommandQueue {
 impl Drop for CommandQueue {
     fn drop(&mut self) {
         if !self.bytes.is_empty() && self.warn_on_unapplied {
-            if let Some(caller) = self.caller.into_option() {
-                warn!(
-                    "CommandQueue has un-applied commands being dropped. Did you forget to call SystemState::apply? caller:{caller:?}"
-                );
-            } else {
-                warn!(
-                    "CommandQueue has un-applied commands being dropped. Did you forget to call SystemState::apply?"
-                );
-            }
+            warn!(
+                "CommandQueue has un-applied commands being dropped. Did you forget to call SystemState::apply?"
+            );
         }
         // Dropping a `CommandQueueRunner` will drop all unapplied commands.
         // SAFETY:
@@ -221,8 +196,7 @@ impl SystemBuffer for CommandQueue {
     }
 }
 
-/// A RAII guard used while running commands to ensure
-/// that unapplied commands are dropped during unwind.
+/// A RAII guard used while running commands: dropping it drops the unapplied commands.
 pub(crate) struct CommandQueueRunner<D, F>
 where
     F: Fn(&mut D) -> &mut CommandQueue,

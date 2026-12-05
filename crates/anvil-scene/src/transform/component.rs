@@ -93,7 +93,7 @@ impl Transform {
 
     #[inline]
     pub fn to_matrix(&self) -> Mat4 {
-        Mat4::from_scale_rotation_translation(self.scale, self.rotation, self.translation)
+        Mat4::from(self.compute_affine())
     }
 
     #[inline]

@@ -1,5 +1,5 @@
 use alloc::vec::Vec;
-use anvil_base::{hash::FixedHasher, sync::PoisonError};
+use anvil_base::hash::FixedHasher;
 use anvil_ptr::OwningPtr;
 use anvil_utils::{TypeIdHashMap, prelude::DebugName};
 use core::{
@@ -17,7 +17,6 @@ use crate::{
     },
     lifecycle::ComponentHooks,
     query::DebugCheckedUnwrap as _,
-    relationship::{MaybeRelationshipAccessor, RelationshipAccessor},
     storage::SparseSetIndex,
 };
 
@@ -51,13 +50,6 @@ impl ComponentInfo {
     #[inline]
     pub fn summary_tick(&self) -> bool {
         self.descriptor.summary_tick
-    }
-
-    /// Returns the [`TypeId`] of the underlying component type.
-    /// Returns `None` if the component does not correspond to a Rust type.
-    #[inline]
-    pub fn type_id(&self) -> Option<TypeId> {
-        self.descriptor.type_id
     }
 
     /// Returns the layout used to store values of this component in memory.
@@ -123,12 +115,6 @@ impl ComponentInfo {
     pub fn required_components(&self) -> &RequiredComponents {
         &self.required_components
     }
-
-    /// Returns [`RelationshipAccessor`] for this component if it is a [`Relationship`](crate::relationship::Relationship) or [`RelationshipTarget`](crate::relationship::RelationshipTarget).
-    /// This will also return `None` if the relationship isn't fully initialized yet, which requires both components to be registered and won't work for components queued for registration.
-    pub fn relationship_accessor(&self) -> Option<&RelationshipAccessor> {
-        self.descriptor.relationship_accessor.accessor()
-    }
 }
 
 /// A value which uniquely identifies the type of a [`Component`] or [`Resource`](crate::resource::Resource) within a
@@ -176,11 +162,6 @@ impl SparseSetIndex for ComponentId {
     fn sparse_set_index(&self) -> usize {
         self.index()
     }
-
-    #[inline]
-    fn get_sparse_set_index(value: usize) -> Self {
-        Self(value)
-    }
 }
 
 /// A value describing a component or resource, which may or may not correspond to a Rust type.
@@ -203,7 +184,6 @@ pub struct ComponentDescriptor {
     drop: Option<for<'a> unsafe fn(OwningPtr<'a>)>,
     mutable: bool,
     summary_tick: bool,
-    relationship_accessor: MaybeRelationshipAccessor,
 }
 
 // We need to ignore the `drop` field in our `Debug` impl
@@ -217,7 +197,6 @@ impl Debug for ComponentDescriptor {
             .field("layout", &self.layout)
             .field("mutable", &self.mutable)
             .field("summary_tick", &self.summary_tick)
-            .field("relationship_accessor", &self.relationship_accessor)
             .finish()
     }
 }
@@ -251,7 +230,6 @@ impl ComponentDescriptor {
             drop: needs_drop::<T>().then_some(Self::drop_ptr::<T> as _),
             mutable: T::Mutability::MUTABLE,
             summary_tick,
-            relationship_accessor: T::relationship_accessor().map(|v| v.initializer).into(),
         }
     }
 
@@ -266,45 +244,13 @@ impl ComponentDescriptor {
             drop: needs_drop::<T>().then_some(Self::drop_ptr::<T> as _),
             mutable: true,
             summary_tick: false,
-            relationship_accessor: None.into(),
         }
-    }
-
-    /// Returns a value indicating the storage strategy for the current component.
-    #[inline]
-    pub fn storage_type(&self) -> StorageType {
-        self.storage_type
-    }
-
-    /// Returns the [`TypeId`] of the underlying component type.
-    /// Returns `None` if the component does not correspond to a Rust type.
-    #[inline]
-    pub fn type_id(&self) -> Option<TypeId> {
-        self.type_id
     }
 
     /// Returns the name of the current component.
     #[inline]
     pub fn name(&self) -> DebugName {
         self.name.clone()
-    }
-
-    /// Returns whether this component is mutable.
-    #[inline]
-    pub fn mutable(&self) -> bool {
-        self.mutable
-    }
-
-    /// Returns whether this component tracks a summary tick.
-    ///
-    /// Summary ticks are only supported for table components.
-    #[inline]
-    pub fn summary_tick(&self) -> bool {
-        self.summary_tick
-    }
-
-    fn initialize(&mut self, id: ComponentId, components: &mut Components) {
-        self.relationship_accessor.initialize(id, components);
     }
 }
 
@@ -327,9 +273,8 @@ impl Components {
     pub(super) unsafe fn register_component_inner(
         &mut self,
         id: ComponentId,
-        mut descriptor: ComponentDescriptor,
+        descriptor: ComponentDescriptor,
     ) {
-        descriptor.initialize(id, self);
         let info = ComponentInfo::new(descriptor);
         let least_len = id.0 + 1;
         if self.components.len() < least_len {
@@ -357,17 +302,14 @@ impl Components {
     /// Returns the number of components registered with this instance.
     #[inline]
     pub fn num_queued(&self) -> usize {
-        let queued = self.queued.read().unwrap_or_else(PoisonError::into_inner);
+        let queued = self.queued.read();
         queued.components.len() + queued.dynamic_registrations.len()
     }
 
     /// A faster version of [`Self::num_queued`].
     #[inline]
     pub fn num_queued_mut(&mut self) -> usize {
-        let queued = self
-            .queued
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner);
+        let queued = self.queued.get_mut();
         queued.components.len() + queued.dynamic_registrations.len()
     }
 
@@ -402,7 +344,7 @@ impl Components {
             .get(id.0)
             .and_then(|info| info.as_ref().map(|info| info.descriptor.name()))
             .or_else(|| {
-                let queued = self.queued.read().unwrap_or_else(PoisonError::into_inner);
+                let queued = self.queued.read();
                 // first check components, then resources, then dynamic
                 queued
                     .components
@@ -490,7 +432,6 @@ impl Components {
         self.indices.get(&type_id).copied().or_else(|| {
             self.queued
                 .read()
-                .unwrap_or_else(PoisonError::into_inner)
                 .components
                 .get(&type_id)
                 .map(|queued| queued.id)
@@ -535,17 +476,5 @@ impl Components {
         }
         let prev = self.indices.insert(type_id, component_id);
         debug_assert!(prev.is_none());
-    }
-
-    pub(crate) fn get_relationship_accessor_mut(
-        &mut self,
-        component_id: ComponentId,
-    ) -> Option<&mut MaybeRelationshipAccessor> {
-        self.components
-            .get_mut(component_id.index())
-            .and_then(|info| {
-                info.as_mut()
-                    .map(|info| &mut info.descriptor.relationship_accessor)
-            })
     }
 }

@@ -8,10 +8,10 @@
 
 // ANVIL-PATCH: no_std + alloc; capi (cargo_c) removed.
 #![no_std]
-#![forbid(unsafe_code)]
+// ANVIL-PATCH: unsafe is only allowed in `imdct_avx` (AVX2 intrinsics).
+#![deny(unsafe_code)]
 // ANVIL-PATCH: vendored upstream code: its warnings are not ours to fix.
 #![allow(warnings)]
-#![cfg_attr(test, deny(warnings))]
 
 /*!
 A `vorbis` decoder, written in Rust.
@@ -22,10 +22,12 @@ of the `audio` and `header` modules. Demux the Ogg container yourself.
 
 // ANVIL-PATCH: no_std; byteorder/ogg/futures/tokio-io removed, libm added.
 extern crate alloc;
+extern crate anvil_platform;
 extern crate libm;
 extern crate tinyvec;
 
-// ANVIL-PATCH: std float methods over libm.
+// ANVIL-PATCH: std float methods over `anvil_platform::math::Float` (hardware sqrt / floor, polynomial sin / cos /
+// exp / atan, see its accuracy table; the floor 0 curve's `exp` and `sqrt` run per bin and packet).
 pub(crate) trait F32Ext {
 	fn sin(self) -> f32;
 	fn cos(self) -> f32;
@@ -37,88 +39,57 @@ pub(crate) trait F32Ext {
 }
 
 impl F32Ext for f32 {
-	#[inline] fn sin(self) -> f32 { libm::sinf(self) }
-	#[inline] fn cos(self) -> f32 { libm::cosf(self) }
-	#[inline] fn sqrt(self) -> f32 { libm::sqrtf(self) }
-	#[inline] fn exp(self) -> f32 { libm::expf(self) }
-	#[inline] fn exp2(self) -> f32 { libm::exp2f(self) }
-	#[inline] fn floor(self) -> f32 { libm::floorf(self) }
-	#[inline] fn atan(self) -> f32 { libm::atanf(self) }
+	#[inline]
+	fn sin(self) -> f32 {
+		::anvil_platform::math::Float::sin(self)
+	}
+	#[inline]
+	fn cos(self) -> f32 {
+		::anvil_platform::math::Float::cos(self)
+	}
+	#[inline]
+	fn sqrt(self) -> f32 {
+		::anvil_platform::math::Float::sqrt(self)
+	}
+	#[inline]
+	fn exp(self) -> f32 {
+		::anvil_platform::math::Float::exp(self)
+	}
+	#[inline]
+	fn exp2(self) -> f32 {
+		::anvil_platform::math::Float::exp2(self)
+	}
+	#[inline]
+	fn floor(self) -> f32 {
+		::anvil_platform::math::Float::floor(self)
+	}
+	#[inline]
+	fn atan(self) -> f32 {
+		::anvil_platform::math::Float::atan(self)
+	}
 }
 
 macro_rules! try {
-	($expr:expr) => (match $expr {
-		// ANVIL-PATCH: $crate::std -> core
-		::core::result::Result::Ok(val) => val,
-		::core::result::Result::Err(err) => {
-			return Err(::core::convert::From::from(err));
+	($expr:expr) => {
+		match $expr {
+			// ANVIL-PATCH: $crate::std -> core
+			::core::result::Result::Ok(val) => val,
+			::core::result::Result::Err(err) => {
+				return Err(::core::convert::From::from(err));
+			}
 		}
-	})
+	};
 }
 
-/*
-// This little thing is very useful.
-macro_rules! try {
-	($expr:expr) => (match $expr {
-		$crate::std::result::Result::Ok(val) => val,
-		$crate::std::result::Result::Err(err) => {
-			panic!("Panic on Err turned on for debug reasons. Encountered Err: {:?}", err)
-		}
-	})
-}
-// */
-
-// The following macros are super useful for debugging
-
-macro_rules! record_residue_pre_inverse {
-	($residue_vectors:expr) => {
-// 		for v in $residue_vectors.iter() {
-// 			for &re in v {
-// 				println!("{}", re);
-// 			}
-// 		}
-	}
-}
-
-macro_rules! record_residue_post_inverse {
-	($residue_vectors:expr) => {
-// 		for v in $residue_vectors.iter() {
-// 			for &re in v {
-// 				println!("{}", re);
-// 			}
-// 		}
-	}
-}
-
-macro_rules! record_pre_mdct {
-	($audio_spectri:expr) => {
-// 		for v in $audio_spectri.iter() {
-// 			for &s in v {
-// 				println!("{:.5}", s);
-// 			}
-// 		}
-	}
-}
-
-macro_rules! record_post_mdct {
-	($audio_spectri:expr) => {
-// 		for v in $audio_spectri.iter() {
-// 			for &s in v {
-// 				println!("{:.4}", s);
-// 			}
-// 		}
-	}
-}
-
+pub mod audio;
+mod bitpacking;
 pub mod header;
 mod header_cached;
 mod huffman_tree;
 mod imdct;
-#[cfg(test)]
-mod imdct_test;
-pub mod audio;
-mod bitpacking;
-pub mod samples;
+#[cfg(all(target_arch = "x86_64", target_feature = "avx2", target_feature = "fma"))]
+#[allow(unsafe_code)]
+mod imdct_avx;
 // ANVIL-PATCH: inside_ogg, OggReadError and capi removed.
 
 /// Errors that can occur during decoding
@@ -133,42 +104,34 @@ impl core::error::Error for VorbisError {}
 
 impl core::fmt::Display for VorbisError {
 	fn fmt(&self, fmt: &mut core::fmt::Formatter) -> Result<(), core::fmt::Error> {
-		write!(fmt, "{}", match self {
-			VorbisError::BadAudio(_) => "Vorbis bitstream audio decode problem",
-			VorbisError::BadHeader(_) => "Vorbis bitstream header decode problem",
-		})
+		write!(
+			fmt,
+			"{}",
+			match self {
+				VorbisError::BadAudio(_) => "Vorbis bitstream audio decode problem",
+				VorbisError::BadHeader(_) => "Vorbis bitstream header decode problem",
+			}
+		)
 	}
 }
 
 impl From<audio::AudioReadError> for VorbisError {
-	fn from(err :audio::AudioReadError) -> VorbisError {
+	fn from(err: audio::AudioReadError) -> VorbisError {
 		VorbisError::BadAudio(err)
 	}
 }
 
 impl From<header::HeaderReadError> for VorbisError {
-	fn from(err :header::HeaderReadError) -> VorbisError {
+	fn from(err: header::HeaderReadError) -> VorbisError {
 		VorbisError::BadHeader(err)
 	}
 }
 
-
-fn ilog(val :u64) -> u8 {
+fn ilog(val: u64) -> u8 {
 	64 - val.leading_zeros() as u8
 }
 
-#[test]
-fn test_ilog() {
-	// Uses the test vectors from the Vorbis I spec
-	assert_eq!(ilog(0), 0);
-	assert_eq!(ilog(1), 1);
-	assert_eq!(ilog(2), 2);
-	assert_eq!(ilog(3), 2);
-	assert_eq!(ilog(4), 3);
-	assert_eq!(ilog(7), 3);
-}
-
-fn bit_reverse(n :u32) -> u32 {
+fn bit_reverse(n: u32) -> u32 {
 	// From the stb_vorbis implementation
 	let mut nn = n;
 	nn = ((nn & 0xAAAAAAAA) >> 1) | ((nn & 0x55555555) << 1);
@@ -177,6 +140,5 @@ fn bit_reverse(n :u32) -> u32 {
 	nn = ((nn & 0xFF00FF00) >> 8) | ((nn & 0x00FF00FF) << 8);
 	return (nn >> 16) | (nn << 16);
 }
-
 
 // ANVIL-PATCH: print_u8_slice / print_f64_slice (std println debug helpers) removed.

@@ -1,4 +1,9 @@
+use super::Entity;
+use anvil_base::collections::HashMap;
 use core::hash::{BuildHasher, Hasher};
+
+/// A [`HashMap`] keyed by [`Entity`] that hashes with [`EntityHash`].
+pub type EntityHashMap<V> = HashMap<Entity, V, EntityHash>;
 
 /// A [`BuildHasher`] that results in a [`EntityHasher`].
 #[derive(Debug, Default, Clone)]

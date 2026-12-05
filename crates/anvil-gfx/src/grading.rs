@@ -1,8 +1,8 @@
-//! The doll light-rig carrier: a per-camera grading component the offscreen drawer packs into the
-//! view uniform (`gfx/view.rs`'s `ColorGradingUniform::from_parts`).
+//! A per-camera grading component the offscreen drawer packs into the view uniform
+//! (`view.rs`'s `ColorGradingUniform::from_parts`).
 //!
-//! The rig rides in the sections (gain = light colour, lift = sky, gamma = ground, contrast = direction to the light);
-//! `global.exposure` marks the doll views.
+//! An offscreen view's light rig rides in the sections (gain = light colour, lift = sky, gamma = ground, contrast =
+//! direction to the light); `global.exposure` marks such views.
 
 use anvil_ecs::component::Component;
 use core::ops::Range;

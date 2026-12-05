@@ -1,7 +1,8 @@
 //! The dev build's logger: every `log` record to stderr as `seconds LEVEL target: message`.
-//! Default level `info`; `RUST_LOG` directives
-//! (`level` or `target=level`, comma separated) apply on top, the longest matching target prefix wins.
-//! A release build installs none: its log macros are compiled out.
+//! Default level `info`; the game's directives (`level` or `target=level`, comma separated) apply on top,
+//! the longest matching target prefix wins. The engine reads no environment: the game passes the text.
+//! Enabled by the `logger` feature, which a game lists only in dev builds; a release build (no debug assertions)
+//! has every log macro compiled out by `log`'s `release_max_level_off`, so nothing is formatted or emitted.
 use crate::prelude::*;
 use anvil_platform::io::Stderr;
 use anvil_platform::time::Instant;
@@ -65,14 +66,15 @@ impl Log for Logger {
     fn flush(&self) {}
 }
 
-pub fn init() {
+/// Installs the logger; `directives` is the game's override text (`None` keeps `info`).
+pub fn init(directives: Option<&str>) {
     let mut logger = Logger {
         start: Instant::now(),
         default: LevelFilter::Info,
         targets: Vec::new(),
     };
-    if let Some(env) = anvil_platform::env::var(c"RUST_LOG") {
-        logger.directives(&env);
+    if let Some(text) = directives {
+        logger.directives(text);
     }
     let max = logger
         .targets

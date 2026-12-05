@@ -5,7 +5,7 @@ use core::ptr::NonNull;
 use crate::{
     archetype::{ARCHETYPE_CREATED, Archetype, ArchetypeCreated, ArchetypeId, Archetypes},
     bundle::{Bundle, BundleId, BundleInfo},
-    change_detection::{MaybeLocation, Tick},
+    change_detection::Tick,
     component::{ComponentId, Components, StorageType},
     entity::{Entity, EntityLocation},
     event::{EntityComponentsTrigger, GlobalTrigger},
@@ -121,7 +121,6 @@ impl<'w> BundleRemover<'w> {
                     ARCHETYPE_CREATED,
                     &mut ArchetypeCreated(new_archetype_id),
                     &mut GlobalTrigger,
-                    MaybeLocation::caller(),
                 );
             }
         }
@@ -150,7 +149,6 @@ impl<'w> BundleRemover<'w> {
         &mut self,
         entity: Entity,
         location: EntityLocation,
-        caller: MaybeLocation,
         pre_remove: impl FnOnce(
             &mut SparseSets,
             Option<&mut Table>,
@@ -180,14 +178,12 @@ impl<'w> BundleRemover<'w> {
                         old_archetype: Some(self.old_archetype.as_ref()),
                         new_archetype: Some(self.new_archetype.as_ref()),
                     },
-                    caller,
                 );
             }
             deferred_world.trigger_on_discard(
                 self.old_archetype.as_ref(),
                 entity,
                 bundle_components_in_archetype(),
-                caller,
                 self.relationship_hook_mode,
             );
             if self.old_archetype.as_ref().has_remove_observer() {
@@ -201,14 +197,12 @@ impl<'w> BundleRemover<'w> {
                         old_archetype: Some(self.old_archetype.as_ref()),
                         new_archetype: Some(self.new_archetype.as_ref()),
                     },
-                    caller,
                 );
             }
             deferred_world.trigger_on_remove(
                 self.old_archetype.as_ref(),
                 entity,
                 bundle_components_in_archetype(),
-                caller,
             );
         }
 

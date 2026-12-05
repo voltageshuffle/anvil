@@ -9,13 +9,11 @@ use alloc::{boxed::Box, vec::Vec};
 #[cfg(feature = "wav")]
 use core::ops::Range;
 #[cfg(feature = "vorbis")]
-use lewton::audio::{PreviousWindowRight, read_audio_packet_generic};
+use lewton::audio::{PreviousWindowRight, read_audio_packet};
 #[cfg(feature = "vorbis")]
 use lewton::header::{
     IdentHeader, SetupHeader, read_header_comment, read_header_ident, read_header_setup,
 };
-#[cfg(feature = "vorbis")]
-use lewton::samples::InterleavedSamples;
 #[cfg(feature = "vorbis")]
 use ogg_nrp::{OggDemuxer, PacketOut};
 
@@ -103,8 +101,9 @@ impl Decoder {
             setup: None,
             window: PreviousWindowRight::new(),
         };
+        let mut headers = Vec::new();
         while reader.setup.is_none() {
-            reader.step()?;
+            reader.step(&mut headers)?;
         }
         let ident = reader.ident.as_ref()?;
         let (channels, rate) = (ident.audio_channels as u16, ident.audio_sample_rate);
@@ -125,6 +124,99 @@ impl Decoder {
 
     pub fn rate(&self) -> u32 {
         self.rate
+    }
+
+    /// Decodes up to `out.len() / 2` whole frames into `out`, interleaved stereo (a mono file on both sides, a
+    /// wider one its first two channels); returns the frames written, fewer only at the end of the file. Read
+    /// frames only through this or only through the iterator, not both: it starts at a frame boundary.
+    pub fn read_stereo(&mut self, out: &mut [f32]) -> usize {
+        let channels = self.channels as usize;
+        let want = out.len() / 2;
+        match &mut self.kind {
+            #[cfg(not(any(feature = "wav", feature = "vorbis")))]
+            Kind::None => {
+                let _ = (channels, want);
+                0
+            }
+            #[cfg(feature = "wav")]
+            Kind::Wav {
+                bytes,
+                encoding,
+                at,
+                end,
+            } => {
+                let w = encoding.width();
+                let frame = w * channels;
+                let n = want.min((*end - *at) / frame);
+                let src = &bytes[*at..*at + n * frame];
+                let out = &mut out[..2 * n];
+                match channels {
+                    2 => encoding.convert(src, out),
+                    1 => {
+                        // Converted a stack buffer at a time, then on both sides.
+                        let mut tmp = [0.0f32; 256];
+                        for (s, o) in src.chunks(256 * w).zip(out.chunks_mut(512)) {
+                            let m = o.len() / 2;
+                            encoding.convert(s, &mut tmp[..m]);
+                            for (o, &v) in o.as_chunks_mut::<2>().0.iter_mut().zip(&tmp[..m]) {
+                                *o = [v, v];
+                            }
+                        }
+                    }
+                    _ => {
+                        for (o, f) in out
+                            .as_chunks_mut::<2>()
+                            .0
+                            .iter_mut()
+                            .zip(src.chunks_exact(frame))
+                        {
+                            o[0] = encoding.sample(&f[..w]);
+                            o[1] = encoding.sample(&f[w..2 * w]);
+                        }
+                    }
+                }
+                *at += n * frame;
+                n
+            }
+            #[cfg(feature = "vorbis")]
+            Kind::Ogg { reader, packet, at } => {
+                let mut done = 0;
+                while done < want {
+                    if *at == packet.len() {
+                        // A damaged packet ends the stream, like the end of the file.
+                        *at = 0;
+                        if reader.next_samples(packet).is_none() {
+                            break;
+                        }
+                    }
+                    let k = ((packet.len() - *at) / channels).min(want - done);
+                    let src = &packet[*at..*at + k * channels];
+                    let dst = &mut out[2 * done..2 * (done + k)];
+                    match channels {
+                        2 => dst.copy_from_slice(src),
+                        1 => {
+                            for (o, &v) in dst.as_chunks_mut::<2>().0.iter_mut().zip(src) {
+                                *o = [v, v];
+                            }
+                        }
+                        _ => {
+                            for (o, f) in dst
+                                .as_chunks_mut::<2>()
+                                .0
+                                .iter_mut()
+                                .zip(src.chunks_exact(channels))
+                            {
+                                o[0] = f[0];
+                                o[1] = f[1];
+                            }
+                        }
+                    }
+                    *at += k * channels;
+                    done += k;
+                }
+                done
+            }
+        }
     }
 }
 
@@ -155,8 +247,8 @@ impl Iterator for Decoder {
             Kind::Ogg { reader, packet, at } => {
                 while *at == packet.len() {
                     // A damaged packet ends the stream, like the end of the file.
-                    *packet = reader.next_samples()?;
                     *at = 0;
+                    reader.next_samples(packet)?;
                 }
                 let s = packet[*at];
                 *at += 1;
@@ -198,11 +290,12 @@ struct OggReader {
 
 #[cfg(feature = "vorbis")]
 impl OggReader {
-    /// Handles the next packet: `Some(samples)` for an audio packet (maybe none, for a header or the first
+    /// Handles the next packet into `out`: its samples for an audio packet (none for a header or the first
     /// audio packet), `None` at the end of the stream or on a broken header.
-    fn step(&mut self) -> Option<Vec<f32>> {
+    fn step(&mut self, out: &mut Vec<f32>) -> Option<()> {
+        out.clear();
         loop {
-            let Some((serial, out)) = self.demux.next_packet() else {
+            let Some((serial, packet_out)) = self.demux.next_packet() else {
                 if self.pos < self.bytes.len() {
                     let end = (self.pos + CHUNK).min(self.bytes.len());
                     self.demux.write(&self.bytes[self.pos..end]);
@@ -219,7 +312,7 @@ impl OggReader {
                 }
                 continue;
             };
-            let PacketOut::Packet(p) = out else {
+            let PacketOut::Packet(p) = packet_out else {
                 continue;
             };
             let bytes = p.packet;
@@ -231,34 +324,36 @@ impl OggReader {
             }
             let Some(ident) = &self.ident else {
                 self.ident = Some(read_header_ident(bytes).ok()?);
-                return Some(Vec::new());
+                return Some(());
             };
             if !self.comment {
                 read_header_comment(bytes).ok()?;
                 self.comment = true;
-                return Some(Vec::new());
+                return Some(());
             }
             let Some(setup) = &self.setup else {
                 let blocks = (ident.blocksize_0, ident.blocksize_1);
                 self.setup = Some(read_header_setup(bytes, ident.audio_channels, blocks).ok()?);
-                return Some(Vec::new());
+                return Some(());
             };
             if bytes.is_empty() {
                 continue;
             }
             // A damaged packet ends the stream, like the end of the file.
-            let s: InterleavedSamples<f32> =
-                read_audio_packet_generic(ident, setup, bytes, &mut self.window).ok()?;
-            return Some(s.samples);
+            read_audio_packet(ident, setup, bytes, &mut self.window, out).ok()?;
+            return Some(());
         }
     }
 
-    fn next_samples(&mut self) -> Option<Vec<f32>> {
+    fn next_samples(&mut self, out: &mut Vec<f32>) -> Option<()> {
         loop {
-            let s = self.step()?;
-            if !s.is_empty() {
-                return Some(s);
+            self.step(out)?;
+            if !out.is_empty() {
+                return Some(());
             }
         }
     }
 }
+
+#[cfg(all(test, feature = "vorbis"))]
+mod tests;

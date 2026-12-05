@@ -1,52 +1,29 @@
 use crate::{
     archetype::Archetype,
     bundle::{
-        Bundle, BundleFromComponents, BundleInserter, BundleRemover, DynamicBundle, InsertMode,
+        Bundle, BundleFromComponents, BundleId, BundleInserter, BundleRemover, DynamicBundle,
+        InsertMode,
     },
-    change_detection::{ComponentTicks, MaybeLocation},
+    change_detection::ComponentTicks,
     component::{Component, ComponentId, Mutable, StorageType},
     entity::{Entity, EntityLocation},
     event::{EntityComponentsTrigger, EntityEvent},
     lifecycle::{DESPAWN, DISCARD, DespawnEvent, DiscardEvent, REMOVE, RemoveEvent},
-    query::{
-        DebugCheckedUnwrap, QueryAccessError, ReadOnlyQueryData, ReleaseStateQueryData,
-        SingleEntityQueryData,
-    },
+    query::DebugCheckedUnwrap,
     relationship::RelationshipHookMode,
-    resource::{Resource, ResourceEntities},
-    world::{
-        ComponentEntry, DynamicComponentFetch, EntityMut, EntityRef, Mut, OccupiedComponentEntry,
-        Ref, VacantComponentEntry, World, error::EntityComponentError,
-        unsafe_world_cell::UnsafeEntityCell,
-    },
+    world::{EntityMut, EntityRef, Mut, Ref, World, unsafe_world_cell::UnsafeEntityCell},
 };
 
 use alloc::vec::Vec;
 use anvil_ptr::{MovingPtr, OwningPtr, move_as_ptr};
-use core::{any::TypeId, marker::PhantomData, mem::MaybeUninit};
+use core::{any::TypeId, mem::MaybeUninit};
 
-/// A mutable reference to a particular [`Entity`], and the entire world.
+/// A mutable reference to a particular [`Entity`] and the entire world, caching the
+/// [`EntityLocation`] to avoid repeated lookups. Only one can exist per world at a time; see
+/// [`EntityMut`] for disjoint access to several entities.
 ///
-/// This is essentially a performance-optimized `(Entity, &mut World)` tuple,
-/// which caches the [`EntityLocation`] to reduce duplicate lookups.
-///
-/// Since this type provides mutable access to the entire world, only one
-/// [`EntityWorldMut`] can exist at a time for a given world.
-///
-/// See also [`EntityMut`], which allows disjoint mutable access to multiple
-/// entities at once.  Unlike `EntityMut`, this type allows adding and
-/// removing components, and despawning the entity.
-///
-/// # Invariants and Risk
-///
-/// An [`EntityWorldMut`] may point to a despawned entity.
-/// You can check this via `is_despawned`.
-/// Using an [`EntityWorldMut`] of a despawned entity may panic in some contexts, so read method documentation carefully.
-///
-/// Unless you have strong reason to assume these invariants, you should generally avoid keeping an [`EntityWorldMut`] to an entity that is potentially not spawned.
-/// For example, when inserting a component, that component insert may trigger an observer that despawns the entity.
-/// So, when you don't have full knowledge of what commands may interact with this entity,
-/// do not further use this value without first checking `is_despawned`.
+/// It may point to a despawned entity (an insert can trigger an observer that despawns it); most
+/// methods panic then.
 pub struct EntityWorldMut<'w> {
     world: &'w mut World,
     entity: Entity,
@@ -54,7 +31,6 @@ pub struct EntityWorldMut<'w> {
 }
 
 impl<'w> EntityWorldMut<'w> {
-    #[track_caller]
     #[inline(never)]
     #[cold]
     fn panic_despawned(&self) -> ! {
@@ -63,14 +39,6 @@ impl<'w> EntityWorldMut<'w> {
             self.entity,
             self.world.entities().get_spawned(self.entity).unwrap_err()
         );
-    }
-
-    #[inline(always)]
-    #[track_caller]
-    pub(crate) fn assert_not_despawned(&self) {
-        if self.location.is_none() {
-            self.panic_despawned()
-        }
     }
 
     #[inline(always)]
@@ -219,50 +187,31 @@ impl<'w> EntityWorldMut<'w> {
     }
 
     /// Returns `true` if the current entity has a component of type `T`.
-    /// Otherwise, this returns `false`.
-    ///
-    /// ## Notes
-    ///
-    /// If you do not know the concrete type of a component, consider using
-    /// [`Self::contains_id`] or [`Self::contains_type_id`].
     ///
     /// # Panics
     ///
-    /// If the entity has been despawned while this `EntityWorldMut` is still alive.
+    /// If the entity has been despawned.
     #[inline]
     pub fn contains<T: Component>(&self) -> bool {
         self.contains_type_id(TypeId::of::<T>())
     }
 
-    /// Returns `true` if the current entity has a component identified by `component_id`.
-    /// Otherwise, this returns false.
-    ///
-    /// ## Notes
-    ///
-    /// - If you know the concrete type of the component, you should prefer [`Self::contains`].
-    /// - If you know the component's [`TypeId`] but not its [`ComponentId`], consider using
-    ///   [`Self::contains_type_id`].
+    /// Returns `true` if the current entity has the component `component_id`.
     ///
     /// # Panics
     ///
-    /// If the entity has been despawned while this `EntityWorldMut` is still alive.
+    /// If the entity has been despawned.
     #[inline]
     pub fn contains_id(&self, component_id: ComponentId) -> bool {
         self.as_unsafe_entity_cell_readonly()
             .contains_id(component_id)
     }
 
-    /// Returns `true` if the current entity has a component with the type identified by `type_id`.
-    /// Otherwise, this returns false.
-    ///
-    /// ## Notes
-    ///
-    /// - If you know the concrete type of the component, you should prefer [`Self::contains`].
-    /// - If you have a [`ComponentId`] instead of a [`TypeId`], consider using [`Self::contains_id`].
+    /// Returns `true` if the current entity has a component with the type `type_id`.
     ///
     /// # Panics
     ///
-    /// If the entity has been despawned while this `EntityWorldMut` is still alive.
+    /// If the entity has been despawned.
     #[inline]
     pub fn contains_type_id(&self, type_id: TypeId) -> bool {
         self.as_unsafe_entity_cell_readonly()
@@ -278,32 +227,6 @@ impl<'w> EntityWorldMut<'w> {
     #[inline]
     pub fn get<T: Component>(&self) -> Option<&'_ T> {
         self.as_readonly().get()
-    }
-
-    /// Returns read-only components for the current entity that match the query `Q`.
-    ///
-    /// # Panics
-    ///
-    /// If the entity does not have the components required by the query `Q` or if the entity
-    /// has been despawned while this `EntityWorldMut` is still alive.
-    #[inline]
-    pub fn components<Q: ReadOnlyQueryData + ReleaseStateQueryData + SingleEntityQueryData>(
-        &self,
-    ) -> Q::Item<'_, 'static> {
-        self.as_readonly().components::<Q>()
-    }
-
-    /// Returns read-only components for the current entity that match the query `Q`,
-    /// or `None` if the entity does not have the components required by the query `Q`.
-    ///
-    /// # Panics
-    ///
-    /// If the entity has been despawned while this `EntityWorldMut` is still alive.
-    #[inline]
-    pub fn get_components<Q: ReadOnlyQueryData + ReleaseStateQueryData + SingleEntityQueryData>(
-        &self,
-    ) -> Result<Q::Item<'_, 'static>, QueryAccessError> {
-        self.as_readonly().get_components::<Q>()
     }
 
     /// Gets access to the component of type `T` for the current entity,
@@ -343,96 +266,6 @@ impl<'w> EntityWorldMut<'w> {
         unsafe { self.into_unsafe_entity_cell().get_mut() }
     }
 
-    /// Gets a reference to the resource of the given type
-    ///
-    /// # Panics
-    ///
-    /// Panics if the resource does not exist.
-    /// Use [`get_resource`](EntityWorldMut::get_resource) instead if you want to handle this case.
-    #[inline]
-    #[track_caller]
-    pub fn resource<R: Resource>(&self) -> &R {
-        self.world.resource::<R>()
-    }
-
-    /// Gets a mutable reference to the resource of the given type
-    ///
-    /// # Panics
-    ///
-    /// Panics if the resource does not exist.
-    /// Use [`get_resource_mut`](World::get_resource_mut) instead if you want to handle this case.
-    ///
-    /// If you want to instead insert a value if the resource does not exist,
-    /// use [`get_resource_or_insert_with`](World::get_resource_or_insert_with).
-    #[inline]
-    #[track_caller]
-    pub fn resource_mut<R: Resource<Mutability = Mutable>>(&mut self) -> Mut<'_, R> {
-        self.world.resource_mut::<R>()
-    }
-
-    /// Gets a reference to the resource of the given type if it exists
-    #[inline]
-    pub fn get_resource<R: Resource>(&self) -> Option<&R> {
-        self.world.get_resource()
-    }
-
-    /// Gets a mutable reference to the resource of the given type if it exists
-    #[inline]
-    pub fn get_resource_mut<R: Resource<Mutability = Mutable>>(&mut self) -> Option<Mut<'_, R>> {
-        self.world.get_resource_mut()
-    }
-
-    /// Temporarily removes the requested resource from the [`World`], runs custom user code,
-    /// then re-adds the resource before returning.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the resource does not exist.
-    /// Use [`try_resource_scope`](Self::try_resource_scope) instead if you want to handle this case.
-    ///
-    /// See [`World::resource_scope`] for further details.
-    #[track_caller]
-    pub fn resource_scope<R: Resource, U>(
-        &mut self,
-        f: impl FnOnce(&mut EntityWorldMut, Mut<R>) -> U,
-    ) -> U {
-        let id = self.id();
-        self.world_scope(|world| {
-            world.resource_scope(|world, res| {
-                // Acquiring a new EntityWorldMut here and using that instead of `self` is fine because
-                // the outer `world_scope` will handle updating our location if it gets changed by the user code
-                let mut this = world.entity_mut(id);
-                f(&mut this, res)
-            })
-        })
-    }
-
-    /// Temporarily removes the requested resource from the [`World`] if it exists, runs custom user code,
-    /// then re-adds the resource before returning. Returns `None` if the resource does not exist in the [`World`].
-    ///
-    /// See [`World::try_resource_scope`] for further details.
-    pub fn try_resource_scope<R: Resource, U>(
-        &mut self,
-        f: impl FnOnce(&mut EntityWorldMut, Mut<R>) -> U,
-    ) -> Option<U> {
-        let id = self.id();
-        self.world_scope(|world| {
-            world.try_resource_scope(|world, res| {
-                // Acquiring a new EntityWorldMut here and using that instead of `self` is fine because
-                // the outer `world_scope` will handle updating our location if it gets changed by the user code
-                let mut this = world.entity_mut(id);
-                f(&mut this, res)
-            })
-        })
-    }
-
-    /// Retrieves this world's [`ResourceEntities`].
-    #[inline]
-    #[track_caller]
-    pub fn resource_entities(&self) -> &ResourceEntities {
-        self.world.resource_entities()
-    }
-
     /// Retrieves the change ticks for the given component. This can be useful for implementing change
     /// detection in custom runtimes.
     ///
@@ -444,175 +277,6 @@ impl<'w> EntityWorldMut<'w> {
         self.as_readonly().get_change_ticks::<T>()
     }
 
-    /// Get the [`MaybeLocation`] from where the given [`Component`] was last changed from.
-    /// This contains information regarding the last place (in code) that changed this component and can be useful for debugging.
-    /// For more information, see [`Location`](https://doc.rust-lang.org/nightly/core/panic/struct.Location.html).
-    ///
-    /// # Panics
-    ///
-    /// If the entity has been despawned while this `EntityWorldMut` is still alive.
-    #[inline]
-    pub fn get_changed_by<T: Component>(&self) -> Option<MaybeLocation> {
-        self.as_readonly().get_changed_by::<T>()
-    }
-
-    /// Retrieves the change ticks for the given [`ComponentId`]. This can be useful for implementing change
-    /// detection in custom runtimes.
-    ///
-    /// **You should prefer to use the typed API [`EntityWorldMut::get_change_ticks`] where possible and only
-    /// use this in cases where the actual component types are not known at
-    /// compile time.**
-    ///
-    /// # Panics
-    ///
-    /// If the entity has been despawned while this `EntityWorldMut` is still alive.
-    #[inline]
-    pub fn get_change_ticks_by_id(&self, component_id: ComponentId) -> Option<ComponentTicks> {
-        self.as_readonly().get_change_ticks_by_id(component_id)
-    }
-
-    /// Returns untyped read-only reference(s) to component(s) for the
-    /// current entity, based on the given [`ComponentId`]s.
-    ///
-    /// **You should prefer to use the typed API [`EntityWorldMut::get`] where
-    /// possible and only use this in cases where the actual component types
-    /// are not known at compile time.**
-    ///
-    /// Unlike [`EntityWorldMut::get`], this returns untyped reference(s) to
-    /// component(s), and it's the job of the caller to ensure the correct
-    /// type(s) are dereferenced (if necessary).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`EntityComponentError::MissingComponent`] if the entity does
-    /// not have a component.
-    ///
-    /// # Examples
-    ///
-    /// For examples on how to use this method, see [`EntityRef::get_by_id`].
-    ///
-    /// # Panics
-    ///
-    /// If the entity has been despawned while this `EntityWorldMut` is still alive.
-    #[inline]
-    pub fn get_by_id<F: DynamicComponentFetch>(
-        &self,
-        component_ids: F,
-    ) -> Result<F::Ref<'_>, EntityComponentError> {
-        self.as_readonly().get_by_id(component_ids)
-    }
-
-    /// Returns [untyped mutable reference(s)](crate::change_detection::MutUntyped) to component(s) for
-    /// the current entity, based on the given [`ComponentId`]s.
-    /// Assumes the given [`ComponentId`]s refer to mutable components.
-    ///
-    /// **You should prefer to use the typed API [`EntityWorldMut::get_mut`] where
-    /// possible and only use this in cases where the actual component types
-    /// are not known at compile time.**
-    ///
-    /// Unlike [`EntityWorldMut::get_mut`], this returns untyped reference(s) to
-    /// component(s), and it's the job of the caller to ensure the correct
-    /// type(s) are dereferenced (if necessary).
-    ///
-    /// # Errors
-    ///
-    /// - Returns [`EntityComponentError::MissingComponent`] if the entity does
-    ///   not have a component.
-    /// - Returns [`EntityComponentError::AliasedMutability`] if a component
-    ///   is requested multiple times.
-    ///
-    /// # Panics
-    ///
-    /// If the entity has been despawned while this `EntityWorldMut` is still alive.
-    ///
-    /// # Safety
-    /// It is the callers responsibility to ensure that
-    /// - the provided [`ComponentId`]s must refer to mutable components.
-    #[inline]
-    pub unsafe fn get_mut_assume_mutable_by_id<F: DynamicComponentFetch>(
-        &mut self,
-        component_ids: F,
-    ) -> Result<F::Mut<'_>, EntityComponentError> {
-        // SAFETY: Upheld by caller
-        unsafe {
-            self.as_mutable()
-                .into_mut_assume_mutable_by_id(component_ids)
-        }
-    }
-
-    /// Consumes `self` and returns [untyped mutable reference(s)](crate::change_detection::MutUntyped)
-    /// to component(s) with lifetime `'w` for the current entity, based on the
-    /// given [`ComponentId`]s.
-    ///
-    /// **You should prefer to use the typed API [`EntityWorldMut::into_mut`] where
-    /// possible and only use this in cases where the actual component types
-    /// are not known at compile time.**
-    ///
-    /// Unlike [`EntityWorldMut::into_mut`], this returns untyped reference(s) to
-    /// component(s), and it's the job of the caller to ensure the correct
-    /// type(s) are dereferenced (if necessary).
-    ///
-    /// # Errors
-    ///
-    /// - Returns [`EntityComponentError::MissingComponent`] if the entity does
-    ///   not have a component.
-    /// - Returns [`EntityComponentError::AliasedMutability`] if a component
-    ///   is requested multiple times.
-    ///
-    /// # Examples
-    ///
-    /// For examples on how to use this method, see [`EntityMut::into_mut_by_id`].
-    ///
-    /// # Panics
-    ///
-    /// If the entity has been despawned while this `EntityWorldMut` is still alive.
-    #[inline]
-    pub fn into_mut_by_id<F: DynamicComponentFetch>(
-        self,
-        component_ids: F,
-    ) -> Result<F::Mut<'w>, EntityComponentError> {
-        self.into_mutable().into_mut_by_id(component_ids)
-    }
-
-    /// Consumes `self` and returns [untyped mutable reference(s)](crate::change_detection::MutUntyped)
-    /// to component(s) with lifetime `'w` for the current entity, based on the
-    /// given [`ComponentId`]s.
-    /// Assumes the given [`ComponentId`]s refer to mutable components.
-    ///
-    /// **You should prefer to use the typed API [`EntityWorldMut::into_mut`] where
-    /// possible and only use this in cases where the actual component types
-    /// are not known at compile time.**
-    ///
-    /// Unlike [`EntityWorldMut::into_mut`], this returns untyped reference(s) to
-    /// component(s), and it's the job of the caller to ensure the correct
-    /// type(s) are dereferenced (if necessary).
-    ///
-    /// # Errors
-    ///
-    /// - Returns [`EntityComponentError::MissingComponent`] if the entity does
-    ///   not have a component.
-    /// - Returns [`EntityComponentError::AliasedMutability`] if a component
-    ///   is requested multiple times.
-    ///
-    /// # Panics
-    ///
-    /// If the entity has been despawned while this `EntityWorldMut` is still alive.
-    ///
-    /// # Safety
-    /// It is the callers responsibility to ensure that
-    /// - the provided [`ComponentId`]s must refer to mutable components.
-    #[inline]
-    pub unsafe fn into_mut_assume_mutable_by_id<F: DynamicComponentFetch>(
-        self,
-        component_ids: F,
-    ) -> Result<F::Mut<'w>, EntityComponentError> {
-        // SAFETY: Upheld by caller
-        unsafe {
-            self.into_mutable()
-                .into_mut_assume_mutable_by_id(component_ids)
-        }
-    }
-
     /// Adds a [`Bundle`] of components to the entity.
     ///
     /// This will overwrite any previous value(s) of the same component type.
@@ -620,72 +284,17 @@ impl<'w> EntityWorldMut<'w> {
     /// # Panics
     ///
     /// If the entity has been despawned while this `EntityWorldMut` is still alive.
-    #[track_caller]
     pub fn insert<T: Bundle>(&mut self, bundle: T) -> &mut Self {
         move_as_ptr!(bundle);
-        self.insert_with_caller(
-            bundle,
-            InsertMode::Replace,
-            MaybeLocation::caller(),
-            RelationshipHookMode::Run,
-        )
-    }
-
-    /// Adds a [`Bundle`] of components to the entity.
-    /// [`Relationship`](crate::relationship::Relationship) components in the bundle will follow the configuration
-    /// in `relationship_hook_mode`.
-    ///
-    /// This will overwrite any previous value(s) of the same component type.
-    ///
-    /// # Warning
-    ///
-    /// This can easily break the integrity of relationships. This is intended to be used for cloning and spawning code internals,
-    /// not most user-facing scenarios.
-    ///
-    /// # Panics
-    ///
-    /// If the entity has been despawned while this `EntityWorldMut` is still alive.
-    #[track_caller]
-    pub fn insert_with_relationship_hook_mode<T: Bundle>(
-        &mut self,
-        bundle: T,
-        relationship_hook_mode: RelationshipHookMode,
-    ) -> &mut Self {
-        move_as_ptr!(bundle);
-        self.insert_with_caller(
-            bundle,
-            InsertMode::Replace,
-            MaybeLocation::caller(),
-            relationship_hook_mode,
-        )
-    }
-
-    /// Adds a [`Bundle`] of components to the entity without overwriting.
-    ///
-    /// This will leave any previous value(s) of the same component type
-    /// unchanged.
-    ///
-    /// # Panics
-    ///
-    /// If the entity has been despawned while this `EntityWorldMut` is still alive.
-    #[track_caller]
-    pub fn insert_if_new<T: Bundle>(&mut self, bundle: T) -> &mut Self {
-        move_as_ptr!(bundle);
-        self.insert_with_caller(
-            bundle,
-            InsertMode::Keep,
-            MaybeLocation::caller(),
-            RelationshipHookMode::Run,
-        )
+        self.insert_with_mode(bundle, InsertMode::Replace, RelationshipHookMode::Run)
     }
 
     /// Adds a [`Bundle`] of components to the entity.
     #[inline]
-    pub(crate) fn insert_with_caller<T: Bundle>(
+    pub(crate) fn insert_with_mode<T: Bundle>(
         &mut self,
         bundle: MovingPtr<'_, T>,
         mode: InsertMode,
-        caller: MaybeLocation,
         relationship_hook_mode: RelationshipHookMode,
     ) -> &mut Self {
         let location = self.location();
@@ -703,14 +312,7 @@ impl<'w> EntityWorldMut<'w> {
         //   and the caller ensures that the value is not accessed or dropped after this function
         //   returns.
         let (bundle, location) = bundle.partial_move(|bundle| unsafe {
-            bundle_inserter.insert(
-                self.entity,
-                location,
-                bundle,
-                mode,
-                caller,
-                relationship_hook_mode,
-            )
+            bundle_inserter.insert(self.entity, location, bundle, mode, relationship_hook_mode)
         });
         self.location = Some(location);
         self.world.flush();
@@ -722,11 +324,7 @@ impl<'w> EntityWorldMut<'w> {
         self
     }
 
-    /// Inserts a dynamic [`Component`] into the entity.
-    ///
-    /// This will overwrite any previous value(s) of the same component type.
-    ///
-    /// You should prefer to use the typed API [`EntityWorldMut::insert`] where possible.
+    /// Untyped [`EntityWorldMut::insert`] of one component, overwriting an existing value.
     ///
     /// # Safety
     ///
@@ -735,8 +333,7 @@ impl<'w> EntityWorldMut<'w> {
     ///
     /// # Panics
     ///
-    /// If the entity has been despawned while this `EntityWorldMut` is still alive.
-    #[track_caller]
+    /// If the entity has been despawned.
     pub unsafe fn insert_by_id(
         &mut self,
         component_id: ComponentId,
@@ -744,11 +341,10 @@ impl<'w> EntityWorldMut<'w> {
     ) -> &mut Self {
         // SAFETY: Upheld by caller
         unsafe {
-            self.insert_by_id_with_caller(
+            self.insert_by_id_with_mode(
                 component_id,
                 component,
                 InsertMode::Replace,
-                MaybeLocation::caller(),
                 RelationshipHookMode::Run,
             )
         }
@@ -757,12 +353,11 @@ impl<'w> EntityWorldMut<'w> {
     /// # Safety
     /// - [`OwningPtr`] must be a valid reference to the type represented by [`ComponentId`]
     #[inline]
-    pub(crate) unsafe fn insert_by_id_with_caller(
+    pub(crate) unsafe fn insert_by_id_with_mode(
         &mut self,
         component_id: ComponentId,
         component: OwningPtr<'_>,
         mode: InsertMode,
-        caller: MaybeLocation,
         relationship_hook_insert_mode: RelationshipHookMode,
     ) -> &mut Self {
         let location = self.location();
@@ -794,63 +389,9 @@ impl<'w> EntityWorldMut<'w> {
                 Some(component).into_iter(),
                 Some(storage_type).iter().cloned(),
                 mode,
-                caller,
                 relationship_hook_insert_mode,
             )
         });
-        self.world.flush();
-        self.update_location();
-        self
-    }
-
-    /// # Safety
-    /// see [`EntityWorldMut::insert_by_ids`]
-    #[track_caller]
-    pub(crate) unsafe fn insert_by_ids_internal<'a, I: Iterator<Item = OwningPtr<'a>>>(
-        &mut self,
-        component_ids: &[ComponentId],
-        iter_components: I,
-        relationship_hook_insert_mode: RelationshipHookMode,
-    ) -> &mut Self {
-        let location = self.location();
-        let change_tick = self.world.change_tick();
-        let bundle_id = self.world.bundles.init_dynamic_info(
-            &mut self.world.storages,
-            &self.world.components,
-            component_ids,
-        );
-
-        // SAFETY:
-        // init done above via init_dynamic_info
-        let mut storage_types =
-            core::mem::take(unsafe { self.world.bundles.get_storages_unchecked(bundle_id) });
-        // SAFETY:
-        // - bundle initialized above
-        // - archetype id taken from existing entity
-        let bundle_inserter = unsafe {
-            BundleInserter::new_with_id(self.world, location.archetype_id, bundle_id, change_tick)
-        };
-
-        // SAFETY:
-        // - owning pointers are of the component's types per precondition
-        // - storage types retrieved above
-        // - entity & location both belong to self
-        self.location = Some(unsafe {
-            insert_dynamic_bundle(
-                bundle_inserter,
-                self.entity,
-                location,
-                iter_components,
-                (*storage_types).iter().cloned(),
-                InsertMode::Replace,
-                MaybeLocation::caller(),
-                relationship_hook_insert_mode,
-            )
-        });
-        // SAFETY:
-        // same as above
-        *unsafe { self.world.bundles.get_storages_unchecked(bundle_id) } =
-            core::mem::take(&mut storage_types);
         self.world.flush();
         self.update_location();
         self
@@ -865,7 +406,6 @@ impl<'w> EntityWorldMut<'w> {
     ///
     /// If the entity has been despawned while this `EntityWorldMut` is still alive.
     #[must_use]
-    #[track_caller]
     pub fn take<T: Bundle + BundleFromComponents>(&mut self) -> Option<T> {
         let location = self.location();
         let entity = self.entity;
@@ -881,7 +421,6 @@ impl<'w> EntityWorldMut<'w> {
             remover.remove(
                 entity,
                 location,
-                MaybeLocation::caller(),
                 |sets, table, components, bundle_components| {
                     let mut bundle_components = bundle_components.iter().copied();
                     (
@@ -924,13 +463,8 @@ impl<'w> EntityWorldMut<'w> {
     /// # Panics
     ///
     /// If the entity has been despawned while this `EntityWorldMut` is still alive.
-    #[track_caller]
-    pub fn remove<T: Bundle>(&mut self) -> &mut Self {
-        self.remove_with_caller::<T>(MaybeLocation::caller())
-    }
-
     #[inline]
-    pub(crate) fn remove_with_caller<T: Bundle>(&mut self, caller: MaybeLocation) -> &mut Self {
+    pub fn remove<T: Bundle>(&mut self) -> &mut Self {
         let location = self.location();
         let change_tick = self.world.change_tick();
 
@@ -943,15 +477,8 @@ impl<'w> EntityWorldMut<'w> {
         // SAFETY:
         // - The remover archetype came from the passed location and the removal can not fail.
         // - `location` was obtained from a valid `Self`.
-        let new_location = unsafe {
-            remover.remove(
-                self.entity,
-                location,
-                caller,
-                BundleRemover::empty_pre_remove,
-            )
-        }
-        .0;
+        let new_location =
+            unsafe { remover.remove(self.entity, location, BundleRemover::empty_pre_remove) }.0;
 
         self.location = Some(new_location);
         self.world.flush();
@@ -966,16 +493,10 @@ impl<'w> EntityWorldMut<'w> {
     /// # Panics
     ///
     /// If the entity has been despawned while this `EntityWorldMut` is still alive.
-    #[track_caller]
-    pub fn retain<T: Bundle>(&mut self) -> &mut Self {
-        self.retain_with_caller::<T>(MaybeLocation::caller())
-    }
-
     #[inline]
-    pub(crate) fn retain_with_caller<T: Bundle>(&mut self, caller: MaybeLocation) -> &mut Self {
+    pub fn retain<T: Bundle>(&mut self) -> &mut Self {
         let old_location = self.location();
         let retained_bundle = self.world.register_bundle_info::<T>();
-        let change_tick = self.world.change_tick();
         let archetypes = &mut self.world.archetypes;
 
         // SAFETY: `retained_bundle` exists as we just registered it.
@@ -993,35 +514,7 @@ impl<'w> EntityWorldMut<'w> {
             to_remove,
         );
 
-        // SAFETY: We just created the bundle, and the archetype is valid, since we are in it.
-        let Some(mut remover) = (unsafe {
-            BundleRemover::new_with_id(
-                self.world,
-                old_location.archetype_id,
-                remove_bundle,
-                change_tick,
-                false,
-            )
-        }) else {
-            return self;
-        };
-        // SAFETY:
-        // - The remover archetype came from the passed location and the removal can not fail.
-        // - `old_location` was obtained from a valid `Self`.
-        let new_location = unsafe {
-            remover.remove(
-                self.entity,
-                old_location,
-                caller,
-                BundleRemover::empty_pre_remove,
-            )
-        }
-        .0;
-
-        self.location = Some(new_location);
-        self.world.flush();
-        self.update_location();
-        self
+        self.remove_bundle_id(remove_bundle)
     }
 
     /// Removes a dynamic [`Component`] from the entity if it exists.
@@ -1032,28 +525,22 @@ impl<'w> EntityWorldMut<'w> {
     ///
     /// Panics if the provided [`ComponentId`] does not exist in the [`World`] or if the
     /// entity has been despawned while this `EntityWorldMut` is still alive.
-    #[track_caller]
-    pub fn remove_by_id(&mut self, component_id: ComponentId) -> &mut Self {
-        self.remove_by_id_with_caller(component_id, MaybeLocation::caller())
-    }
-
     #[inline]
-    pub(crate) fn remove_by_id_with_caller(
-        &mut self,
-        component_id: ComponentId,
-        caller: MaybeLocation,
-    ) -> &mut Self {
-        let location = self.location();
-        let change_tick = self.world.change_tick();
-        let components = &mut self.world.components;
-
+    pub fn remove_by_id(&mut self, component_id: ComponentId) -> &mut Self {
         let bundle_id = self.world.bundles.init_component_info(
             &mut self.world.storages,
-            components,
+            &self.world.components,
             component_id,
         );
+        self.remove_bundle_id(bundle_id)
+    }
 
-        // SAFETY: We just created the bundle, and the archetype is valid, since we are in it.
+    /// Removes the components of the (already registered) bundle `bundle_id`.
+    fn remove_bundle_id(&mut self, bundle_id: BundleId) -> &mut Self {
+        let location = self.location();
+        let change_tick = self.world.change_tick();
+
+        // SAFETY: The bundle is registered, and the archetype is valid, since we are in it.
         let Some(mut remover) = (unsafe {
             BundleRemover::new_with_id(
                 self.world,
@@ -1068,15 +555,8 @@ impl<'w> EntityWorldMut<'w> {
         // SAFETY:
         // - The remover archetype came from the passed location and the removal can not fail.
         // - `location` was obtained from a valid `Self`.
-        let new_location = unsafe {
-            remover.remove(
-                self.entity,
-                location,
-                caller,
-                BundleRemover::empty_pre_remove,
-            )
-        }
-        .0;
+        let new_location =
+            unsafe { remover.remove(self.entity, location, BundleRemover::empty_pre_remove) }.0;
 
         self.location = Some(new_location);
         self.world.flush();
@@ -1089,64 +569,21 @@ impl<'w> EntityWorldMut<'w> {
     /// # Panics
     ///
     /// If the entity has been despawned while this `EntityWorldMut` is still alive.
-    #[track_caller]
-    pub fn clear(&mut self) -> &mut Self {
-        self.clear_with_caller(MaybeLocation::caller())
-    }
-
     #[inline]
-    pub(crate) fn clear_with_caller(&mut self, caller: MaybeLocation) -> &mut Self {
-        let location = self.location();
-        let change_tick = self.world.change_tick();
-
+    pub fn clear(&mut self) -> &mut Self {
         // PERF: this should not be necessary
         let component_ids: Vec<ComponentId> = self.archetype().components().to_vec();
-        let components = &mut self.world.components;
-
         let bundle_id = self.world.bundles.init_dynamic_info(
             &mut self.world.storages,
-            components,
+            &self.world.components,
             component_ids.as_slice(),
         );
-
-        // SAFETY: We just created the bundle, and the archetype is valid, since we are in it.
-        let Some(mut remover) = (unsafe {
-            BundleRemover::new_with_id(
-                self.world,
-                location.archetype_id,
-                bundle_id,
-                change_tick,
-                false,
-            )
-        }) else {
-            return self;
-        };
-        // SAFETY:
-        // - The remover archetype came from the passed location and the removal can not fail.
-        // - `location` was obtained from a valid `Self`.
-        let new_location = unsafe {
-            remover.remove(
-                self.entity,
-                location,
-                caller,
-                BundleRemover::empty_pre_remove,
-            )
-        }
-        .0;
-
-        self.location = Some(new_location);
-        self.world.flush();
-        self.update_location();
-        self
+        self.remove_bundle_id(bundle_id)
     }
 
-    /// This despawns this entity if it is currently spawned, storing the new [`EntityGeneration`](crate::entity::EntityGeneration) in [`Self::entity`] but not freeing it.
-    pub(crate) fn despawn_no_free_with_caller(&mut self, caller: MaybeLocation) {
-        self.despawn_no_free_no_flush_with_caller(caller);
-        self.world.flush();
-    }
-
-    pub(crate) fn despawn_no_free_no_flush_with_caller(&mut self, caller: MaybeLocation) {
+    /// Despawns this entity if it is currently spawned, storing the new
+    /// [`EntityGeneration`](crate::entity::EntityGeneration) in `self.entity` but not freeing it.
+    pub(crate) fn despawn_no_free_no_flush(&mut self) {
         // setup
         let Some(location) = self.location else {
             // If there is no location, we are already despawned
@@ -1175,15 +612,9 @@ impl<'w> EntityWorldMut<'w> {
                         old_archetype: Some(archetype),
                         new_archetype: None,
                     },
-                    caller,
                 );
             }
-            deferred_world.trigger_on_despawn(
-                archetype,
-                self.entity,
-                archetype.iter_components(),
-                caller,
-            );
+            deferred_world.trigger_on_despawn(archetype, self.entity, archetype.iter_components());
             if archetype.has_discard_observer() {
                 // SAFETY: the DISCARD event_key corresponds to the Discard event's type
                 deferred_world.trigger_raw(
@@ -1196,14 +627,12 @@ impl<'w> EntityWorldMut<'w> {
                         old_archetype: Some(archetype),
                         new_archetype: None,
                     },
-                    caller,
                 );
             }
             deferred_world.trigger_on_discard(
                 archetype,
                 self.entity,
                 archetype.iter_components(),
-                caller,
                 RelationshipHookMode::Run,
             );
             if archetype.has_remove_observer() {
@@ -1218,19 +647,12 @@ impl<'w> EntityWorldMut<'w> {
                         old_archetype: Some(archetype),
                         new_archetype: None,
                     },
-                    caller,
                 );
             }
-            deferred_world.trigger_on_remove(
-                archetype,
-                self.entity,
-                archetype.iter_components(),
-                caller,
-            );
+            deferred_world.trigger_on_remove(archetype, self.entity, archetype.iter_components());
         }
 
         // do the despawn
-        let change_tick = self.world.change_tick();
         for component_id in archetype.components() {
             self.world
                 .removed_components
@@ -1243,9 +665,6 @@ impl<'w> EntityWorldMut<'w> {
                 .entities
                 .update_existing_location(self.entity.index(), None);
             debug_assert_eq!(was_at, Some(location));
-            self.world
-                .entities
-                .mark_spawned_or_despawned(self.entity.index(), caller, change_tick);
         }
 
         let table_row;
@@ -1320,13 +739,9 @@ impl<'w> EntityWorldMut<'w> {
     ///
     /// This will also despawn any [`Children`](crate::hierarchy::Children) entities, and any other [`RelationshipTarget`](crate::relationship::RelationshipTarget) that is configured
     /// to despawn descendants. This results in "recursive despawn" behavior.
-    #[track_caller]
-    pub fn despawn(self) {
-        self.despawn_with_caller(MaybeLocation::caller());
-    }
-
-    pub(crate) fn despawn_with_caller(mut self, caller: MaybeLocation) {
-        self.despawn_no_free_with_caller(caller);
+    pub fn despawn(mut self) {
+        self.despawn_no_free_no_flush();
+        self.world.flush();
         if let Ok(None) = self.world.entities.get(self.entity) {
             self.world.entity_allocator.free(self.entity);
         }
@@ -1375,9 +790,7 @@ impl<'w> EntityWorldMut<'w> {
             }
         }
 
-        // When `guard` is dropped at the end of this scope,
-        // it will update the cached `EntityLocation` for this instance.
-        // This will run even in case the closure `f` unwinds.
+        // `guard` updates the cached `EntityLocation` when dropped.
         let guard = Guard { entity_mut: self };
         f(guard.entity_mut.world)
     }
@@ -1394,44 +807,17 @@ impl<'w> EntityWorldMut<'w> {
         self.location = self.world.entities().get_spawned(self.entity).ok();
     }
 
-    /// Gets an Entry into the world for this entity and component for in-place manipulation.
-    ///
-    /// The type parameter specifies which component to get.
-    ///
-    /// # Panics
-    ///
-    /// If the entity has been despawned while this `EntityWorldMut` is still alive.
-    pub fn entry<'a, T: Component>(&'a mut self) -> ComponentEntry<'w, 'a, T> {
-        if self.contains::<T>() {
-            ComponentEntry::Occupied(OccupiedComponentEntry {
-                entity_world: self,
-                _marker: PhantomData,
-            })
-        } else {
-            ComponentEntry::Vacant(VacantComponentEntry {
-                entity_world: self,
-                _marker: PhantomData,
-            })
-        }
-    }
-
     /// Passes the current entity into the given function, and triggers the [`EntityEvent`] returned by that function.
     /// See [`EntityCommands::trigger`] for usage examples
     ///
     /// [`EntityCommands::trigger`]: crate::system::EntityCommands::trigger
-    #[track_caller]
     pub fn trigger<'t, E: EntityEvent<Trigger<'t>: Default>>(
         &mut self,
         event_fn: impl FnOnce(Entity) -> E,
     ) -> &mut Self {
         let mut event = (event_fn)(self.entity);
-        let caller = MaybeLocation::caller();
         self.world_scope(|world| {
-            world.trigger_ref_with_caller(
-                &mut event,
-                &mut <E::Trigger<'_> as Default>::default(),
-                caller,
-            );
+            world.trigger_ref(&mut event, &mut <E::Trigger<'_> as Default>::default());
         });
         self
     }
@@ -1483,7 +869,6 @@ unsafe fn insert_dynamic_bundle<
     components: I,
     storage_types: S,
     mode: InsertMode,
-    caller: MaybeLocation,
     relationship_hook_insert_mode: RelationshipHookMode,
 ) -> EntityLocation {
     struct DynamicInsertBundle<'a, I: Iterator<Item = (StorageType, OwningPtr<'a>)>> {
@@ -1526,7 +911,6 @@ unsafe fn insert_dynamic_bundle<
             location,
             bundle,
             mode,
-            caller,
             relationship_hook_insert_mode,
         )
     }

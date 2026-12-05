@@ -1,6 +1,4 @@
-//! Provides replacements for `std::hash` items using [`foldhash`].
-//!
-//! Also provides some additional items beyond the standard library.
+//! Hashing for the ECS: a deterministic [`foldhash`] state, pre-hashed values and a pass-through hasher.
 
 use core::{
     fmt::Debug,
@@ -9,12 +7,10 @@ use core::{
     ops::Deref,
 };
 
-pub use foldhash::fast::{FixedState, FoldHasher as DefaultHasher, RandomState};
+use foldhash::fast::FixedState;
+pub use foldhash::fast::FoldHasher as DefaultHasher;
 
-/// For when you want a deterministic hasher.
-///
-/// Seed was randomly generated with a fair dice roll. Guaranteed to be random:
-/// <https://xkcd.com/221/>
+/// A fixed seed, so hashes (and map iteration order) are reproducible across runs.
 const FIXED_HASHER: FixedState =
     FixedState::with_seed(0b1001010111101110000001001100010000000011001001101011001001111000);
 
@@ -28,11 +24,6 @@ impl BuildHasher for FixedHasher {
     fn build_hasher(&self) -> Self::Hasher {
         FIXED_HASHER.build_hasher()
     }
-}
-
-/// Hashes one value with the deterministic [`FixedHasher`].
-pub fn fixed_hash_one(x: impl Hash) -> u64 {
-    FixedHasher.hash_one(x)
 }
 
 /// A pre-hashed value of a specific type. Pre-hashing enables memoization of hashes that are expensive to compute.
@@ -54,12 +45,6 @@ impl<V: Hash, H: BuildHasher + Default> Hashed<V, H> {
         }
     }
 
-    /// Mutates the current value and re-computes the hash.
-    pub fn mutate(&mut self, func: impl FnOnce(&mut V)) {
-        func(&mut self.value);
-        self.hash = H::default().hash_one(&self.value);
-    }
-
     /// The pre-computed hash.
     #[inline]
     pub fn hash(&self) -> u64 {
@@ -71,12 +56,6 @@ impl<V, H> Hash for Hashed<V, H> {
     #[inline]
     fn hash<R: Hasher>(&self, state: &mut R) {
         state.write_u64(self.hash);
-    }
-}
-
-impl<V: Hash, H: BuildHasher + Default> From<V> for Hashed<V, H> {
-    fn from(value: V) -> Self {
-        Self::new(value)
     }
 }
 

@@ -60,18 +60,6 @@ where
 /// The trait has an `intern(&self)` method which uses that interner to
 /// produce [`Interned<dyn YourLabelTraitHere>`][crate::intern::Interned] values,
 /// and a `dyn_clone(&self)` method which must be implemented for the system to work.
-///
-/// # Examples
-///
-/// Minimal working example:
-///
-/// A label trait defined by this macro can also be given additional methods:
-///
-/// In order to minimize boilerplate for each new label type, you may wish to define a macro to
-/// generate labels. In the engine's own traits, this is done by derive macros (e.g.
-/// `derive(ScheduleLabel)`), but it is often sufficient to write a simple, less general
-/// `macro_rules!` macro:
-///
 #[macro_export]
 macro_rules! define_label {
     (
@@ -99,7 +87,7 @@ macro_rules! define_label {
 
             /// Clones this `
             #[doc = ::core::stringify!($label_trait_name)]
-            ///`.
+            /// `.
             fn dyn_clone(&self) -> $crate::label::Box<dyn $label_trait_name>;
 
             /// Returns an [`Interned`] value corresponding to `self`.

@@ -1,58 +1,12 @@
 use crate::App;
 use core::any::Any;
 
-/// A collection of app logic and configuration.
+/// A collection of app logic and configuration; any `fn(&mut App)` is a plugin.
 ///
-/// Plugins configure an [`App`]. When an [`App`] registers a plugin,
-/// the plugin's [`Plugin::build`] function is run. By default, a plugin
-/// can only be added once to an [`App`].
-///
-/// If the plugin may need to be added twice or more, the function [`is_unique()`](Self::is_unique)
-/// should be overridden to return `false`. Plugins are considered duplicate if they have the same
-/// [`name()`](Self::name). The default `name()` implementation returns the type name, which means
-/// generic plugins with different type parameters will not be considered duplicates.
-///
-/// ## Lifecycle of a plugin
-///
-/// When adding a plugin to an [`App`]:
-/// * the app calls [`Plugin::build`] immediately, and register the plugin
-/// * once the app started, it will wait for all registered [`Plugin::ready`] to return `true`
-/// * it will then call all registered [`Plugin::finish`]
-/// * and call all registered [`Plugin::cleanup`]
-///
-/// ## Defining a plugin.
-///
-/// Most plugins are simply functions that add configuration to an [`App`].
-///
-/// ```ignore
-/// # use anvil_appcore::{App, Update};
-/// App::new().add_plugins(my_plugin).run();
-///
-/// // This function implements `Plugin`, along with every other `fn(&mut App)`.
-/// pub fn my_plugin(app: &mut App) {
-///     app.add_systems(Update, hello_world);
-/// }
-/// # fn hello_world() {}
-/// ```
-///
-/// For more advanced use cases, the `Plugin` trait can be implemented manually for a type.
-///
-/// ```ignore
-/// # use anvil_appcore::*;
-/// pub struct AccessibilityPlugin {
-///     pub flicker_damping: bool,
-///     // ...
-/// }
-///
-/// impl Plugin for AccessibilityPlugin {
-///     fn build(&self, app: &mut App) {
-///         if self.flicker_damping {
-///             app.add_systems(PostUpdate, damp_flickering);
-///         }
-///     }
-/// }
-/// # fn damp_flickering() {}
-/// ```
+/// [`Plugin::build`] runs when the app registers the plugin; once the app started it waits for every
+/// [`Plugin::ready`], then calls every [`Plugin::finish`] and [`Plugin::cleanup`]. Plugins are
+/// duplicates when their [`name()`](Self::name) (the type name by default) matches; a plugin that may be added more
+/// than once overrides [`is_unique()`](Self::is_unique).
 pub trait Plugin: Any + Send + Sync {
     /// Configures the [`App`] to which this plugin is added.
     fn build(&self, app: &mut App);
@@ -128,7 +82,7 @@ mod sealed {
     use alloc::boxed::Box;
     use variadics_please::all_tuples;
 
-    use crate::{App, AppError, Plugin};
+    use crate::{App, Plugin};
 
     pub trait Plugins<Marker> {
         fn add_to_app(self, app: &mut App);
@@ -140,13 +94,7 @@ mod sealed {
     impl<P: Plugin> Plugins<PluginMarker> for P {
         #[track_caller]
         fn add_to_app(self, app: &mut App) {
-            if let Err(AppError::DuplicatePlugin { plugin_name }) =
-                app.add_boxed_plugin(Box::new(self))
-            {
-                panic!(
-                    "Error adding plugin {plugin_name}: : plugin was already added in application"
-                )
-            }
+            app.add_boxed_plugin(Box::new(self));
         }
     }
 

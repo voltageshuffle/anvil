@@ -13,7 +13,7 @@ pub const EVDEV_OFFSET: u32 = 8;
 
 macro_rules! fns {
     ($($field:ident : $name:literal => fn($($arg:ty),*) $(-> $ret:ty)?,)*) => {
-        #[allow(non_snake_case)]
+        #[allow(non_snake_case, reason = "C function names")]
         struct Fns { $($field: unsafe extern "C" fn($($arg),*) $(-> $ret)?,)* }
 
         impl Fns {

@@ -1,5 +1,5 @@
-use anvil_ecs_macro_logic::component::{DeriveComponent, StorageTy};
-use anvil_macro_utils::fq_std::FQOption;
+use crate::component::{DeriveComponent, StorageTy};
+use crate::fq_std::FQOption;
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{DeriveInput, Path};
@@ -21,7 +21,7 @@ pub fn derive_resource(ast: &mut DeriveInput) -> TokenStream {
         } else {
             required_components.components_registrator().register_component::<#struct_name #type_generics>()
         };
-        required_components.register_required::<#anvil_ecs::resource::IsResource>(move || #anvil_ecs::resource::IsResource::new(resource_component_id));
+        required_components.register_required_with::<#anvil_ecs::resource::IsResource>(#anvil_ecs::resource::IsResource::new, resource_component_id);
     });
 
     let component_impl =

@@ -43,7 +43,6 @@ pub struct StateTransition;
 
 /// Despawned (with its descendants) when [`State`] leaves the value.
 #[derive(Component, Clone, Copy)]
-#[component(clone_behavior = Ignore)]
 pub struct DespawnOnExit<S: States>(pub S);
 
 pub fn in_state<S: States>(state: S) -> impl FnMut(Option<Res<State<S>>>) -> bool + Clone {

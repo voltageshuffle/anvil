@@ -2,7 +2,6 @@ use crate::{
     change_detection::{CheckChangeTicks, Tick},
     error::{EngineError, Result},
     never::Never,
-    prelude::FromWorld,
     schedule::{InternedSystemSet, SystemSet},
     system::{
         FromInput, ReadOnlySystemParam, System, SystemAccess, SystemIn, SystemInput, SystemParam,
@@ -11,14 +10,12 @@ use crate::{
     world::{DeferredWorld, World, WorldId, unsafe_world_cell::UnsafeWorldCell},
 };
 
-use alloc::{borrow::Cow, vec, vec::Vec};
+use alloc::{vec, vec::Vec};
 use anvil_utils::prelude::DebugName;
 use core::marker::PhantomData;
 use variadics_please::all_tuples;
 
-use super::{
-    IntoSystem, ReadOnlySystem, RunSystemError, SystemParamValidationError, SystemStateFlags,
-};
+use super::{IntoSystem, ReadOnlySystem, RunSystemError, SystemStateFlags};
 
 /// The metadata of a [`System`].
 #[derive(Clone)]
@@ -34,8 +31,6 @@ impl SystemMeta {
     pub(crate) fn new<T>() -> Self {
         let name = DebugName::type_name::<T>();
         Self {
-            // These spans are initialized during plugin build, so we set the parent to `None` to prevent
-            // them from being children of the span that is measuring the plugin build time.
             name,
             flags: SystemStateFlags::empty(),
             last_run: Tick::new(0),
@@ -53,15 +48,6 @@ impl SystemMeta {
         self.flags
     }
 
-    /// Sets the name of this system.
-    ///
-    /// Useful to give closure systems more readable and unique names for debugging and tracing.
-    #[inline]
-    pub fn set_name(&mut self, new_name: impl Into<Cow<'static, str>>) {
-        let new_name: Cow<'static, str> = new_name.into();
-        self.name = new_name.into();
-    }
-
     /// Sets the system to be not [`Send`].
     ///
     /// This is irreversible.
@@ -75,174 +61,6 @@ impl SystemMeta {
     #[inline]
     pub fn set_has_deferred(&mut self) {
         self.flags |= SystemStateFlags::DEFERRED;
-    }
-}
-
-/// Holds on to persistent state required to drive [`SystemParam`] for a [`System`].
-///
-/// This is a powerful and convenient tool for working with exclusive world access,
-/// allowing you to fetch data from the [`World`] as if you were running a [`System`].
-/// However, simply calling `world::run_system(my_system)` using a [`World::run_system`](World::run_system)
-/// can be significantly simpler and ensures that change detection and command flushing work as expected.
-///
-/// Borrow-checking is handled for you, allowing you to mutably access multiple compatible system parameters at once,
-/// and arbitrary system parameters (like [`MessageWriter`](crate::message::MessageWriter)) can be conveniently fetched.
-///
-/// For an alternative approach to split mutable access to the world, see [`World::resource_scope`].
-///
-/// # Warning
-///
-/// [`SystemState`] values created can be cached to improve performance,
-/// and *must* be cached and reused in order for system parameters that rely on local state to work correctly.
-/// These include:
-/// - [`Added`](crate::query::Added), [`Changed`](crate::query::Changed) and `Spawned` query filters
-/// - [`Local`](crate::system::Local) variables that hold state
-/// - [`MessageReader`](crate::message::MessageReader) system parameters, which rely on a [`Local`](crate::system::Local) to track which messages have been seen
-///
-/// Note that this is automatically handled for you when using a [`World::run_system`](World::run_system).
-///
-/// # Example
-///
-/// Basic usage:
-///
-/// Caching:
-///
-/// Exclusive System:
-pub struct SystemState<Param: SystemParam + 'static> {
-    meta: SystemMeta,
-    param_state: Param::State,
-    world_id: WorldId,
-}
-
-impl<Param: SystemParam> SystemState<Param> {
-    /// Creates a new [`SystemState`] with default state.
-    #[track_caller]
-    pub fn new(world: &mut World) -> Self {
-        let mut meta = SystemMeta::new::<Param>();
-        meta.last_run = world.change_tick().relative_to(Tick::MAX);
-        let param_state = Param::init_state(world);
-        let mut access = SystemAccess::default();
-        // We need to call `init_access` to ensure there are no panics from conflicts within `Param`,
-        // even though we don't use the calculated access.
-        Param::init_access(&param_state, &mut meta, &mut access, world);
-        Self {
-            meta,
-            param_state,
-            world_id: world.id(),
-        }
-    }
-
-    /// Gets the metadata for this instance.
-    #[inline]
-    pub fn meta(&self) -> &SystemMeta {
-        &self.meta
-    }
-
-    /// Retrieve the [`SystemParam`] values. This can only be called when all parameters are read-only.
-    ///
-    /// Returns an error if system parameter validation fails.
-    #[inline]
-    pub fn get<'w, 's>(
-        &'s mut self,
-        world: &'w World,
-    ) -> Result<SystemParamItem<'w, 's, Param>, SystemParamValidationError>
-    where
-        Param: ReadOnlySystemParam,
-    {
-        self.validate_world(world.id());
-        // SAFETY: Param is read-only and doesn't allow mutable access to World.
-        // It also matches the World this SystemState was created with.
-        unsafe { self.get_unchecked(world.as_unsafe_world_cell_readonly()) }
-    }
-
-    /// Retrieve the mutable [`SystemParam`] values.
-    ///
-    /// Returns an error if system parameter validation fails.
-    #[inline]
-    #[track_caller]
-    pub fn get_mut<'w, 's>(
-        &'s mut self,
-        world: &'w mut World,
-    ) -> Result<SystemParamItem<'w, 's, Param>, SystemParamValidationError> {
-        self.validate_world(world.id());
-        // SAFETY: World is uniquely borrowed and matches the World this SystemState was created with.
-        unsafe { self.get_unchecked(world.as_unsafe_world_cell()) }
-    }
-
-    /// Applies all state queued up for [`SystemParam`] values. For example, this will apply commands queued up
-    /// by a [`Commands`](`super::Commands`) parameter to the given [`World`].
-    /// This function should be called manually after the values returned by [`SystemState::get`] and [`SystemState::get_mut`]
-    /// are finished being used.
-    pub fn apply(&mut self, world: &mut World) {
-        Param::apply(&mut self.param_state, &self.meta, world);
-    }
-
-    /// Returns `true` if `world_id` matches the [`World`] that was used to call [`SystemState::new`].
-    /// Otherwise, this returns false.
-    #[inline]
-    pub fn matches_world(&self, world_id: WorldId) -> bool {
-        self.world_id == world_id
-    }
-
-    /// Asserts that the [`SystemState`] matches the provided world.
-    #[inline]
-    #[track_caller]
-    fn validate_world(&self, world_id: WorldId) {
-        #[inline(never)]
-        #[track_caller]
-        #[cold]
-        fn panic_mismatched(this: WorldId, other: WorldId) -> ! {
-            panic!(
-                "Encountered a mismatched World. This SystemState was created from {this:?}, but a method was called using {other:?}."
-            );
-        }
-
-        if !self.matches_world(world_id) {
-            panic_mismatched(self.world_id, world_id);
-        }
-    }
-
-    /// Retrieve the [`SystemParam`] values.
-    ///
-    /// Returns an error if system parameter validation fails.
-    ///
-    /// # Safety
-    /// This call might access any of the input parameters in a way that violates Rust's mutability rules. Make sure the data
-    /// access is safe in the context of global [`World`] access. The passed-in [`World`] _must_ be the [`World`] the [`SystemState`] was
-    /// created with.
-    #[inline]
-    #[track_caller]
-    pub unsafe fn get_unchecked<'w, 's>(
-        &'s mut self,
-        world: UnsafeWorldCell<'w>,
-    ) -> Result<SystemParamItem<'w, 's, Param>, SystemParamValidationError> {
-        let change_tick = world.increment_change_tick();
-        // SAFETY: The invariants are upheld by the caller.
-        unsafe { self.fetch(world, change_tick) }
-    }
-
-    /// # Safety
-    /// This call might access any of the input parameters in a way that violates Rust's mutability rules. Make sure the data
-    /// access is safe in the context of global [`World`] access. The passed-in [`World`] _must_ be the [`World`] the [`SystemState`] was
-    /// created with.
-    #[inline]
-    #[track_caller]
-    unsafe fn fetch<'w, 's>(
-        &'s mut self,
-        world: UnsafeWorldCell<'w>,
-        change_tick: Tick,
-    ) -> Result<SystemParamItem<'w, 's, Param>, SystemParamValidationError> {
-        // SAFETY: The invariants are upheld by the caller.
-        let param =
-            unsafe { Param::get_param(&mut self.param_state, &self.meta, world, change_tick) }?;
-        self.meta.last_run = change_tick;
-        Ok(param)
-    }
-}
-
-impl<Param: SystemParam> FromWorld for SystemState<Param> {
-    fn from_world(world: &mut World) -> Self {
-        Self::new(world)
     }
 }
 
@@ -377,9 +195,6 @@ impl<Marker, In, Out, F> FunctionSystem<Marker, In, Out, F>
 where
     F: SystemParamFunction<Marker>,
 {
-    /// Message shown when a system isn't initialized
-    // When lines get too long, rustfmt can sometimes refuse to format them.
-    // Work around this by storing the message separately.
     const ERROR_UNINITIALIZED: &'static str =
         "System's state was not found. Did you forget to initialize this system before running it?";
 }
@@ -410,16 +225,12 @@ where
         input: SystemIn<'_, Self>,
         world: UnsafeWorldCell,
     ) -> Result<Self::Out, RunSystemError> {
-        // This guard is used by exclusive systems to temporarily set the world's
-        // last change tick to the system's last run tick, and then restore it
-        // when the system finishes running, regardless of whether the system
-        // completes successfully or panics.
+        // Exclusive systems temporarily set the world's last change tick to the system's last run tick;
+        // the guard restores it when the system finishes (also on the early error return).
         struct LastTickGuard<'a> {
             world: UnsafeWorldCell<'a>,
             last_tick: Tick,
         }
-        // By setting the change tick in the drop impl, we ensure that
-        // the change tick gets reset even if a panic occurs during the scope.
         impl Drop for LastTickGuard<'_> {
             fn drop(&mut self) {
                 // SAFETY: The guard was only created under exclusive access to
@@ -433,11 +244,8 @@ where
         let input = F::In::from_inner(input);
 
         let state = self.state.as_mut().expect(Self::ERROR_UNINITIALIZED);
-        assert_eq!(
-            state.world_id,
-            world.id(),
-            "Encountered a mismatched World. A System cannot be used with Worlds other than the one it was initialized with."
-        );
+        // `initialize` already asserted the world; every run uses the same one.
+        debug_assert_eq!(state.world_id, world.id());
 
         let (change_tick, _guard) = if self.is_exclusive {
             // SAFETY: an exclusive system has sole access to the world.
@@ -554,20 +362,6 @@ where
 }
 
 /// A trait implemented for all functions that can be used as [`System`]s.
-///
-/// This trait can be useful for making your own systems which accept other systems,
-/// sometimes called higher order systems.
-///
-/// This should be used in combination with [`ParamSet`] when calling other systems
-/// within your system.
-/// Using [`ParamSet`] in this case avoids [`SystemParam`] collisions.
-///
-/// # Example
-///
-/// To create something like [`PipeSystem`], but in entirely safe code.
-///
-/// [`PipeSystem`]: crate::system::PipeSystem
-/// [`ParamSet`]: crate::system::ParamSet
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a valid system",
     label = "invalid system"
@@ -595,10 +389,6 @@ pub struct HasSystemInput;
 
 macro_rules! impl_system_function {
     ($($param: ident),*) => {
-        #[expect(
-            clippy::allow_attributes,
-            reason = "This is within a macro, and as such, the below lints may not always apply."
-        )]
         #[allow(
             non_snake_case,
             reason = "Certain variable names are provided by the caller, not by us."
@@ -630,10 +420,6 @@ macro_rules! impl_system_function {
             }
         }
 
-        #[expect(
-            clippy::allow_attributes,
-            reason = "This is within a macro, and as such, the below lints may not always apply."
-        )]
         #[allow(
             non_snake_case,
             reason = "Certain variable names are provided by the caller, not by us."

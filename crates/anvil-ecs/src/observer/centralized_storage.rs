@@ -53,12 +53,6 @@ impl Observers {
     ///
     /// When accessing the observers for lifecycle events, such as [`Add`], [`Insert`], [`Discard`], [`Remove`], and [`Despawn`],
     /// use the [`EventKey`] constants from the [`lifecycle`](crate::lifecycle) module.
-    ///
-    /// [`Add`]: crate::lifecycle::Add
-    /// [`Insert`]: crate::lifecycle::Insert
-    /// [`Discard`]: crate::lifecycle::Discard
-    /// [`Remove`]: crate::lifecycle::Remove
-    /// [`Despawn`]: crate::lifecycle::Despawn
     pub fn try_get_observers(&self, event_key: EventKey) -> Option<&CachedObservers> {
         use crate::lifecycle::*;
 

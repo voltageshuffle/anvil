@@ -16,11 +16,9 @@
 //! - **Reverse Z.** Depth bias and winding follow it (a positive bias moves toward the camera).
 //!
 //! # Contracts
-//! - `Image` is CPU-authoritative and re-uploadable per frame (video, minimap, loading pie, portrait gradient);
+//! - `Image` is CPU-authoritative and re-uploadable per frame (video frames, procedural images);
 //!   GPU-only targets (no CPU data) are created once.
 //! - `ColorGrading`, `Visibility` (Hidden = not drawn), `NoFrustumCulling`.
-// System parameters are long by nature.
-#![allow(clippy::type_complexity)]
 //!
 //! Features (none on by default): `ui` (the quad UI and its shader), `gputime` (GPU timestamps), and the window
 //! system surfaces `wayland` / `x11` (Linux; forwarded to `anvil-window`).
@@ -51,6 +49,7 @@ pub mod gputime;
 pub mod grading;
 pub mod material;
 pub mod mesh;
+mod pack;
 pub mod pipeline;
 pub mod shader;
 pub mod texture;

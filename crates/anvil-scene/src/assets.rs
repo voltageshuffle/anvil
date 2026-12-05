@@ -14,14 +14,13 @@
 //! each type's flush in [`AssetFlushers`].
 
 use alloc::vec::Vec;
-use core::any::TypeId;
 use core::fmt;
 use core::hash::{Hash, Hasher};
 use core::marker::PhantomData;
 use core::mem;
 
+use alloc::sync::{Arc, Weak};
 use anvil_appcore::{App, PostUpdate};
-use anvil_base::sync::{Arc, Weak};
 use anvil_ecs::prelude::*;
 use anvil_platform::sync::Mutex;
 
@@ -50,17 +49,6 @@ impl<T> AssetId<T> {
 
     const fn bits(self) -> u64 {
         (self.generation as u64) << 32 | self.index as u64
-    }
-
-    /// This id without its type, for maps that mix asset types.
-    pub fn untyped(self) -> UntypedAssetId
-    where
-        T: 'static,
-    {
-        UntypedAssetId {
-            type_id: TypeId::of::<T>(),
-            bits: self.bits(),
-        }
     }
 }
 
@@ -116,12 +104,6 @@ impl<T> From<&Handle<T>> for AssetId<T> {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct UntypedAssetId {
-    type_id: TypeId,
-    bits: u64,
-}
-
 /// The shared core of every clone of one handle: the id, and the queue the id goes to when the last clone drops.
 struct Control<T> {
     id: AssetId<T>,
@@ -143,6 +125,29 @@ pub struct Handle<T>(Option<Arc<Control<T>>>);
 impl<T> Handle<T> {
     pub fn id(&self) -> AssetId<T> {
         self.0.as_ref().map_or(AssetId::INVALID, |c| c.id)
+    }
+}
+
+impl<T> Handle<T> {
+    /// A reference that does not keep the asset alive, for caches that must not be what holds it.
+    pub fn downgrade(&self) -> WeakHandle<T> {
+        WeakHandle(self.0.as_ref().map_or_else(Weak::new, Arc::downgrade))
+    }
+}
+
+/// A [`Handle`] that does not keep its asset alive ([`Handle::downgrade`]). It holds the handle's small shared core
+/// (not the asset) until dropped.
+pub struct WeakHandle<T>(Weak<Control<T>>);
+
+impl<T> WeakHandle<T> {
+    /// A strong handle again, `None` once the last strong one dropped.
+    pub fn upgrade(&self) -> Option<Handle<T>> {
+        self.0.upgrade().map(|c| Handle(Some(c)))
+    }
+
+    /// Whether a strong handle still exists.
+    pub fn is_alive(&self) -> bool {
+        self.0.strong_count() > 0
     }
 }
 
@@ -230,8 +235,6 @@ pub enum Tracking {
 struct Slot<T> {
     generation: u32,
     value: Option<T>,
-    /// The handles of the live value; dead once the last drops (the id is then queued for the flush).
-    owner: Weak<Control<T>>,
     /// `Added` / `Modified` raised since the last flush.
     raised: bool,
 }
@@ -277,7 +280,6 @@ impl<T: Asset> Assets<T> {
                 self.slots.push(Slot {
                     generation: 0,
                     value: None,
-                    owner: Weak::new(),
                     raised: false,
                 });
                 (self.slots.len() - 1) as u32
@@ -289,7 +291,6 @@ impl<T: Asset> Assets<T> {
             id,
             drops: self.drops.clone(),
         });
-        slot.owner = Arc::downgrade(&control);
         slot.value = Some(asset.into());
         self.live += 1;
         if self.tracking == Tracking::All {
@@ -325,15 +326,6 @@ impl<T: Asset> Assets<T> {
 
     pub fn contains(&self, id: impl Into<AssetId<T>>) -> bool {
         self.get(id).is_some()
-    }
-
-    /// A new strong handle to the asset `id`, `None` once its last handle dropped (or it was removed).
-    pub fn get_strong_handle(&self, id: AssetId<T>) -> Option<Handle<T>> {
-        let slot = self.slots.get(id.index as usize)?;
-        if slot.generation != id.generation {
-            return None;
-        }
-        slot.owner.upgrade().map(|c| Handle(Some(c)))
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (AssetId<T>, &T)> {
@@ -388,7 +380,6 @@ impl<T: Asset> Assets<T> {
         if slot.generation != id.generation {
             return;
         }
-        slot.owner = Weak::new();
         slot.raised = false;
         slot.generation = slot.generation.wrapping_add(1);
         let value = slot.value.take();

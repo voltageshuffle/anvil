@@ -10,7 +10,6 @@
 //! instantiates the whole archetype move for every bundle type. `add_msg` checks and inserts through shared
 //! type-erased helpers (`has_resource`, `insert_resource_ptr`); only the registration and the value's move are per type.
 // System parameters are long by nature.
-#![allow(clippy::type_complexity)]
 #![no_std]
 extern crate alloc;
 #[cfg(test)]
@@ -192,13 +191,7 @@ fn insert_resource_ptr(
     ptr: anvil_ecs::ptr::OwningPtr<'_>,
 ) {
     // SAFETY: `ptr` is a value of the resource type `id` was registered for, handed over by `insert_value`.
-    unsafe {
-        world.insert_resource_by_id(
-            id,
-            ptr,
-            anvil_ecs::change_detection::MaybeLocation::caller(),
-        )
-    };
+    unsafe { world.insert_resource_by_id(id, ptr) };
 }
 
 #[inline(never)]

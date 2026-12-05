@@ -1,5 +1,4 @@
 //! The global allocator: the C runtime's `malloc` family, so a `no_std` binary needs no std heap shim.
-//! `malloc_trim` / `mallopt` (glibc) keep acting on the live heap.
 
 use core::alloc::{GlobalAlloc, Layout};
 use core::ffi::c_void;

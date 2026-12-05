@@ -18,9 +18,7 @@
     non_snake_case,
     non_upper_case_globals,
     unused,
-    clippy::all,
-    clippy::undocumented_unsafe_blocks,
-    clippy::multiple_unsafe_ops_per_block
+    clippy::all
 )]
 pub mod generated;
 

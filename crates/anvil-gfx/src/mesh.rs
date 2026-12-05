@@ -9,6 +9,7 @@
 //! exact size. Reverse winding is already applied by the CPU mesh builders.
 
 use alloc::vec::Vec;
+use core::mem::offset_of;
 
 use anvil_platform::collections::{HashMap, HashSet};
 use anvil_scene::assets::{AssetEvent, AssetId, Assets};
@@ -17,10 +18,71 @@ use anvil_scene::primitives::Aabb;
 
 use super::device::GfxDevice;
 use super::gpu;
+use super::pack;
 
-/// The fixed vertex stride (16-aligned): pos(12) normal(12) uv0(8) uv1(8) tangent(16) color(16)
-/// joints u16x4(8) weights(16) = 96. The MeshTag rides in a per-draw uniform, not the vertex buffer.
-pub const VERTEX_STRIDE: u64 = 96;
+/// The fixed vertex stride: pos f32x3 (12), normal snorm16x4 (8, w unused), uv0 f32x2 (8), uv1 f32x2 (8),
+/// tangent snorm16x4 (8), color f16x4 (8), joints u16x4 (8), weights unorm16x4 (8) = 68. The shaders read
+/// float inputs, so the hardware widens the packed attributes. The MeshTag rides in a per-draw uniform, not the
+/// vertex buffer.
+///
+/// Precision against the CPU mesh's `f32` (the packing is a documented trade for 29% less vertex bandwidth):
+/// normals and tangents are rounded to 16-bit snorm (abs error <= 1/65534 per component, exact for 0 and +-1; a
+/// non-unit normal is clamped to [-1, 1] per component), colors to half floats (relative error <= 2^-11, range up
+/// to 65504), joint weights to 16-bit unorm (abs error <= 1/131070 per weight, so a weight sum is within 3e-5 of
+/// 1; weights outside [0, 1] clamp). Positions and uvs stay `f32`.
+pub const VERTEX_STRIDE: u64 = 68;
+
+/// One packed vertex, the layout [`vertex_layout`] describes.
+#[repr(C)]
+#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+struct Vertex {
+    position: [f32; 3],
+    normal: [i16; 4],
+    uv0: [f32; 2],
+    uv1: [f32; 2],
+    tangent: [i16; 4],
+    color: [u16; 4],
+    joints: [u16; 4],
+    weights: [u16; 4],
+}
+
+const _: () = assert!(size_of::<Vertex>() as u64 == VERTEX_STRIDE);
+
+/// `mesh`'s attributes interleaved into `out` (cleared first). An absent or short attribute packs its default.
+fn pack_vertices(mesh: &Mesh, out: &mut Vec<Vertex>) {
+    const NORMAL: [i16; 4] = [0; 4];
+    const TANGENT: [i16; 4] = [0, 0, 0, 32767];
+    const COLOR: [u16; 4] = [0x3C00; 4]; // 1.0 as a half
+    const WEIGHTS: [u16; 4] = [0; 4];
+    let n = mesh.positions.len();
+    out.clear();
+    out.reserve(n);
+    let dst = &mut out.spare_capacity_mut()[..n];
+    for (i, (d, p)) in dst.iter_mut().zip(&mesh.positions).enumerate() {
+        let normal = mesh
+            .normals
+            .get(i)
+            .map_or(NORMAL, |n| pack::snorm16x4([n[0], n[1], n[2], 0.0]));
+        let tangent = mesh
+            .tangents
+            .get(i)
+            .map_or(TANGENT, |&t| pack::snorm16x4(t));
+        let color = mesh.colors.get(i).map_or(COLOR, |&c| pack::f16x4(c));
+        let weights = mesh.weights.get(i).map_or(WEIGHTS, |&w| pack::unorm16x4(w));
+        d.write(Vertex {
+            position: *p,
+            normal,
+            uv0: mesh.uv0.get(i).copied().unwrap_or([0.0; 2]),
+            uv1: mesh.uv1.get(i).copied().unwrap_or([0.0; 2]),
+            tangent,
+            color,
+            joints: mesh.joints.get(i).copied().unwrap_or([0; 4]),
+            weights,
+        });
+    }
+    // SAFETY: the first `n` elements were just written.
+    unsafe { out.set_len(n) };
+}
 
 pub struct GpuMesh {
     pub vertex_buffer: gpu::Buffer,
@@ -38,7 +100,7 @@ pub struct GpuMeshes {
     entries: HashMap<AssetId<Mesh>, GpuMesh>,
     initialized: bool,
     changed: HashSet<AssetId<Mesh>>,
-    vertex_bytes: Vec<u8>,
+    vertices: Vec<Vertex>,
     index_padding: Vec<u8>,
 }
 
@@ -54,7 +116,7 @@ impl GpuMeshes {
     /// Bootstrap from all meshes, then upload only assets reported as changed.
     ///
     /// Pass all mesh asset events since the last call, including across skipped renders. Changed
-    /// meshes are queued through `GfxDevice::write_buffer`: they land before this frame's commands.
+    /// meshes are queued through `Device::write_buffer`: they land before this frame's commands.
     pub fn update<'a>(
         &mut self,
         gfx: &GfxDevice,
@@ -65,12 +127,12 @@ impl GpuMeshes {
             entries,
             initialized,
             changed,
-            vertex_bytes,
+            vertices,
             index_padding,
         } = self;
         if !*initialized {
             for (id, mesh) in meshes.iter() {
-                if let Some(gpu) = upload_mesh(gfx, mesh, None, vertex_bytes, index_padding) {
+                if let Some(gpu) = upload_mesh(gfx, mesh, None, vertices, index_padding) {
                     entries.insert(id, gpu);
                 }
             }
@@ -85,7 +147,7 @@ impl GpuMeshes {
         for id in changed.drain() {
             let old = entries.remove(&id);
             if let Some(mesh) = meshes.get(id)
-                && let Some(gpu) = upload_mesh(gfx, mesh, old, vertex_bytes, index_padding)
+                && let Some(gpu) = upload_mesh(gfx, mesh, old, vertices, index_padding)
             {
                 entries.insert(id, gpu);
             }
@@ -96,12 +158,12 @@ impl GpuMeshes {
 fn write_aligned(gfx: &GfxDevice, buffer: &gpu::Buffer, bytes: &[u8], padding: &mut Vec<u8>) {
     let remainder = bytes.len() % 4;
     if remainder == 0 {
-        gfx.write_buffer(buffer, 0, bytes);
+        gfx.device.write_buffer(buffer, 0, bytes);
     } else {
         padding.clear();
         padding.extend_from_slice(bytes);
         padding.resize(bytes.len() + 4 - remainder, 0);
-        gfx.write_buffer(buffer, 0, padding);
+        gfx.device.write_buffer(buffer, 0, padding);
     }
 }
 
@@ -142,36 +204,13 @@ fn upload_mesh(
     gfx: &GfxDevice,
     mesh: &Mesh,
     old: Option<GpuMesh>,
-    bytes: &mut Vec<u8>,
+    vertices: &mut Vec<Vertex>,
     padding: &mut Vec<u8>,
 ) -> Option<GpuMesh> {
     if mesh.indices.is_empty() {
         return None;
     }
-    let n = mesh.positions.len();
-    bytes.clear();
-    bytes.reserve(n * VERTEX_STRIDE as usize);
-    for (i, p) in mesh.positions.iter().enumerate() {
-        let normal = mesh.normals.get(i).copied().unwrap_or([0.0; 3]);
-        let uv0 = mesh.uv0.get(i).copied().unwrap_or([0.0; 2]);
-        let uv1 = mesh.uv1.get(i).copied().unwrap_or([0.0; 2]);
-        let tangent = mesh
-            .tangents
-            .get(i)
-            .copied()
-            .unwrap_or([0.0, 0.0, 0.0, 1.0]);
-        let color = mesh.colors.get(i).copied().unwrap_or([1.0; 4]);
-        let joints = mesh.joints.get(i).copied().unwrap_or([0; 4]);
-        let weights = mesh.weights.get(i).copied().unwrap_or([0.0; 4]);
-        bytes.extend_from_slice(bytemuck::cast_slice(p));
-        bytes.extend_from_slice(bytemuck::cast_slice(&normal));
-        bytes.extend_from_slice(bytemuck::cast_slice(&uv0));
-        bytes.extend_from_slice(bytemuck::cast_slice(&uv1));
-        bytes.extend_from_slice(bytemuck::cast_slice(&tangent));
-        bytes.extend_from_slice(bytemuck::cast_slice(&color));
-        bytes.extend_from_slice(bytemuck::cast_slice(&joints));
-        bytes.extend_from_slice(bytemuck::cast_slice(&weights));
-    }
+    pack_vertices(mesh, vertices);
     let (old_vertices, old_indices) = match old {
         Some(old) => (Some(old.vertex_buffer), Some(old.index_buffer)),
         None => (None, None),
@@ -181,7 +220,7 @@ fn upload_mesh(
         old_vertices,
         "anvil_gfx_mesh_vertices",
         gpu::BufferUsages::VERTEX | gpu::BufferUsages::COPY_DST,
-        bytes,
+        bytemuck::cast_slice(vertices),
         padding,
     );
     let (index_bytes, index_format): (&[u8], _) = match &mesh.indices {
@@ -207,50 +246,27 @@ fn upload_mesh(
 }
 
 pub fn vertex_layout() -> gpu::VertexBufferLayout<'static> {
+    use gpu::vk::Format as F;
+    const fn attr(format: F, offset: usize, shader_location: u32) -> gpu::VertexAttribute {
+        gpu::VertexAttribute {
+            format,
+            offset: offset as u64,
+            shader_location,
+        }
+    }
+    const ATTRIBUTES: [gpu::VertexAttribute; 8] = [
+        attr(F::R32G32B32_SFLOAT, offset_of!(Vertex, position), 0),
+        attr(F::R16G16B16A16_SNORM, offset_of!(Vertex, normal), 1),
+        attr(F::R32G32_SFLOAT, offset_of!(Vertex, uv0), 2),
+        attr(F::R32G32_SFLOAT, offset_of!(Vertex, uv1), 3),
+        attr(F::R16G16B16A16_SNORM, offset_of!(Vertex, tangent), 4),
+        attr(F::R16G16B16A16_SFLOAT, offset_of!(Vertex, color), 5),
+        attr(F::R16G16B16A16_UINT, offset_of!(Vertex, joints), 6),
+        attr(F::R16G16B16A16_UNORM, offset_of!(Vertex, weights), 7),
+    ];
     gpu::VertexBufferLayout {
         array_stride: VERTEX_STRIDE,
         step_mode: gpu::vk::VertexInputRate::VERTEX,
-        attributes: &[
-            gpu::VertexAttribute {
-                format: gpu::vk::Format::R32G32B32_SFLOAT,
-                offset: 0,
-                shader_location: 0,
-            },
-            gpu::VertexAttribute {
-                format: gpu::vk::Format::R32G32B32_SFLOAT,
-                offset: 12,
-                shader_location: 1,
-            },
-            gpu::VertexAttribute {
-                format: gpu::vk::Format::R32G32_SFLOAT,
-                offset: 24,
-                shader_location: 2,
-            },
-            gpu::VertexAttribute {
-                format: gpu::vk::Format::R32G32_SFLOAT,
-                offset: 32,
-                shader_location: 3,
-            },
-            gpu::VertexAttribute {
-                format: gpu::vk::Format::R32G32B32A32_SFLOAT,
-                offset: 40,
-                shader_location: 4,
-            },
-            gpu::VertexAttribute {
-                format: gpu::vk::Format::R32G32B32A32_SFLOAT,
-                offset: 56,
-                shader_location: 5,
-            },
-            gpu::VertexAttribute {
-                format: gpu::vk::Format::R16G16B16A16_UINT,
-                offset: 72,
-                shader_location: 6,
-            },
-            gpu::VertexAttribute {
-                format: gpu::vk::Format::R32G32B32A32_SFLOAT,
-                offset: 80,
-                shader_location: 7,
-            },
-        ],
+        attributes: &ATTRIBUTES,
     }
 }

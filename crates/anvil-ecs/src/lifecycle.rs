@@ -7,58 +7,13 @@
 //! 2. Using [observers], which are a user-extensible way to respond to events, including component lifecycle events.
 //! 3. Using the [`RemovedComponents`] system parameter, which offers an event-style interface.
 //! 4. Using the [`Added`] query filter, which checks each component to see if it has been added since the last time a system ran.
-//!
-//! [observers]: crate::observer
-//! [`Added`]: crate::query::Added
-//!
-//! # Types of lifecycle events
-//!
-//! There are five types of lifecycle events, split into two categories. First, we have lifecycle events that are triggered
-//! when a component is added to an entity:
-//!
-//! - [`Add`]: Triggered when a component is added to an entity that did not already have it.
-//! - [`Insert`]: Triggered when a component is added to an entity, regardless of whether it already had it.
-//!
-//! When both events occur, [`Add`] hooks are evaluated before [`Insert`].
-//!
-//! Next, we have lifecycle events that are triggered when a component is removed from an entity:
-//!
-//! - [`Discard`]: Triggered when a component is removed from an entity, regardless if it is then replaced with a new value.
-//! - [`Remove`]: Triggered when a component is removed from an entity and not replaced, before the component is removed.
-//! - [`Despawn`]: Triggered for each component on an entity when it is despawned.
-//!
-//! [`Discard`] hooks are evaluated before [`Remove`] hooks. When an entity is despawned,
-//! [`Despawn`] hooks are evaluated first, followed by [`Discard`] and then [`Remove`] hooks.
-//!
-//! [`Add`] and [`Remove`] are counterparts: they are only triggered when a component is added or removed
-//! from an entity in such a way as to cause a change in the component's presence on that entity.
-//! Similarly, [`Insert`] and [`Discard`] are counterparts: they are triggered when a component is added or overwritten
-//! on an entity, regardless of whether this results in a change in the component's presence on that entity.
-//!
-//! To reliably synchronize data structures using with component lifecycle events,
-//! you can combine [`Insert`] and [`Discard`] to fully capture any changes to the data.
-//! This is particularly useful in combination with immutable components,
-//! to avoid any lifecycle-bypassing mutations.
-//!
-//! ## Lifecycle events and component types
-//!
-//! Despite the absence of generics, each lifecycle event is associated with a specific component.
-//! When defining a component hook for a [`Component`] type, that component is used.
-//! When observers watch lifecycle events, the `B: Bundle` generic is used.
-//!
-//! Each of these lifecycle events also corresponds to a fixed [`ComponentId`],
-//! which are assigned during [`World`] initialization.
-//! For example, [`Add`] corresponds to [`ADD`].
-//! This is used to skip [`TypeId`](core::any::TypeId) lookups in hot paths.
 use crate::{
     bundle::Bundle,
-    change_detection::{MaybeLocation, Tick},
+    change_detection::Tick,
     component::{Component, ComponentId, ComponentIdFor},
     entity::Entity,
     event::{EntityComponentsTrigger, EntityEvent, EventKey, EventPattern},
-    message::{
-        Message, MessageCursor, MessageId, MessageIterator, MessageIteratorWithId, Messages,
-    },
+    message::{Message, MessageCursor, MessageIterator, Messages},
     relationship::RelationshipHookMode,
     storage::SparseSet,
     system::{
@@ -88,8 +43,6 @@ pub struct HookContext {
     pub entity: Entity,
     /// The [`ComponentId`] this hook was invoked for.
     pub component_id: ComponentId,
-    /// The caller location is `Some` if the `track_caller` feature is enabled.
-    pub caller: MaybeLocation,
     /// Configures how relationship hooks will run
     pub relationship_hook_mode: RelationshipHookMode,
 }
@@ -142,10 +95,6 @@ impl ComponentHooks {
     /// Register a [`ComponentHook`] that will be run when this component is added to an entity.
     /// An `on_add` hook will always run before `on_insert` hooks. Spawning an entity counts as
     /// adding all of its components.
-    ///
-    /// # Panics
-    ///
-    /// Will panic if the component already has an `on_add` hook
     pub fn on_add(&mut self, hook: ComponentHook) -> &mut Self {
         self.try_on_add(hook)
             .expect("Component already has an on_add hook")
@@ -155,15 +104,6 @@ impl ComponentHooks {
     /// or replaced.
     ///
     /// An `on_insert` hook always runs after any `on_add` hooks (if the entity didn't already have the component).
-    ///
-    /// # Warning
-    ///
-    /// The hook won't run if the component is already present and is only mutated, such as in a system via a query.
-    /// As a result, this needs to be combined with immutable components to serve as a mechanism for reliably updating indexes and other caches.
-    ///
-    /// # Panics
-    ///
-    /// Will panic if the component already has an `on_insert` hook
     pub fn on_insert(&mut self, hook: ComponentHook) -> &mut Self {
         self.try_on_insert(hook)
             .expect("Component already has an on_insert hook")
@@ -177,15 +117,6 @@ impl ComponentHooks {
     /// This hook does *not* run if the entity did not already have this component.
     ///
     /// An `on_discard` hook always runs before any `on_remove` hooks (if the component is being removed from the entity).
-    ///
-    /// # Warning
-    ///
-    /// The hook won't run if the component is already present and is only mutated, such as in a system via a query.
-    /// As a result, this needs to be combined with immutable components to serve as a mechanism for reliably updating indexes and other caches.
-    ///
-    /// # Panics
-    ///
-    /// Will panic if the component already has an `on_discard` hook
     pub fn on_discard(&mut self, hook: ComponentHook) -> &mut Self {
         self.try_on_discard(hook)
             .expect("Component already has an on_discard hook")
@@ -193,20 +124,12 @@ impl ComponentHooks {
 
     /// Register a [`ComponentHook`] that will be run when this component is removed from an entity.
     /// Despawning an entity counts as removing all of its components.
-    ///
-    /// # Panics
-    ///
-    /// Will panic if the component already has an `on_remove` hook
     pub fn on_remove(&mut self, hook: ComponentHook) -> &mut Self {
         self.try_on_remove(hook)
             .expect("Component already has an on_remove hook")
     }
 
     /// Register a [`ComponentHook`] that will be run for each component on an entity when it is despawned.
-    ///
-    /// # Panics
-    ///
-    /// Will panic if the component already has an `on_despawn` hook
     pub fn on_despawn(&mut self, hook: ComponentHook) -> &mut Self {
         self.try_on_despawn(hook)
             .expect("Component already has an on_despawn hook")
@@ -300,13 +223,6 @@ pub struct AddEvent {
 }
 
 /// [`EventPattern`] for an [`AddEvent`] on a given bundle of components.
-///
-/// # Note
-///
-/// All components specified in the [`Bundle`] are treated as an `OR` filter
-/// **not** an `AND` filter. For example, `Add<(A, B)>` will trigger if either
-/// component `A` or component `B` is added to an entity.
-#[doc(alias = "OnAdd")]
 pub struct Add<B: Bundle>(PhantomData<B>);
 
 impl<B: Bundle> EventPattern for Add<B> {
@@ -325,13 +241,6 @@ pub struct InsertEvent {
 }
 
 /// [`EventPattern`] for an [`InsertEvent`] on a given bundle of components.
-///
-/// # Note
-///
-/// All components specified in the [`Bundle`] are treated as an `OR` filter
-/// **not** an `AND` filter. For example, `Insert<(A, B)>` will trigger if
-/// either component `A` or component `B` is inserted into an entity.
-#[doc(alias = "OnInsert")]
 pub struct Insert<B: Bundle>(PhantomData<B>);
 
 impl<B: Bundle> EventPattern for Insert<B> {
@@ -352,15 +261,6 @@ pub struct DiscardEvent {
 }
 
 /// [`EventPattern`] for a [`DiscardEvent`] on a given bundle of components.
-///
-/// # Note
-///
-/// All components specified in the [`Bundle`] are treated as an `OR` filter
-/// **not** an `AND` filter. For example, `Discard<(A, B)>` will trigger if
-/// either component `A` or component `B` are discarded from an entity.
-#[doc(alias = "OnDiscard")]
-#[doc(alias = "OnReplace")]
-#[doc(alias = "Replace")]
 pub struct Discard<B: Bundle>(PhantomData<B>);
 
 impl<B: Bundle> EventPattern for Discard<B> {
@@ -379,13 +279,6 @@ pub struct RemoveEvent {
 }
 
 /// [`EventPattern`] for a [`RemoveEvent`] on a given bundle of components.
-///
-/// # Note
-///
-/// All components specified in the [`Bundle`] are treated as an `OR` filter
-/// **not** an `AND` filter. For example, `Remove<(A, B)>` will trigger if
-/// either component `A` or component `B` are removed from an entity.
-#[doc(alias = "OnRemove")]
 pub struct Remove<B: Bundle>(PhantomData<B>);
 
 impl<B: Bundle> EventPattern for Remove<B> {
@@ -403,13 +296,6 @@ pub struct DespawnEvent {
 }
 
 /// [`EventPattern`] for a [`DespawnEvent`] on a given bundle of components.
-///
-/// # Note
-///
-/// All components specified in the [`Bundle`] are treated as an `OR` filter
-/// **not** an `AND` filter. For example, `Despawn<(A, B)>` will trigger if
-/// either component `A` or component `B` are present on an entity that is despawned.
-#[doc(alias = "OnDespawn")]
 pub struct Despawn<B: Bundle>(PhantomData<B>);
 
 impl<B: Bundle> EventPattern for Despawn<B> {
@@ -462,22 +348,12 @@ pub struct RemovedComponentMessages {
 }
 
 impl RemovedComponentMessages {
-    /// Creates an empty storage buffer for component removal messages.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// For each type of component, swaps the event buffers and clears the oldest event buffer.
     /// In general, this should be called once per frame/update.
     pub fn update(&mut self) {
         for (_component_id, messages) in self.event_sets.iter_mut() {
             messages.update();
         }
-    }
-
-    /// Returns an iterator over components and their entity messages.
-    pub fn iter(&self) -> impl Iterator<Item = (&ComponentId, &Messages<RemovedComponentEntity>)> {
-        self.event_sets.iter()
     }
 
     /// Gets the event storage for a given component.
@@ -511,10 +387,6 @@ impl RemovedComponentMessages {
 /// For users of `engine` and `anvil_appcore`, [`World::clear_trackers`](World::clear_trackers) is
 /// automatically called by `anvil_appcore::App::update` and `anvil_appcore::SubApp::update`.
 /// For the main world, this is delayed until after all `SubApp`s have run.
-///
-/// # Examples
-///
-/// Basic usage:
 #[derive(SystemParam)]
 pub struct RemovedComponents<'w, 's, T: Component> {
     component_id: ComponentIdFor<'s, T>,
@@ -530,30 +402,9 @@ pub type RemovedIter<'a> = iter::Map<
     fn(RemovedComponentEntity) -> Entity,
 >;
 
-/// Iterator over entities that had a specific component removed.
-///
-/// See [`RemovedComponents`].
-pub type RemovedIterWithId<'a> = iter::Map<
-    iter::Flatten<option::IntoIter<MessageIteratorWithId<'a, RemovedComponentEntity>>>,
-    fn(
-        (&RemovedComponentEntity, MessageId<RemovedComponentEntity>),
-    ) -> (Entity, MessageId<RemovedComponentEntity>),
->;
-
-fn map_id_messages(
-    (entity, id): (&RemovedComponentEntity, MessageId<RemovedComponentEntity>),
-) -> (Entity, MessageId<RemovedComponentEntity>) {
-    (entity.clone().into(), id)
-}
-
 // For all practical purposes, the api surface of `RemovedComponents<T>`
 // should be similar to `MessageReader<T>` to reduce confusion.
 impl<'w, 's, T: Component> RemovedComponents<'w, 's, T> {
-    /// Fetch underlying [`MessageCursor`].
-    pub fn reader(&self) -> &MessageCursor<RemovedComponentEntity> {
-        &self.reader
-    }
-
     /// Fetch underlying [`Messages`].
     pub fn messages(&self) -> Option<&Messages<RemovedComponentEntity>> {
         self.message_sets.get(self.component_id.get())
@@ -584,22 +435,6 @@ impl<'w, 's, T: Component> RemovedComponents<'w, 's, T> {
             .into_iter()
             .flatten()
             .map(RemovedComponentEntity::into)
-    }
-
-    /// Like [`read`](Self::read), except also returning the [`MessageId`] of the messages.
-    pub fn read_with_id(&mut self) -> RemovedIterWithId<'_> {
-        self.reader_mut_with_messages()
-            .map(|(reader, messages)| reader.read_with_id(messages))
-            .into_iter()
-            .flatten()
-            .map(map_id_messages)
-    }
-
-    /// Determines the number of removal messages available to be read from this [`RemovedComponents`] without consuming any.
-    pub fn len(&self) -> usize {
-        self.messages()
-            .map(|messages| self.reader.len(messages))
-            .unwrap_or(0)
     }
 
     /// Returns `true` if there are no messages available to read.

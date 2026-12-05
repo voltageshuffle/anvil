@@ -94,6 +94,7 @@ fn run(mut app: App) -> AppExit {
             return AppExit::error();
         }
     };
+    anvil_platform::signal::install_interrupt();
     let main = MainWindow::create(&platform, app.world_mut());
     window::refresh_monitors(&platform, app.world_mut());
     let mut shell = Shell {
@@ -135,13 +136,6 @@ struct Shell {
     modifiers: Option<[ModState; 4]>,
     event_received: bool,
     next_tick: Instant,
-}
-
-/// Whether a modifier's side is known to be down.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Side {
-    Pressed,
-    Unknown,
 }
 
 impl Shell {
@@ -293,49 +287,40 @@ impl Shell {
         let Some([shift, control, alt, super_]) = self.modifiers.take() else {
             return;
         };
-        let side = |known_down: bool| {
-            if known_down {
-                Side::Pressed
-            } else {
-                Side::Unknown
-            }
-        };
+        // Each side is `true` when the window layer knows it is down.
         let groups = [
             (
                 [
-                    (KeyCode::SuperLeft, side(super_.left)),
-                    (KeyCode::SuperRight, side(super_.right)),
+                    (KeyCode::SuperLeft, super_.left),
+                    (KeyCode::SuperRight, super_.right),
                 ],
                 super_.held,
             ),
             (
                 [
-                    (KeyCode::ControlLeft, side(control.left)),
-                    (KeyCode::ControlRight, side(control.right)),
+                    (KeyCode::ControlLeft, control.left),
+                    (KeyCode::ControlRight, control.right),
                 ],
                 control.held,
             ),
             (
-                [
-                    (KeyCode::AltLeft, side(alt.left)),
-                    (KeyCode::AltRight, side(alt.right)),
-                ],
+                [(KeyCode::AltLeft, alt.left), (KeyCode::AltRight, alt.right)],
                 alt.held,
             ),
             (
                 [
-                    (KeyCode::ShiftLeft, side(shift.left)),
-                    (KeyCode::ShiftRight, side(shift.right)),
+                    (KeyCode::ShiftLeft, shift.left),
+                    (KeyCode::ShiftRight, shift.right),
                 ],
                 shift.held,
             ),
         ];
         for (sides, group_held) in groups {
-            let any_pressed = sides.iter().any(|(_, s)| *s == Side::Pressed);
-            for (code, side) in sides {
+            let any_down = sides.iter().any(|&(_, down)| down);
+            for (code, down) in sides {
                 let held = self.pressed.contains(&code);
-                let released = !group_held || (side == Side::Unknown && any_pressed);
-                if side == Side::Pressed && !held {
+                let released = !group_held || (!down && any_down);
+                if down && !held {
                     self.synthesized_key(code, ButtonState::Pressed);
                 } else if held && released {
                     self.synthesized_key(code, ButtonState::Released);

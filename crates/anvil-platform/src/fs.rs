@@ -52,7 +52,10 @@ impl core::error::Error for Error {}
 /// One directory entry (never `.` or `..`).
 pub struct DirEntry {
     pub name: String,
+    /// Whether the entry is a directory, resolving a symlink to its target.
     pub is_dir: bool,
+    /// Whether the entry itself is a symlink (never traversed by `remove_dir_all`).
+    pub is_link: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -189,7 +192,7 @@ pub fn remove_file(path: &str) -> Result<()> {
 pub fn remove_dir_all(path: &str) -> Result<()> {
     for e in read_dir(path)? {
         let child = crate::path::join(path, &e.name);
-        if e.is_dir {
+        if e.is_dir && !e.is_link {
             remove_dir_all(&child)?
         } else {
             remove_file(&child)?
@@ -380,13 +383,32 @@ mod sys {
                 continue;
             }
             let name = String::from_utf8_lossy(name).into_owned();
-            let is_dir = match ty {
-                libc::DT_DIR => true,
-                libc::DT_REG => false,
-                // Symlinks and filesystems without d_type: ask, following links.
-                _ => metadata(&crate::path::join(path, &name)).is_ok_and(|m| m.is_dir),
+            let full = crate::path::join(path, &name);
+            let (is_link, is_dir) = match ty {
+                libc::DT_DIR => (false, true),
+                libc::DT_REG => (false, false),
+                // Symlinks: a directory only through the link's target.
+                libc::DT_LNK => (true, metadata(&full).is_ok_and(|m| m.is_dir)),
+                // Filesystems without d_type: ask without following, then through the link.
+                _ => {
+                    // SAFETY: zeroed `stat` is a valid out buffer; NUL-terminated path.
+                    let mut st: libc::stat = unsafe { core::mem::zeroed() };
+                    let ok = with_cstr(&full, |p| unsafe { libc::lstat(p, &mut st) })
+                        .is_ok_and(|r| r == 0);
+                    let link = ok && st.st_mode & libc::S_IFMT == libc::S_IFLNK;
+                    let dir = if link {
+                        metadata(&full).is_ok_and(|m| m.is_dir)
+                    } else {
+                        ok && st.st_mode & libc::S_IFMT == libc::S_IFDIR
+                    };
+                    (link, dir)
+                }
             };
-            out.push(DirEntry { name, is_dir });
+            out.push(DirEntry {
+                name,
+                is_dir,
+                is_link,
+            });
         }
         // SAFETY: `dir` is open, closed once.
         unsafe { libc::closedir(dir) };
@@ -575,6 +597,7 @@ mod sys {
                 out.push(DirEntry {
                     name,
                     is_dir: d.attributes & FILE_ATTRIBUTE_DIRECTORY != 0,
+                    is_link: false,
                 });
             }
             // SAFETY: `h` is a live find handle, valid out pointer.

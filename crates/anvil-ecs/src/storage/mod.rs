@@ -8,22 +8,9 @@
 //! This module implements the low-level collections that store data in a [`World`]. These all offer minimal and often
 //! unsafe APIs, and have been made `pub` primarily for debugging and monitoring purposes.
 //!
-//! # Fetching Storages
-//! Each of the below data stores can be fetched via [`Storages`], which can be fetched from a
-//! [`World`] via [`World::storages`]. It exposes a top level container for each class of storage within
-//! ECS:
-//!
-//!  - [`Tables`] - columnar contiguous blocks of memory, optimized for fast iteration.
-//!  - [`SparseSets`] - sparse `HashMap`-like mappings from entities to components, optimized for random
-//!    lookup and regular insertion/removal of components.
-//!  - [`NonSends`] - singleton storage for non send data in the world.
-//!
 //! # Safety
 //! To avoid trivially unsound use of the APIs in this module, it is explicitly impossible to get a mutable
 //! reference to [`Storages`] from [`World`], and none of the types publicly expose a mutable interface.
-//!
-//! [`World`]: crate::world::World
-//! [`World::storages`]: crate::world::World::storages
 
 mod blob_array;
 mod non_send;
@@ -82,15 +69,11 @@ trait VecExtensions<T> {
     ///
     /// This does not preserve ordering of the remaining elements, but is O(1). If you need to preserve the element order, use [`remove`] instead.
     ///
-    ///
     /// # Safety
     ///
     /// All of the following must be true:
     /// - `self.len() > 1`
     /// - `index < self.len() - 1`
-    ///
-    /// [`remove`]: alloc::vec::Vec::remove
-    /// [`swap_remove`]: alloc::vec::Vec::swap_remove
     unsafe fn swap_remove_nonoverlapping_unchecked(&mut self, index: usize) -> T;
 }
 

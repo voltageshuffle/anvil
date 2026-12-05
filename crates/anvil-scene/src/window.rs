@@ -71,16 +71,6 @@ impl Window {
     }
 
     #[inline]
-    pub fn physical_width(&self) -> u32 {
-        self.size.x
-    }
-
-    #[inline]
-    pub fn physical_height(&self) -> u32 {
-        self.size.y
-    }
-
-    #[inline]
     pub fn width(&self) -> f32 {
         self.size.x as f32 / self.scale_factor
     }

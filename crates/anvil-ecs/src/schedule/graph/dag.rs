@@ -1,14 +1,11 @@
 use alloc::vec::Vec;
 use core::{
-    fmt::{self, Debug},
-    hash::{BuildHasher, Hash},
+    hash::Hash,
     ops::{Deref, DerefMut},
 };
 
-use anvil_base::{
-    collections::{HashMap, HashSet},
-    hash::FixedHasher,
-};
+use anvil_base::collections::{HashMap, HashSet};
+use anvil_base::hash::FixedHasher;
 use fixedbitset::FixedBitSet;
 use indexmap::IndexSet;
 use thiserror::Error;
@@ -22,58 +19,40 @@ use crate::{
     },
 };
 
-/// A directed acyclic graph structure.
+/// A directed graph with a cached topological order, recomputed when the graph was modified.
 #[derive(Clone)]
-pub struct Dag<N: GraphNodeId, S: BuildHasher = FixedHasher> {
-    /// The underlying directed graph.
-    graph: DiGraph<N, S>,
-    /// A cached topological ordering of the graph. This is recomputed when the
-    /// graph is modified, and is not valid when `dirty` is true.
+pub struct Dag<N: GraphNodeId> {
+    graph: DiGraph<N>,
+    /// Not valid while `dirty`.
     toposort: Vec<N>,
-    /// Whether the graph has been modified since the last topological sort.
     dirty: bool,
 }
 
-impl<N: GraphNodeId, S: BuildHasher> Dag<N, S> {
-    /// Creates a new directed acyclic graph.
-    pub fn new() -> Self
-    where
-        S: Default,
-    {
-        Self::default()
-    }
-
-    /// Read-only access to the underlying directed graph.
+impl<N: GraphNodeId> Dag<N> {
+    /// The underlying graph.
     #[must_use]
-    pub fn graph(&self) -> &DiGraph<N, S> {
+    pub fn graph(&self) -> &DiGraph<N> {
         &self.graph
     }
 
-    /// Mutable access to the underlying directed graph. Marks the graph as dirty.
+    /// Mutable access to the underlying graph; marks the toposort dirty.
     #[must_use = "This function marks the graph as dirty, so it should be used."]
-    pub fn graph_mut(&mut self) -> &mut DiGraph<N, S> {
+    pub fn graph_mut(&mut self) -> &mut DiGraph<N> {
         self.dirty = true;
         &mut self.graph
     }
 
-    /// Ensures the graph is topologically sorted, recomputing the toposort if
-    /// the graph is dirty.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DiGraphToposortError`] if the DAG is dirty and cannot be
-    /// topologically sorted.
+    /// Recomputes the toposort if the graph is dirty.
     pub fn ensure_toposorted(&mut self) -> Result<(), DiGraphToposortError<N>> {
         if self.dirty {
-            // recompute the toposort, reusing the existing allocation
+            // reuses the existing allocation
             self.toposort = self.graph.toposort(core::mem::take(&mut self.toposort))?;
             self.dirty = false;
         }
         Ok(())
     }
 
-    /// Returns the cached toposort if the graph is not dirty, otherwise returns
-    /// `None`.
+    /// The cached toposort, `None` if the graph is dirty.
     #[must_use = "This method only returns a cached value and does not compute anything."]
     pub fn get_toposort(&self) -> Option<&[N]> {
         if self.dirty {
@@ -83,134 +62,55 @@ impl<N: GraphNodeId, S: BuildHasher> Dag<N, S> {
         }
     }
 
-    /// Returns a topological ordering of the graph, computing it if the graph
-    /// is dirty.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DiGraphToposortError`] if the DAG is dirty and cannot be
-    /// topologically sorted.
-    pub fn toposort(&mut self) -> Result<&[N], DiGraphToposortError<N>> {
-        self.ensure_toposorted()?;
-        Ok(&self.toposort)
-    }
-
-    /// Returns both the topological ordering and the underlying graph,
-    /// computing the toposort if the graph is dirty.
-    ///
-    /// This function is useful to avoid multiple borrow issues when both
-    /// the graph and the toposort are needed.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DiGraphToposortError`] if the DAG is dirty and cannot be
-    /// topologically sorted.
-    pub fn toposort_and_graph(
-        &mut self,
-    ) -> Result<(&[N], &DiGraph<N, S>), DiGraphToposortError<N>> {
+    /// The topological ordering and the graph (one borrow), computed if dirty.
+    pub fn toposort_and_graph(&mut self) -> Result<(&[N], &DiGraph<N>), DiGraphToposortError<N>> {
         self.ensure_toposorted()?;
         Ok((&self.toposort, &self.graph))
     }
 
-    /// Processes a DAG and computes various properties about it.
-    ///
-    /// See [`DagAnalysis::new`] for details on what is computed.
-    ///
-    /// # Note
-    ///
-    /// If the DAG is dirty, this method will first attempt to topologically sort it.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DiGraphToposortError`] if the DAG is dirty and cannot be
-    /// topologically sorted.
-    ///
-    pub fn analyze(&mut self) -> Result<DagAnalysis<N, S>, DiGraphToposortError<N>>
-    where
-        S: Default,
-    {
+    /// Computes the [`DagAnalysis`], toposorting first if dirty.
+    pub fn analyze(&mut self) -> Result<DagAnalysis<N>, DiGraphToposortError<N>> {
         let (toposort, graph) = self.toposort_and_graph()?;
         Ok(DagAnalysis::new(graph, toposort))
     }
 
-    /// Replaces the current graph with its transitive reduction based on the
-    /// provided analysis.
-    ///
-    /// # Note
-    ///
-    /// The given [`DagAnalysis`] must have been generated from this DAG.
-    pub fn remove_redundant_edges(&mut self, analysis: &DagAnalysis<N, S>)
-    where
-        S: Clone,
-    {
-        // We don't need to mark the graph as dirty, since transitive reduction
-        // is guaranteed to have the same topological ordering as the original graph.
+    /// Replaces the graph with its transitive reduction; `analysis` must come from this DAG.
+    pub fn remove_redundant_edges(&mut self, analysis: &DagAnalysis<N>) {
+        // the reduction keeps the same topological ordering, so the graph stays clean
         self.graph = analysis.transitive_reduction.clone();
     }
 
-    /// Groups nodes in this DAG by a key type `K`, collecting value nodes `V`
-    /// under all of their ancestor key nodes. `num_groups` hints at the
-    /// expected number of groups, for memory allocation optimization.
-    ///
-    /// The node type `N` must be convertible into either a key type `K` or
-    /// a value type `V` via the [`TryInto`] trait.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DiGraphToposortError`] if the DAG is dirty and cannot be
-    /// topologically sorted.
+    /// Groups nodes by key type `K`, collecting value nodes `V` under all of their ancestor keys.
+    /// `N` converts into either `K` or `V`; `num_groups` is a capacity hint.
     pub fn group_by_key<K, V>(
         &mut self,
         num_groups: usize,
-    ) -> Result<DagGroups<K, V, S>, DiGraphToposortError<N>>
+    ) -> Result<DagGroups<K, V>, DiGraphToposortError<N>>
     where
         N: TryInto<K, Error = V>,
         K: Eq + Hash,
         V: Clone + Eq + Hash,
-        S: BuildHasher + Default,
     {
         let (toposort, graph) = self.toposort_and_graph()?;
         Ok(DagGroups::with_capacity(num_groups, graph, toposort))
     }
-
-    /// Converts from one [`GraphNodeId`] type to another. If the conversion fails,
-    /// it returns the error from the target type's [`TryFrom`] implementation.
-    ///
-    /// Nodes must uniquely convert from `N` to `T` (i.e. no two `N` can convert
-    /// to the same `T`). The resulting DAG must be re-topologically sorted.
-    ///
-    /// # Errors
-    ///
-    /// If the conversion fails, it returns an error of type `N::Error`.
-    pub fn try_convert<T>(self) -> Result<Dag<T, S>, N::Error>
-    where
-        N: TryInto<T>,
-        T: GraphNodeId,
-        S: Default,
-    {
-        Ok(Dag {
-            graph: self.graph.try_convert()?,
-            toposort: Vec::new(),
-            dirty: true,
-        })
-    }
 }
 
-impl<N: GraphNodeId, S: BuildHasher> Deref for Dag<N, S> {
-    type Target = DiGraph<N, S>;
+impl<N: GraphNodeId> Deref for Dag<N> {
+    type Target = DiGraph<N>;
 
     fn deref(&self) -> &Self::Target {
         self.graph()
     }
 }
 
-impl<N: GraphNodeId, S: BuildHasher> DerefMut for Dag<N, S> {
+impl<N: GraphNodeId> DerefMut for Dag<N> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.graph_mut()
     }
 }
 
-impl<N: GraphNodeId, S: BuildHasher + Default> Default for Dag<N, S> {
+impl<N: GraphNodeId> Default for Dag<N> {
     fn default() -> Self {
         Self {
             graph: Default::default(),
@@ -220,65 +120,32 @@ impl<N: GraphNodeId, S: BuildHasher + Default> Default for Dag<N, S> {
     }
 }
 
-impl<N: GraphNodeId, S: BuildHasher> Debug for Dag<N, S> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.dirty {
-            f.debug_struct("Dag")
-                .field("graph", &self.graph)
-                .field("dirty", &self.dirty)
-                .finish()
-        } else {
-            f.debug_struct("Dag")
-                .field("graph", &self.graph)
-                .field("toposort", &self.toposort)
-                .finish()
-        }
-    }
-}
-
-/// Stores the results of a call to [`Dag::analyze`].
-pub struct DagAnalysis<N: GraphNodeId, S: BuildHasher = FixedHasher> {
-    /// Boolean reachability matrix for the graph.
+/// Results of [`Dag::analyze`].
+pub struct DagAnalysis<N: GraphNodeId> {
+    /// Reachability matrix, row-major over toposorted node indices.
     reachable: FixedBitSet,
     /// Pairs of nodes that have a path connecting them.
-    connected: HashSet<(N, N), S>,
-    /// Pairs of nodes that don't have a path connecting them.
-    disconnected: Vec<(N, N)>,
+    connected: HashSet<(N, N)>,
     /// Edges that are redundant because a longer path exists.
     transitive_edges: Vec<(N, N)>,
-    /// Variant of the graph with no transitive edges.
-    transitive_reduction: DiGraph<N, S>,
-    /// Variant of the graph with all possible transitive edges.
-    transitive_closure: DiGraph<N, S>,
+    /// The graph without redundant edges.
+    transitive_reduction: DiGraph<N>,
 }
 
-impl<N: GraphNodeId, S: BuildHasher> DagAnalysis<N, S> {
-    /// Processes a DAG and computes its:
-    /// - transitive reduction (along with the set of removed edges)
-    /// - transitive closure
-    /// - reachability matrix (as a bitset)
-    /// - pairs of nodes connected by a path
-    /// - pairs of nodes not connected by a path
-    ///
-    /// The algorithm implemented comes from
-    /// ["On the calculation of transitive reduction-closure of orders"][1] by Habib, Morvan and Rampon.
-    ///
-    /// [1]: https://doi.org/10.1016/0012-365X(93)90164-O
-    pub fn new(graph: &DiGraph<N, S>, topological_order: &[N]) -> Self
-    where
-        S: Default,
-    {
+impl<N: GraphNodeId> DagAnalysis<N> {
+    /// Computes the transitive reduction, the reachability matrix and the connected pairs, after
+    /// Habib, Morvan and Rampon, ["On the calculation of transitive reduction-closure of orders"](https://doi.org/10.1016/0012-365X(93)90164-O).
+    pub fn new(graph: &DiGraph<N>, topological_order: &[N]) -> Self {
         if graph.node_count() == 0 {
             return DagAnalysis::default();
         }
         let n = graph.node_count();
 
-        // build a copy of the graph where the nodes and edges appear in topsorted order
+        // a copy of the graph where the nodes and edges appear in topsorted order
         let mut map = <HashMap<_, _>>::with_capacity_and_hasher(n, Default::default());
         let mut topsorted =
             DiGraph::<N>::with_capacity(topological_order.len(), graph.edge_count());
 
-        // iterate nodes in topological order
         for (i, &node) in topological_order.iter().enumerate() {
             map.insert(node, i);
             topsorted.add_node(node);
@@ -290,14 +157,12 @@ impl<N: GraphNodeId, S: BuildHasher> DagAnalysis<N, S> {
 
         let mut reachable = FixedBitSet::with_capacity(n * n);
         let mut connected = HashSet::default();
-        let mut disconnected = Vec::default();
         let mut transitive_edges = Vec::default();
         let mut transitive_reduction = DiGraph::with_capacity(topsorted.node_count(), 0);
         let mut transitive_closure = DiGraph::with_capacity(topsorted.node_count(), 0);
 
         let mut visited = FixedBitSet::with_capacity(n);
 
-        // iterate nodes in topological order
         for node in topsorted.nodes() {
             transitive_reduction.add_node(node);
             transitive_closure.add_node(node);
@@ -337,55 +202,31 @@ impl<N: GraphNodeId, S: BuildHasher> DagAnalysis<N, S> {
             visited.clear();
         }
 
-        // partition pairs of nodes into "connected by path" and "not connected by path"
+        // `reachable` is upper triangular because the nodes were topsorted
         for i in 0..(n - 1) {
-            // reachable is upper triangular because the nodes were topsorted
             for index in index(i, i + 1, n)..=index(i, n - 1, n) {
-                let (a, b) = row_col(index, n);
-                let pair = (topological_order[a], topological_order[b]);
                 if reachable[index] {
-                    connected.insert(pair);
-                } else {
-                    disconnected.push(pair);
+                    let (a, b) = row_col(index, n);
+                    connected.insert((topological_order[a], topological_order[b]));
                 }
             }
         }
 
-        // fill diagonal (nodes reach themselves)
-        // for i in 0..n {
-        //     reachable.set(index(i, i, n), true);
-        // }
-
         DagAnalysis {
             reachable,
             connected,
-            disconnected,
             transitive_edges,
             transitive_reduction,
-            transitive_closure,
         }
     }
 
-    /// Returns the reachability matrix.
+    /// The reachability matrix.
     pub fn reachable(&self) -> &FixedBitSet {
         &self.reachable
     }
 
-    /// Returns the set of node pairs that are connected by a path.
-    pub fn connected(&self) -> &HashSet<(N, N), S> {
-        &self.connected
-    }
-
-    /// Checks if the graph has any redundant (transitive) edges.
-    ///
-    /// # Errors
-    ///
-    /// If there are redundant edges, returns a [`DagRedundancyError`]
-    /// containing the list of redundant edges.
-    pub fn check_for_redundant_edges(&self) -> Result<(), DagRedundancyError<N>>
-    where
-        S: Clone,
-    {
+    /// Errors if the graph has any redundant (transitive) edges, listing them.
+    pub fn check_for_redundant_edges(&self) -> Result<(), DagRedundancyError<N>> {
         if self.transitive_edges.is_empty() {
             Ok(())
         } else {
@@ -393,13 +234,7 @@ impl<N: GraphNodeId, S: BuildHasher> DagAnalysis<N, S> {
         }
     }
 
-    /// Checks if there are any pairs of nodes that have a path in both this
-    /// graph and another graph.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DagCrossDependencyError`] if any node pair is connected in
-    /// both graphs.
+    /// Errors with the first node pair connected by a path in both this graph and `other`.
     pub fn check_for_cross_dependencies(
         &self,
         other: &Self,
@@ -413,13 +248,7 @@ impl<N: GraphNodeId, S: BuildHasher> DagAnalysis<N, S> {
         Ok(())
     }
 
-    /// Checks if any connected node pairs that are both keys have overlapping
-    /// groups.
-    ///
-    /// # Errors
-    ///
-    /// If there are overlapping groups, returns a [`DagOverlappingGroupError`]
-    /// containing the first pair of keys that have overlapping groups.
+    /// Errors with the first pair of connected key nodes whose groups overlap.
     pub fn check_for_overlapping_groups<K, V>(
         &self,
         groups: &DagGroups<K, V>,
@@ -443,59 +272,28 @@ impl<N: GraphNodeId, S: BuildHasher> DagAnalysis<N, S> {
     }
 }
 
-impl<N: GraphNodeId, S: BuildHasher + Default> Default for DagAnalysis<N, S> {
+impl<N: GraphNodeId> Default for DagAnalysis<N> {
     fn default() -> Self {
         Self {
             reachable: Default::default(),
             connected: Default::default(),
-            disconnected: Default::default(),
             transitive_edges: Default::default(),
             transitive_reduction: Default::default(),
-            transitive_closure: Default::default(),
         }
     }
 }
 
-impl<N: GraphNodeId, S: BuildHasher> Debug for DagAnalysis<N, S> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("DagAnalysis")
-            .field("reachable", &self.reachable)
-            .field("connected", &self.connected)
-            .field("disconnected", &self.disconnected)
-            .field("transitive_edges", &self.transitive_edges)
-            .field("transitive_reduction", &self.transitive_reduction)
-            .field("transitive_closure", &self.transitive_closure)
-            .finish()
-    }
-}
-
 /// A mapping of keys to groups of values in a [`Dag`].
-pub struct DagGroups<K, V, S = FixedHasher>(HashMap<K, IndexSet<V, S>, S>);
+pub struct DagGroups<K, V>(HashMap<K, IndexSet<V, FixedHasher>>);
 
-impl<K: Eq + Hash, V: Clone + Eq + Hash, S: BuildHasher + Default> DagGroups<K, V, S> {
-    /// Groups nodes in this DAG by a key type `K`, collecting value nodes `V`
-    /// under all of their ancestor key nodes.
-    ///
-    /// The node type `N` must be convertible into either a key type `K` or
-    /// a value type `V` via the [`TryInto`] trait.
-    pub fn new<N>(graph: &DiGraph<N, S>, toposort: &[N]) -> Self
+impl<K: Eq + Hash, V: Clone + Eq + Hash> DagGroups<K, V> {
+    /// Groups nodes by key type `K`, collecting value nodes `V` under all of their ancestor keys.
+    /// `N` converts into either `K` or `V`; `capacity` is a hint for the group count.
+    pub fn with_capacity<N>(capacity: usize, graph: &DiGraph<N>, toposort: &[N]) -> Self
     where
         N: GraphNodeId + TryInto<K, Error = V>,
     {
-        Self::with_capacity(0, graph, toposort)
-    }
-
-    /// Groups nodes in this DAG by a key type `K`, collecting value nodes `V`
-    /// under all of their ancestor key nodes. `capacity` hints at the
-    /// expected number of groups, for memory allocation optimization.
-    ///
-    /// The node type `N` must be convertible into either a key type `K` or
-    /// a value type `V` via the [`TryInto`] trait.
-    pub fn with_capacity<N>(capacity: usize, graph: &DiGraph<N, S>, toposort: &[N]) -> Self
-    where
-        N: GraphNodeId + TryInto<K, Error = V>,
-    {
-        let mut groups: HashMap<K, IndexSet<V, S>, S> =
+        let mut groups: HashMap<K, IndexSet<V, FixedHasher>> =
             HashMap::with_capacity_and_hasher(capacity, Default::default());
 
         // Iterate in reverse topological order (bottom-up) so we hit children before parents.
@@ -508,13 +306,12 @@ impl<K: Eq + Hash, V: Clone + Eq + Hash, S: BuildHasher + Default> DagGroups<K, 
 
             for node in graph.neighbors_directed(id, Outgoing) {
                 match node.try_into() {
+                    // a key child: this key inherits all of its children
                     Ok(key) => {
-                        // If the child is a key, this key inherits all of its children.
                         let key_children = groups.get(&key).unwrap();
                         children.extend(key_children.iter().cloned());
                     }
                     Err(value) => {
-                        // If the child is a value, add it directly.
                         children.insert(value);
                     }
                 }
@@ -527,19 +324,14 @@ impl<K: Eq + Hash, V: Clone + Eq + Hash, S: BuildHasher + Default> DagGroups<K, 
     }
 }
 
-impl<K: GraphNodeId, V: GraphNodeId, S: BuildHasher> DagGroups<K, V, S> {
-    /// Converts the given [`Dag`] into a flattened version where key nodes
-    /// (`K`) are replaced by their associated value nodes (`V`). Edges to/from
-    /// key nodes are redirected to connect their value nodes instead.
-    ///
-    /// The `collapse_group` function is called for each key node to customize
-    /// how its group is collapsed.
-    ///
-    /// The resulting [`Dag`] will have only value nodes (`V`).
+impl<K: GraphNodeId, V: GraphNodeId> DagGroups<K, V> {
+    /// Replaces key nodes (`K`) in `dag` by their value nodes (`V`): edges to / from a key are
+    /// redirected to its values. `collapse_group` is called for each key first and may push
+    /// extra edges.
     pub fn flatten<N>(
         &self,
         dag: Dag<N>,
-        mut collapse_group: impl FnMut(K, &IndexSet<V, S>, &Dag<N>, &mut Vec<(N, N)>),
+        mut collapse_group: impl FnMut(K, &IndexSet<V, FixedHasher>, &Dag<N>, &mut Vec<(N, N)>),
     ) -> Dag<V>
     where
         N: GraphNodeId + TryInto<V, Error = K> + From<K> + From<V>,
@@ -548,18 +340,16 @@ impl<K: GraphNodeId, V: GraphNodeId, S: BuildHasher> DagGroups<K, V, S> {
         let mut temp = Vec::new();
 
         for (&key, values) in self.iter() {
-            // Call the user-provided function to handle collapsing the group.
             collapse_group(key, values, &flattening, &mut temp);
 
             if values.is_empty() {
-                // Replace connections to the key node with connections between its neighbors.
+                // connect the key's neighbors to each other
                 for a in flattening.neighbors_directed(N::from(key), Incoming) {
                     for b in flattening.neighbors_directed(N::from(key), Outgoing) {
                         temp.push((a, b));
                     }
                 }
             } else {
-                // Redirect edges to/from the key node to connect to its value nodes.
                 for a in flattening.neighbors_directed(N::from(key), Incoming) {
                     for &value in values {
                         temp.push((a, N::from(value)));
@@ -572,63 +362,51 @@ impl<K: GraphNodeId, V: GraphNodeId, S: BuildHasher> DagGroups<K, V, S> {
                 }
             }
 
-            // Remove the key node from the graph.
             flattening.remove_node(N::from(key));
-            // Add all previously collected edges.
             flattening.reserve_edges(temp.len());
             for (a, b) in temp.drain(..) {
                 flattening.add_edge(a, b);
             }
         }
 
-        // By this point, we should have removed all keys from the graph,
-        // so this conversion should never fail.
+        // all keys are removed by now, so the conversion cannot fail
         flattening
+            .graph
             .try_convert::<V>()
+            .map(|graph| Dag {
+                graph,
+                toposort: Vec::new(),
+                dirty: true,
+            })
             .unwrap_or_else(|n| unreachable!("Flattened graph has a leftover key {n:?}"))
     }
 }
 
-impl<K, V, S> Deref for DagGroups<K, V, S> {
-    type Target = HashMap<K, IndexSet<V, S>, S>;
+impl<K, V> Deref for DagGroups<K, V> {
+    type Target = HashMap<K, IndexSet<V, FixedHasher>>;
 
     fn deref(&self) -> &Self::Target {
         &self.0
     }
 }
 
-impl<K, V, S> DerefMut for DagGroups<K, V, S> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
-    }
-}
-
-impl<K, V, S> Default for DagGroups<K, V, S>
-where
-    S: BuildHasher + Default,
-{
+impl<K, V> Default for DagGroups<K, V> {
     fn default() -> Self {
         Self(Default::default())
     }
 }
 
-impl<K: Debug, V: Debug, S> Debug for DagGroups<K, V, S> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("DagGroups").field(&self.0).finish()
-    }
-}
-
-/// Error indicating that the graph has redundant edges.
+/// The graph has redundant edges.
 #[derive(Error, Debug)]
 #[error("DAG has redundant edges: {0:?}")]
 pub struct DagRedundancyError<N: GraphNodeId>(pub Vec<(N, N)>);
 
-/// Error indicating that two graphs both have a dependency between the same nodes.
+/// Two graphs both have a dependency between the same nodes.
 #[derive(Error, Debug)]
 #[error("DAG has a cross-dependency between nodes {0:?} and {1:?}")]
 pub struct DagCrossDependencyError<N>(pub N, pub N);
 
-/// Error indicating that the graph has overlapping groups between two keys.
+/// The graph has overlapping groups between two keys.
 #[derive(Error, Debug)]
 #[error("DAG has overlapping groups between keys {0:?} and {1:?}")]
 pub struct DagOverlappingGroupError<K>(pub K, pub K);

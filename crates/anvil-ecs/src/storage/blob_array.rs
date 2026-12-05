@@ -41,8 +41,6 @@ impl BlobArray {
     ///   If `drop` is `None`, the items will be leaked. This should generally be set as None based on [`needs_drop`].
     /// - `item_layout.size()` must be a multiple of `item_layout.align()`.
     ///   Note that this is true for all rust types, but not all `Layout` values.
-    ///
-    /// [`needs_drop`]: std::mem::needs_drop
     pub unsafe fn with_capacity(
         item_layout: Layout,
         drop_fn: Option<unsafe fn(OwningPtr<'_>)>,
@@ -102,8 +100,6 @@ impl BlobArray {
     /// # Safety
     /// - The element at index `index` is safe to access.
     ///   (If the safety requirements of every method that has been used on `Self` have been fulfilled, the caller just needs to ensure that `index` < `len`)
-    ///
-    /// [`Vec::len`]: alloc::vec::Vec::len
     #[inline]
     pub unsafe fn get_unchecked(&self, index: usize) -> Ptr<'_> {
         #[cfg(debug_assertions)]
@@ -125,8 +121,6 @@ impl BlobArray {
     /// # Safety
     /// - The element with at index `index` is safe to access.
     ///   (If the safety requirements of every method that has been used on `Self` have been fulfilled, the caller just needs to ensure that `index` < `len`)
-    ///
-    /// [`Vec::len`]: alloc::vec::Vec::len
     #[inline]
     pub unsafe fn get_unchecked_mut(&mut self, index: usize) -> PtrMut<'_> {
         #[cfg(debug_assertions)]
@@ -163,8 +157,6 @@ impl BlobArray {
     /// # Safety
     /// - The type `T` must be the type of the items in this [`BlobArray`].
     /// - `slice_len` <= `len`
-    ///
-    /// [`Vec::len`]: alloc::vec::Vec::len
     pub unsafe fn get_sub_slice<T>(&self, slice_len: usize) -> &[UnsafeCell<T>] {
         #[cfg(debug_assertions)]
         debug_assert!(slice_len <= self.capacity);
@@ -182,8 +174,6 @@ impl BlobArray {
     /// # Safety
     /// - For every element with index `i`, if `i` < `len`: It must be safe to call [`Self::get_unchecked_mut`] with `i`.
     ///   (If the safety requirements of every method that has been used on `Self` have been fulfilled, the caller just needs to ensure that `len` is correct.)
-    ///
-    /// [`Vec::clear`]: alloc::vec::Vec::clear
     pub unsafe fn clear(&mut self, len: usize) {
         #[cfg(debug_assertions)]
         debug_assert!(self.capacity >= len);
@@ -252,10 +242,6 @@ impl BlobArray {
 
     /// Allocate a block of memory for the array. This should be used to initialize the array, do not use this
     /// method if there are already elements stored in the array - use [`Self::realloc`] instead.
-    ///
-    /// # Panics
-    /// - Panics if the new capacity overflows `isize::MAX` bytes.
-    /// - Panics if the allocation causes an out-of-memory error.
     pub(super) fn alloc(&mut self, capacity: NonZeroUsize) {
         #[cfg(debug_assertions)]
         debug_assert_eq!(self.capacity, 0);
@@ -275,10 +261,6 @@ impl BlobArray {
     /// Reallocate memory for this array.
     /// For example, if the length (number of stored elements) reached the capacity (number of elements the current allocation can store),
     /// you might want to use this method to increase the allocation, so more data can be stored in the array.
-    ///
-    /// # Panics
-    /// - Panics if the new capacity overflows `isize::MAX` bytes.
-    /// - Panics if the allocation causes an out-of-memory error.
     ///
     /// # Safety
     /// - `current_capacity` is indeed the current capacity of this array.

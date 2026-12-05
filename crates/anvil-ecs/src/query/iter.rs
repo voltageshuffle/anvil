@@ -1,28 +1,19 @@
-use super::{QueryData, QueryFilter, ReadOnlyQueryData};
+use super::{QueryData, QueryFilter};
 use crate::{
     archetype::{Archetype, ArchetypeEntity, Archetypes},
     change_detection::Tick,
-    entity::{Entities, Entity, EntityEquivalent},
-    query::{
-        ArchetypeFilter, ArchetypeQueryData, DebugCheckedUnwrap, IterQueryData, QueryEntityError,
-        QueryState, StorageId,
-    },
+    entity::Entity,
+    query::{ArchetypeFilter, DebugCheckedUnwrap, QueryState, StorageId},
     storage::{Table, TableRow, Tables},
     world::unsafe_world_cell::UnsafeWorldCell,
 };
-use core::{
-    fmt::{self, Debug, Formatter},
-    iter::FusedIterator,
-    ops::Range,
-};
+use core::{iter::FusedIterator, ops::Range};
 use nonmax::NonMaxU32;
 
 /// An [`Iterator`] over query results of a [`Query`](crate::system::Query).
 ///
-/// This struct is created by the [`Query::iter`](crate::system::Query::iter) and
-/// [`Query::iter_mut`](crate::system::Query::iter_mut) methods.
+/// Created by [`Query::iter`](crate::system::Query::iter) and [`Query::iter_mut`](crate::system::Query::iter_mut).
 pub struct QueryIter<'w, 's, D: QueryData, F: QueryFilter> {
-    world: UnsafeWorldCell<'w>,
     tables: &'w Tables,
     archetypes: &'w Archetypes,
     query_state: &'s QueryState<D, F>,
@@ -40,7 +31,6 @@ impl<'w, 's, D: QueryData, F: QueryFilter> QueryIter<'w, 's, D, F> {
         this_run: Tick,
     ) -> Self {
         QueryIter {
-            world,
             query_state,
             // SAFETY: We only access table data that has been registered in `query_state`.
             tables: unsafe { &world.storages().tables },
@@ -50,51 +40,6 @@ impl<'w, 's, D: QueryData, F: QueryFilter> QueryIter<'w, 's, D, F> {
         }
     }
 
-    /// Creates a new separate iterator yielding the same remaining items of the current one.
-    /// Advancing the new iterator will not advance the original one, which will resume at the
-    /// point it was left at.
-    ///
-    /// Differently from `remaining_mut` the new iterator does not
-    /// borrow from the original one. However it can only be called from an iterator over read only
-    /// items.
-    pub fn remaining(&self) -> QueryIter<'w, 's, D, F>
-    where
-        D: ReadOnlyQueryData,
-    {
-        QueryIter {
-            world: self.world,
-            tables: self.tables,
-            archetypes: self.archetypes,
-            query_state: self.query_state,
-            cursor: self.cursor.clone(),
-        }
-    }
-
-    /// Get the next result from the query.
-    ///
-    /// If the [`QueryData`] does not implement [`IterQueryData`],
-    /// then it is not sound to yield multiple items concurrently
-    /// and the resulting [`QueryIter`] will not implement [`Iterator`].
-    /// In that case, this method can be used to iterate over the items
-    /// while ensuring only one is alive at a time.
-    ///
-    /// Most queries do implement [`IterQueryData`],
-    /// and can use the ordinary [`Iterator::next`]
-    /// method or a `for` loop.
-    pub fn fetch_next(&mut self) -> Option<D::Item<'_, 's>> {
-        // SAFETY:
-        // - `tables` and `archetypes` belong to the same world that the cursor was initialized for.
-        // - `query_state` is the state that was passed to `QueryIterationCursor::init`.
-        // - `self` is mutably borrowed, so there are no other items alive for any entity.
-        unsafe {
-            self.cursor
-                .next(self.tables, self.archetypes, self.query_state)
-                .map(D::shrink)
-        }
-    }
-}
-
-impl<'w, 's, D: IterQueryData, F: QueryFilter> QueryIter<'w, 's, D, F> {
     /// Executes the equivalent of [`Iterator::fold`] over a contiguous segment
     /// from a storage.
     ///
@@ -109,7 +54,7 @@ impl<'w, 's, D: IterQueryData, F: QueryFilter> QueryIter<'w, 's, D, F> {
         range: Option<Range<u32>>,
     ) -> B
     where
-        Func: FnMut(B, D::Item<'w, 's>) -> B,
+        Func: FnMut(B, D::Item<'w>) -> B,
     {
         if self.cursor.is_dense {
             // SAFETY: `self.cursor.is_dense` is true, so storage ids are guaranteed to be table ids.
@@ -172,7 +117,7 @@ impl<'w, 's, D: IterQueryData, F: QueryFilter> QueryIter<'w, 's, D, F> {
         rows: Range<u32>,
     ) -> B
     where
-        Func: FnMut(B, D::Item<'w, 's>) -> B,
+        Func: FnMut(B, D::Item<'w>) -> B,
     {
         if table.is_empty() {
             return accum;
@@ -210,7 +155,6 @@ impl<'w, 's, D: IterQueryData, F: QueryFilter> QueryIter<'w, 's, D, F> {
             // - set_table was called prior.
             // - Caller assures `row` in range of the current archetype.
             // - Each row is unique, so each entity is only alive once
-            // - `D: IterQueryData`
             if let Some(item) = D::fetch(
                 &self.query_state.fetch_state,
                 &mut self.cursor.fetch,
@@ -239,7 +183,7 @@ impl<'w, 's, D: IterQueryData, F: QueryFilter> QueryIter<'w, 's, D, F> {
         indices: Range<u32>,
     ) -> B
     where
-        Func: FnMut(B, D::Item<'w, 's>) -> B,
+        Func: FnMut(B, D::Item<'w>) -> B,
     {
         if archetype.is_empty() {
             return accum;
@@ -281,7 +225,6 @@ impl<'w, 's, D: IterQueryData, F: QueryFilter> QueryIter<'w, 's, D, F> {
             // - set_archetype was called prior, `index` is an archetype index in range of the current archetype
             // - Caller assures `index` in range of the current archetype.
             // - Each row is unique, so each entity is only alive once
-            // - `D: IterQueryData`
             if let Some(item) = unsafe {
                 D::fetch(
                     &self.query_state.fetch_state,
@@ -313,7 +256,7 @@ impl<'w, 's, D: IterQueryData, F: QueryFilter> QueryIter<'w, 's, D, F> {
         rows: Range<u32>,
     ) -> B
     where
-        Func: FnMut(B, D::Item<'w, 's>) -> B,
+        Func: FnMut(B, D::Item<'w>) -> B,
     {
         if archetype.is_empty() {
             return accum;
@@ -361,7 +304,6 @@ impl<'w, 's, D: IterQueryData, F: QueryFilter> QueryIter<'w, 's, D, F> {
             // - set_table was called prior.
             // - Caller assures `row` in range of the current archetype.
             // - Each row is unique, so each entity is only alive once
-            // - `D: IterQueryData`
             if let Some(item) = D::fetch(
                 &self.query_state.fetch_state,
                 &mut self.cursor.fetch,
@@ -375,17 +317,14 @@ impl<'w, 's, D: IterQueryData, F: QueryFilter> QueryIter<'w, 's, D, F> {
     }
 }
 
-impl<'w, 's, D: QueryData, F: QueryFilter> QueryIter<'w, 's, D, F> {}
-
-impl<'w, 's, D: IterQueryData, F: QueryFilter> Iterator for QueryIter<'w, 's, D, F> {
-    type Item = D::Item<'w, 's>;
+impl<'w, 's, D: QueryData, F: QueryFilter> Iterator for QueryIter<'w, 's, D, F> {
+    type Item = D::Item<'w>;
 
     #[inline(always)]
     fn next(&mut self) -> Option<Self::Item> {
         // SAFETY:
         // - `tables` and `archetypes` belong to the same world that the cursor was initialized for.
         // - `query_state` is the state that was passed to `QueryIterationCursor::init`.
-        // - `D: IterQueryData`
         unsafe {
             self.cursor
                 .next(self.tables, self.archetypes, self.query_state)
@@ -394,7 +333,7 @@ impl<'w, 's, D: IterQueryData, F: QueryFilter> Iterator for QueryIter<'w, 's, D,
 
     fn size_hint(&self) -> (usize, Option<usize>) {
         let max_size = self.cursor.max_remaining(self.tables, self.archetypes);
-        let archetype_query = D::IS_ARCHETYPAL && F::IS_ARCHETYPAL;
+        let archetype_query = F::IS_ARCHETYPAL;
         let min_size = if archetype_query { max_size } else { 0 };
         (min_size as usize, Some(max_size as usize))
     }
@@ -421,375 +360,9 @@ impl<'w, 's, D: IterQueryData, F: QueryFilter> Iterator for QueryIter<'w, 's, D,
 }
 
 // This is correct as [`QueryIter`] always returns `None` once exhausted.
-impl<'w, 's, D: IterQueryData, F: QueryFilter> FusedIterator for QueryIter<'w, 's, D, F> {}
+impl<'w, 's, D: QueryData, F: QueryFilter> FusedIterator for QueryIter<'w, 's, D, F> {}
 
-impl<'w, 's, D: QueryData, F: QueryFilter> Debug for QueryIter<'w, 's, D, F> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.debug_struct("QueryIter").finish()
-    }
-}
-
-impl<'w, 's, D: ReadOnlyQueryData, F: QueryFilter> Clone for QueryIter<'w, 's, D, F> {
-    fn clone(&self) -> Self {
-        self.remaining()
-    }
-}
-
-/// An [`Iterator`] over the query items generated from an iterator of [`Entity`]s.
-///
-/// Items are returned in the order of the provided iterator.
-/// In case of a nonexisting entity or mismatched component, a [`QueryEntityError`] is generated instead.
-///
-/// This struct is created by the [`Query::iter_many`](crate::system::Query::iter_many) and `Query::iter_many_mut` methods.
-pub struct QueryManyIter<'w, 's, D: QueryData, F: QueryFilter, I: Iterator<Item: EntityEquivalent>>
-{
-    entity_iter: I,
-    entities: &'w Entities,
-    tables: &'w Tables,
-    archetypes: &'w Archetypes,
-    fetch: D::Fetch<'w>,
-    filter: F::Fetch<'w>,
-    query_state: &'s QueryState<D, F>,
-}
-
-impl<'w, 's, D: QueryData, F: QueryFilter, I: Iterator<Item: EntityEquivalent>>
-    QueryManyIter<'w, 's, D, F, I>
-{
-    /// # Safety
-    /// - `world` must have permission to access any of the components registered in `query_state`.
-    /// - `world` must be the same one used to initialize `query_state`.
-    pub(crate) unsafe fn new<EntityList: IntoIterator<IntoIter = I>>(
-        world: UnsafeWorldCell<'w>,
-        query_state: &'s QueryState<D, F>,
-        entity_list: EntityList,
-        last_run: Tick,
-        this_run: Tick,
-    ) -> QueryManyIter<'w, 's, D, F, I> {
-        let fetch = D::init_fetch(world, &query_state.fetch_state, last_run, this_run);
-        let filter = F::init_fetch(world, &query_state.filter_state, last_run, this_run);
-        QueryManyIter {
-            query_state,
-            entities: world.entities(),
-            archetypes: world.archetypes(),
-            // SAFETY: We only access table data that has been registered in `query_state`.
-            // This means `world` has permission to access the data we use.
-            tables: &world.storages().tables,
-            fetch,
-            filter,
-            entity_iter: entity_list.into_iter(),
-        }
-    }
-
-    /// # Safety
-    ///
-    /// - All arguments must stem from the same valid `QueryManyIter`.
-    /// - If `D` does not impl `ReadOnlyQueryData`, then there must not be any other `Item`s alive for the current entity
-    /// - If `D` does not impl `IterQueryData`, then there must not be any other `Item`s alive for *any* entity
-    #[inline(always)]
-    unsafe fn fetch_next_aliased_unchecked_internal(
-        entity_borrow: impl EntityEquivalent,
-        entities: &'w Entities,
-        tables: &'w Tables,
-        archetypes: &'w Archetypes,
-        fetch: &mut D::Fetch<'w>,
-        filter: &mut F::Fetch<'w>,
-        query_state: &'s QueryState<D, F>,
-    ) -> Result<D::Item<'w, 's>, QueryEntityError> {
-        let entity = entity_borrow.entity();
-        let location = entities.get_spawned(entity)?;
-
-        if !query_state
-            .matched_archetypes
-            .contains(location.archetype_id.index())
-        {
-            return Err(QueryEntityError::QueryDoesNotMatch(
-                entity,
-                location.archetype_id,
-            ));
-        }
-
-        let archetype = archetypes.get(location.archetype_id).debug_checked_unwrap();
-        let table = tables.get(location.table_id).debug_checked_unwrap();
-
-        // SAFETY: `archetype` is from the world that `fetch/filter` were created for,
-        // `fetch_state`/`filter_state` are the states that `fetch/filter` were initialized with
-        unsafe {
-            D::set_archetype(fetch, &query_state.fetch_state, archetype, table);
-        }
-        // SAFETY: `table` is from the world that `fetch/filter` were created for,
-        // `fetch_state`/`filter_state` are the states that `fetch/filter` were initialized with
-        unsafe {
-            F::set_archetype(filter, &query_state.filter_state, archetype, table);
-        }
-
-        // SAFETY: set_archetype was called prior.
-        // `location.archetype_row` is an archetype index row in range of the current archetype, because if it was not, the match above would have `continue`d
-        if unsafe {
-            F::filter_fetch(
-                &query_state.filter_state,
-                filter,
-                entity,
-                location.table_row,
-            )
-        } && let Some(item) =
-            // SAFETY:
-            // - set_archetype was called prior, `location.archetype_row` is an archetype index in range of the current archetype
-            // - Caller ensures there are no conflicting items alive
-            unsafe {
-                D::fetch(&query_state.fetch_state, fetch, entity, location.table_row)
-            }
-        {
-            Ok(item)
-        } else {
-            Err(QueryEntityError::QueryDoesNotMatch(
-                entity,
-                location.archetype_id,
-            ))
-        }
-    }
-
-    /// # Safety
-    ///
-    /// - If `D` does not impl `ReadOnlyQueryData`, then there must not be any other `Item`s alive for the current entity
-    /// - If `D` does not impl `IterQueryData`, then there must not be any other `Item`s alive for *any* entity
-    #[inline(always)]
-    unsafe fn fetch_next_aliased_unchecked(
-        &mut self,
-    ) -> Option<Result<D::Item<'w, 's>, QueryEntityError>> {
-        // SAFETY:
-        // All arguments stem from self.
-        // The caller has to prevent aliasing.
-        Some(unsafe {
-            Self::fetch_next_aliased_unchecked_internal(
-                self.entity_iter.next()?,
-                self.entities,
-                self.tables,
-                self.archetypes,
-                &mut self.fetch,
-                &mut self.filter,
-                self.query_state,
-            )
-        })
-    }
-
-    /// Get the next result from the query
-    #[inline(always)]
-    pub fn fetch_next(&mut self) -> Option<Result<D::Item<'_, 's>, QueryEntityError>> {
-        // SAFETY:
-        // We are limiting the returned reference to self,
-        // making sure this method cannot be called multiple times without getting rid
-        // of any previously returned unique references first, thus preventing aliasing.
-        unsafe {
-            self.fetch_next_aliased_unchecked()
-                .map(|result| result.map(D::shrink))
-        }
-    }
-}
-
-impl<'w, 's, D: QueryData, F: QueryFilter, I: DoubleEndedIterator<Item: EntityEquivalent>>
-    QueryManyIter<'w, 's, D, F, I>
-{
-    /// # Safety
-    ///
-    /// - If `D` does not impl `ReadOnlyQueryData`, then there must not be any other `Item`s alive for the current entity
-    /// - If `D` does not impl `IterQueryData`, then there must not be any other `Item`s alive for *any* entity
-    #[inline(always)]
-    unsafe fn fetch_next_back_aliased_unchecked(
-        &mut self,
-    ) -> Option<Result<D::Item<'w, 's>, QueryEntityError>> {
-        // SAFETY:
-        // All arguments stem from self.
-        // The caller has to prevent aliasing.
-        Some(unsafe {
-            Self::fetch_next_aliased_unchecked_internal(
-                self.entity_iter.next_back()?,
-                self.entities,
-                self.tables,
-                self.archetypes,
-                &mut self.fetch,
-                &mut self.filter,
-                self.query_state,
-            )
-        })
-    }
-}
-
-impl<'w, 's, D: ReadOnlyQueryData, F: QueryFilter, I: Iterator<Item: EntityEquivalent>> Iterator
-    for QueryManyIter<'w, 's, D, F, I>
-{
-    type Item = Result<D::Item<'w, 's>, QueryEntityError>;
-
-    #[inline(always)]
-    fn next(&mut self) -> Option<Self::Item> {
-        // SAFETY:
-        // It is safe to alias for ReadOnlyWorldQuery.
-        unsafe { self.fetch_next_aliased_unchecked() }
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        self.entity_iter.size_hint()
-    }
-}
-
-impl<'w, 's, D: ReadOnlyQueryData, F: QueryFilter, I: DoubleEndedIterator<Item: EntityEquivalent>>
-    DoubleEndedIterator for QueryManyIter<'w, 's, D, F, I>
-{
-    #[inline(always)]
-    fn next_back(&mut self) -> Option<Self::Item> {
-        // SAFETY:
-        // It is safe to alias for ReadOnlyWorldQuery.
-        unsafe { self.fetch_next_back_aliased_unchecked() }
-    }
-}
-
-// This is correct as [`QueryManyIter`] always returns `None` once exhausted.
-impl<'w, 's, D: ReadOnlyQueryData, F: QueryFilter, I: Iterator<Item: EntityEquivalent>>
-    FusedIterator for QueryManyIter<'w, 's, D, F, I>
-{
-}
-
-impl<'w, 's, D: QueryData, F: QueryFilter, I: Iterator<Item: EntityEquivalent>> Debug
-    for QueryManyIter<'w, 's, D, F, I>
-{
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.debug_struct("QueryManyIter").finish()
-    }
-}
-
-/// An [`Iterator`] over the query items generated from an iterator of [`Entity`]s.
-///
-/// Items are returned in the order of the provided iterator.
-/// In case of a nonexisting entity or mismatched component, iteration will panic.
-///
-/// This struct is created by the `QueryManyIter::unwrapped` and `QueryManyUniqueIter::unwrapped` methods.
-pub struct QueryManyUnwrappedIter<I>(I);
-
-impl<'w, 's, D: QueryData, F: QueryFilter, I: Iterator<Item: EntityEquivalent>>
-    QueryManyUnwrappedIter<QueryManyIter<'w, 's, D, F, I>>
-{
-    /// Get the next result from the query
-    #[inline(always)]
-    pub fn fetch_next(&mut self) -> Option<D::Item<'_, 's>> {
-        self.0.fetch_next().map(Result::unwrap)
-    }
-}
-
-impl<'w, 's, D: QueryData, F: QueryFilter, I: DoubleEndedIterator<Item: EntityEquivalent>>
-    QueryManyUnwrappedIter<QueryManyIter<'w, 's, D, F, I>>
-{
-}
-
-impl<T, E: Debug, I: Iterator<Item = Result<T, E>>> Iterator for QueryManyUnwrappedIter<I> {
-    type Item = T;
-
-    #[inline(always)]
-    fn next(&mut self) -> Option<Self::Item> {
-        self.0.next().map(Result::unwrap)
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        self.0.size_hint()
-    }
-}
-
-impl<T, E: Debug, I: DoubleEndedIterator<Item = Result<T, E>>> DoubleEndedIterator
-    for QueryManyUnwrappedIter<I>
-{
-    #[inline(always)]
-    fn next_back(&mut self) -> Option<Self::Item> {
-        self.0.next_back().map(Result::unwrap)
-    }
-}
-
-impl<T, E: Debug, I: FusedIterator<Item = Result<T, E>>> FusedIterator
-    for QueryManyUnwrappedIter<I>
-{
-}
-
-impl<I> Debug for QueryManyUnwrappedIter<I> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.debug_struct("QueryManyUnwrappedIter").finish()
-    }
-}
-
-/// An [`Iterator`] over the query items generated from an iterator of [`Entity`]s.
-///
-/// Items are returned in the order of the provided iterator.
-/// Entities that don't match the query are skipped.
-///
-/// This struct is created by the `QueryManyIter::matched` and `QueryManyUniqueIter::matched` methods.
-pub struct QueryManyMatchedIter<I>(I);
-
-impl<'w, 's, D: QueryData, F: QueryFilter, I: Iterator<Item: EntityEquivalent>>
-    QueryManyMatchedIter<QueryManyIter<'w, 's, D, F, I>>
-{
-    /// Get the next result from the query
-    #[inline(always)]
-    pub fn fetch_next(&mut self) -> Option<D::Item<'_, 's>> {
-        loop {
-            // SAFETY:
-            // We are limiting the returned reference to self,
-            // making sure this method cannot be called multiple times without getting rid
-            // of any previously returned unique references first, thus preventing aliasing.
-            let next_option_result = unsafe {
-                self.0
-                    .fetch_next_aliased_unchecked()
-                    .map(|result| result.map(D::shrink))
-            };
-            if let Ok(next) = next_option_result? {
-                return Some(next);
-            }
-        }
-    }
-}
-
-impl<'w, 's, D: QueryData, F: QueryFilter, I: DoubleEndedIterator<Item: EntityEquivalent>>
-    QueryManyMatchedIter<QueryManyIter<'w, 's, D, F, I>>
-{
-}
-
-impl<T, E: Debug, I: Iterator<Item = Result<T, E>>> Iterator for QueryManyMatchedIter<I> {
-    type Item = T;
-
-    #[inline(always)]
-    fn next(&mut self) -> Option<Self::Item> {
-        loop {
-            if let Ok(next) = self.0.next()? {
-                return Some(next);
-            }
-        }
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        let (_, max) = self.0.size_hint();
-        (0, max)
-    }
-}
-
-impl<T, E: Debug, I: DoubleEndedIterator<Item = Result<T, E>>> DoubleEndedIterator
-    for QueryManyMatchedIter<I>
-{
-    #[inline(always)]
-    fn next_back(&mut self) -> Option<Self::Item> {
-        loop {
-            if let Ok(next) = self.0.next_back()? {
-                return Some(next);
-            }
-        }
-    }
-}
-
-impl<T, E: Debug, I: FusedIterator<Item = Result<T, E>>> FusedIterator for QueryManyMatchedIter<I> {}
-
-impl<I> Debug for QueryManyMatchedIter<I> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.debug_struct("QueryManyMatchedIter").finish()
-    }
-}
-
-impl<'w, 's, D: ArchetypeQueryData + IterQueryData, F: ArchetypeFilter> ExactSizeIterator
-    for QueryIter<'w, 's, D, F>
-{
+impl<'w, 's, D: QueryData, F: ArchetypeFilter> ExactSizeIterator for QueryIter<'w, 's, D, F> {
     fn len(&self) -> usize {
         self.size_hint().0
     }
@@ -807,21 +380,6 @@ struct QueryIterationCursor<'w, 's, D: QueryData, F: QueryFilter> {
     current_len: u32,
     // either table row or archetype index, depending on whether both `D`'s and `F`'s fetches are dense
     current_row: u32,
-}
-
-impl<D: QueryData, F: QueryFilter> Clone for QueryIterationCursor<'_, '_, D, F> {
-    fn clone(&self) -> Self {
-        Self {
-            is_dense: self.is_dense,
-            storage_id_iter: self.storage_id_iter.clone(),
-            table_entities: self.table_entities,
-            archetype_entities: self.archetype_entities,
-            fetch: self.fetch.clone(),
-            filter: self.filter.clone(),
-            current_len: self.current_len,
-            current_row: self.current_row,
-        }
-    }
 }
 
 impl<'w, 's, D: QueryData, F: QueryFilter> QueryIterationCursor<'w, 's, D, F> {
@@ -850,7 +408,7 @@ impl<'w, 's, D: QueryData, F: QueryFilter> QueryIterationCursor<'w, 's, D, F> {
 
     /// How many values will this cursor return at most?
     ///
-    /// Note that if `D::IS_ARCHETYPAL && F::IS_ARCHETYPAL`, the return value
+    /// Note that if `F::IS_ARCHETYPAL`, the return value
     /// will be **the exact count of remaining values**.
     fn max_remaining(&self, tables: &'w Tables, archetypes: &'w Archetypes) -> u32 {
         let ids = self.storage_id_iter.clone();
@@ -864,26 +422,20 @@ impl<'w, 's, D: QueryData, F: QueryFilter> QueryIterationCursor<'w, 's, D, F> {
         remaining_matched + self.current_len - self.current_row
     }
 
-    // NOTE: If you are changing query iteration code, remember to update the following places, where relevant:
-    // QueryIter, QueryIterationCursor, QuerySortedIter, QueryManyIter, QuerySortedManyIter, QueryCombinationIter,
-    // QueryState::par_fold_init_unchecked_manual, QueryState::par_many_fold_init_unchecked_manual,
-    // QueryState::par_many_unique_fold_init_unchecked_manual, QueryContiguousIter::next
+    // NOTE: keep in sync with `QueryIter::fold_over_*` and `QueryState::par_fold_init_unchecked_manual`.
     /// # Safety
     /// - `tables` and `archetypes` must belong to the same world that the [`QueryIterationCursor`]
     ///   was initialized for.
     /// - `query_state` must be the same [`QueryState`] that was passed to `init` or `init_empty`.
     /// - If `D` does not impl `ReadOnlyQueryData`, then there must not be any other `Item`s alive for the current entity
-    /// - If `D` does not impl `IterQueryData`, then there must not be any other `Item`s alive for *any* entity
     #[inline(always)]
     unsafe fn next(
         &mut self,
         tables: &'w Tables,
         archetypes: &'w Archetypes,
         query_state: &'s QueryState<D, F>,
-    ) -> Option<D::Item<'w, 's>> {
+    ) -> Option<D::Item<'w>> {
         if self.is_dense {
-            // NOTE: if you are changing this branch you would probably have to change
-            // QueryContiguousIter::next as well
             loop {
                 // we are on the beginning of the query, or finished processing a table, so skip to the next
                 if self.current_row == self.current_len {

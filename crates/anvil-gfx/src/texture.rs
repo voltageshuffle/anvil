@@ -2,7 +2,7 @@
 //! asset id.
 //!
 //! The host hands over `Image`s; this module uploads their bytes (layer-major, each layer's mip chain largest first),
-//! re-uploading when the CPU data changes (video frames, minimap, loading pie) and recreating the texture when its
+//! re-uploading when the CPU data changes (video frames, procedural images) and recreating the texture when its
 //! shape changes (resize). GPU-only targets (no CPU data) are created once and never re-uploaded.
 //!
 //! One cache for every texture (the engine's UNORM convention: no sRGB split). The view is the
@@ -36,7 +36,8 @@ impl GpuTexture {
 #[derive(Default)]
 pub struct GpuTextures {
     entries: HashMap<AssetId<Image>, Entry>,
-    /// The ids of the entries without CPU data (render targets: dolls, portraits, noise, glow). Passes that sample
+    changed: HashSet<AssetId<Image>>,
+    /// The ids of the entries without CPU data (render targets). Passes that sample
     /// them without listing them in their `reads` rely on the driver's `read_barrier` over [`Self::targets`].
     target_ids: Vec<AssetId<Image>>,
     initialized: bool,
@@ -109,17 +110,16 @@ impl GpuTextures {
             return;
         }
 
-        let mut changed = HashSet::default();
-        for event in events {
-            changed.insert(event.id());
-        }
-        for id in changed {
+        let mut changed = core::mem::take(&mut self.changed);
+        changed.extend(events.into_iter().map(|event| event.id()));
+        for id in changed.drain() {
             if let Some(img) = images.get(id) {
                 self.upload_one(gfx, id, img);
             } else if self.entries.remove(&id).is_some() {
                 self.target_ids.retain(|t| *t != id);
             }
         }
+        self.changed = changed;
     }
 
     fn upload_one(&mut self, gfx: &GfxDevice, id: AssetId<Image>, img: &Image) {
@@ -193,7 +193,7 @@ fn write_texture_data(gfx: &GfxDevice, gpu: &GpuTexture, data: &[u8]) {
             let Some(level) = data.get(offset..end) else {
                 return;
             };
-            gfx.write_texture(
+            gfx.device.write_texture(
                 &gpu.texture,
                 mip,
                 layer,

@@ -1,24 +1,17 @@
-use alloc::{boxed::Box, vec::Vec};
+use alloc::vec::Vec;
 use anvil_base::cell::SyncUnsafeCell;
-use anvil_base::sync::Arc;
-use anvil_tasks::{ComputeTaskPool, Scope, TaskPool, ThreadExecutor};
+use anvil_tasks::{ComputeTaskPool, Scope, TaskPool};
 use concurrent_queue::ConcurrentQueue;
-use core::any::Any;
 use fixedbitset::FixedBitSet;
 // ANVIL-PATCH: no std: the futex mutex from anvil_base (and no `catch_unwind`: every profile aborts on panic).
 use anvil_base::sync::{Mutex, MutexGuard};
 
 use crate::{
-    error::{ErrorContext, ErrorHandler, Result},
-    prelude::Resource,
-    schedule::{
-        ConditionWithAccess, SystemExecutor, SystemSchedule, SystemWithAccess, is_apply_deferred,
-    },
-    system::{BoxedSystem, RunSystemError, ScheduleSystem},
+    error::{ErrorContext, ErrorHandler},
+    schedule::{ConditionWithAccess, SystemSchedule, SystemWithAccess, is_apply_deferred},
+    system::{BoxedSystem, RunSystemError},
     world::{World, unsafe_world_cell::UnsafeWorldCell},
 };
-
-use super::__rust_begin_short_backtrace;
 
 /// Borrowed data used by the [`MultiThreadedExecutor`].
 struct Environment<'env, 'sys> {
@@ -73,26 +66,17 @@ struct SystemTaskMetadata {
     is_exclusive: bool,
 }
 
-/// The result of running a system that is sent across a channel.
-struct SystemResult {
-    system_index: usize,
-}
-
 /// Runs the schedule using a thread pool. Non-conflicting systems can run in parallel.
-pub struct MultiThreadedExecutor {
+pub(in crate::schedule) struct MultiThreadedExecutor {
     /// The running state, protected by a mutex so that a reference to the executor can be shared across tasks.
     state: Mutex<ExecutorState>,
-    /// Queue of system completion events.
-    system_completion: ConcurrentQueue<SystemResult>,
-    /// Setting when true applies deferred system buffers after all systems have run
-    apply_final_deferred: bool,
-    /// When set, tells the executor that a thread has panicked.
-    panic_payload: Mutex<Option<Box<dyn Any + Send>>>,
+    /// Queue of the indices of completed systems.
+    system_completion: ConcurrentQueue<usize>,
     starting_systems: FixedBitSet,
 }
 
 /// The state of the executor while running.
-pub struct ExecutorState {
+struct ExecutorState {
     /// Metadata for scheduling and running system tasks.
     system_task_metadata: Vec<SystemTaskMetadata>,
     /// The set of systems whose `component_access_set()` conflicts with this system set's conditions.
@@ -133,15 +117,17 @@ struct Context<'scope, 'env, 'sys> {
     error_handler: ErrorHandler,
 }
 
-impl Default for MultiThreadedExecutor {
-    fn default() -> Self {
-        Self::new()
+impl MultiThreadedExecutor {
+    pub(super) fn new() -> Self {
+        Self {
+            state: Mutex::new(ExecutorState::new()),
+            system_completion: ConcurrentQueue::unbounded(),
+            starting_systems: FixedBitSet::new(),
+        }
     }
-}
 
-impl SystemExecutor for MultiThreadedExecutor {
-    fn init(&mut self, schedule: &SystemSchedule) {
-        let state = self.state.get_mut().unwrap();
+    pub(super) fn init(&mut self, schedule: &SystemSchedule) {
+        let state = self.state.get_mut();
         // pre-allocate space
         let sys_count = schedule.system_ids.len();
         let set_count = schedule.set_ids.len();
@@ -221,13 +207,13 @@ impl SystemExecutor for MultiThreadedExecutor {
         state.num_dependencies_remaining = Vec::with_capacity(sys_count);
     }
 
-    fn run(
+    pub(super) fn run(
         &mut self,
         schedule: &mut SystemSchedule,
         world: &mut World,
         error_handler: ErrorHandler,
     ) {
-        let state = self.state.get_mut().unwrap();
+        let state = self.state.get_mut();
         // reset counts
         if schedule.systems.is_empty() {
             return;
@@ -238,51 +224,27 @@ impl SystemExecutor for MultiThreadedExecutor {
             .clone_from(&schedule.system_dependencies);
         state.ready_systems.clone_from(&self.starting_systems);
 
-        let thread_executor = world
-            .get_resource::<MainThreadExecutor>()
-            .map(|e| e.0.clone());
-        let thread_executor = thread_executor.as_deref();
-
         let environment = &Environment::new(self, schedule, world);
 
-        ComputeTaskPool::get_or_init(TaskPool::default).scope_with_executor(
-            false,
-            thread_executor,
-            |scope| {
-                let context = Context {
-                    environment,
-                    scope,
-                    error_handler,
-                };
+        ComputeTaskPool::get_or_init(TaskPool::default).scope_with_executor(false, None, |scope| {
+            let context = Context {
+                environment,
+                scope,
+                error_handler,
+            };
 
-                // The first tick won't need to process finished systems, but we still need to run the loop in
-                // tick_executor() in case a system completes while the first tick still holds the mutex.
-                context.tick_executor();
-            },
-        );
+            // The first tick won't need to process finished systems, but we still need to run the loop in
+            // tick_executor() in case a system completes while the first tick still holds the mutex.
+            context.tick_executor();
+        });
 
         // End the borrows of self and world in environment by copying out the reference to systems.
         let systems = environment.systems;
 
-        let state = self.state.get_mut().unwrap();
-        if self.apply_final_deferred {
-            // Do one final apply buffers after all systems have completed
-            // Commands should be applied while on the scope's thread, not the executor's thread
-            let res = apply_deferred(&state.unapplied_systems, systems, world, error_handler);
-            if let Err(payload) = res {
-                let panic_payload = self.panic_payload.get_mut().unwrap();
-                *panic_payload = Some(payload);
-            }
-            state.unapplied_systems.clear();
-        }
-
-        // check to see if there was a panic
-        let payload = self.panic_payload.get_mut().unwrap();
-        if let Some(payload) = payload.take() {
-            // ANVIL-PATCH: payloads are never produced without `catch_unwind`.
-            drop(payload);
-            unreachable!("system panics abort");
-        }
+        // Final apply of all buffers, on the scope's thread rather than the executor's.
+        let state = self.state.get_mut();
+        apply_deferred(&state.unapplied_systems, systems, world);
+        state.unapplied_systems.clear();
 
         debug_assert!(state.ready_systems.is_clear());
         debug_assert!(state.running_systems.is_clear());
@@ -290,25 +252,16 @@ impl SystemExecutor for MultiThreadedExecutor {
         state.skipped_systems.clear();
         state.completed_systems.clear();
     }
-
-    fn set_apply_final_deferred(&mut self, value: bool) {
-        self.apply_final_deferred = value;
-    }
 }
 
 impl<'scope, 'env: 'scope, 'sys> Context<'scope, 'env, 'sys> {
-    fn system_completed(&self, system_index: usize, res: Result<(), Box<dyn Any + Send>>) {
+    fn system_completed(&self, system_index: usize) {
         // tell the executor that the system finished
         self.environment
             .executor
             .system_completion
-            .push(SystemResult { system_index })
+            .push(system_index)
             .unwrap_or_else(|error| unreachable!("{}", error));
-        if let Err(payload) = res {
-            // set the payload to propagate the error
-            let mut panic_payload = self.environment.executor.panic_payload.lock().unwrap();
-            *panic_payload = Some(payload);
-        }
         self.tick_executor();
     }
 
@@ -317,7 +270,7 @@ impl<'scope, 'env: 'scope, 'sys> Context<'scope, 'env, 'sys> {
         reason = "Field is only accessed here and is guarded by lock with a documented safety comment"
     )]
     fn try_lock<'a>(&'a self) -> Option<(&'a mut Conditions<'sys>, MutexGuard<'a, ExecutorState>)> {
-        let guard = self.environment.executor.state.try_lock().ok()?;
+        let guard = self.environment.executor.state.try_lock()?;
         // SAFETY: This is an exclusive access as no other location fetches conditions mutably, and
         // is synchronized by the lock on the executor state.
         let conditions = unsafe { &mut *self.environment.conditions.get() };
@@ -344,21 +297,6 @@ impl<'scope, 'env: 'scope, 'sys> Context<'scope, 'env, 'sys> {
     }
 }
 
-impl MultiThreadedExecutor {
-    /// Creates a new `multi_threaded` executor for use with a [`Schedule`].
-    ///
-    /// [`Schedule`]: crate::schedule::Schedule
-    pub fn new() -> Self {
-        Self {
-            state: Mutex::new(ExecutorState::new()),
-            system_completion: ConcurrentQueue::unbounded(),
-            starting_systems: FixedBitSet::new(),
-            apply_final_deferred: true,
-            panic_payload: Mutex::new(None),
-        }
-    }
-}
-
 impl ExecutorState {
     fn new() -> Self {
         Self {
@@ -379,8 +317,8 @@ impl ExecutorState {
     }
 
     fn tick(&mut self, context: &Context, conditions: &mut Conditions) {
-        for result in context.environment.executor.system_completion.try_iter() {
-            self.finish_system_and_handle_dependents(result);
+        for system_index in context.environment.executor.system_completion.try_iter() {
+            self.finish_system_and_handle_dependents(system_index);
         }
 
         // SAFETY:
@@ -517,7 +455,7 @@ impl ExecutorState {
     unsafe fn should_run(
         &mut self,
         system_index: usize,
-        system: &mut ScheduleSystem,
+        system: &mut BoxedSystem,
         conditions: &mut Conditions,
         world: UnsafeWorldCell,
         error_handler: ErrorHandler,
@@ -588,25 +526,23 @@ impl ExecutorState {
         let system_meta = &self.system_task_metadata[system_index];
 
         let task = async move {
-            let res = handle_errors(
-                |system| {
-                    // SAFETY:
-                    // - The caller ensures that we have permission to
-                    // access the world data used by the system.
-                    // - `is_exclusive` returned false
-                    unsafe {
-                        __rust_begin_short_backtrace::run_unsafe(
-                            system,
-                            context.environment.world_cell,
-                        )
-                    }
-                },
-                // SAFETY: this system is not running, no other reference exists
-                unsafe { &mut (*system.get()).system },
-                context.error_handler,
-                "System panicked",
-            );
-            context.system_completed(system_index, res);
+            // SAFETY: this system is not running, no other reference exists
+            let system = unsafe { &mut (*system.get()).system };
+            // SAFETY:
+            // - The caller ensures that we have permission to access the world data used by the system.
+            // - `is_exclusive` returned false
+            if let Err(RunSystemError(err)) =
+                unsafe { system.run_unsafe((), context.environment.world_cell) }
+            {
+                (context.error_handler)(
+                    err,
+                    ErrorContext::System {
+                        name: system.name(),
+                        last_run: system.get_last_run(),
+                    },
+                );
+            }
+            context.system_completed(system_index);
         };
 
         if system_meta.is_send {
@@ -626,35 +562,38 @@ impl ExecutorState {
 
         // SAFETY: this system is not running, no other reference exists
         if is_apply_deferred(unsafe { &*(*system.get()).system }) {
-            let unapplied_systems = self.unapplied_systems.clone();
-            self.unapplied_systems.clear();
+            // No other system runs and nothing is inserted into `unapplied_systems` until this
+            // task completes, so the task applies and clears the live set under the state lock
+            // instead of the spawn site cloning it.
             let task = async move {
                 // SAFETY: `can_run` returned true for this system, which means
                 // that no other systems currently have access to the world.
                 let world = unsafe { context.environment.world_cell.world_mut() };
-                let res = apply_deferred(
-                    &unapplied_systems,
-                    context.environment.systems,
-                    world,
-                    context.error_handler,
-                );
-                context.system_completed(system_index, res);
+                {
+                    let mut state = context.environment.executor.state.lock();
+                    apply_deferred(&state.unapplied_systems, context.environment.systems, world);
+                    state.unapplied_systems.clear();
+                }
+                context.system_completed(system_index);
             };
-
             context.scope.spawn_on_scope(task);
         } else {
             let task = async move {
                 // SAFETY: `can_run` returned true for this system, which means
                 // that no other systems currently have access to the world.
                 let world = unsafe { context.environment.world_cell.world_mut() };
-                let res = handle_errors(
-                    |system| __rust_begin_short_backtrace::run(system, world),
-                    // SAFETY: this system is not running, no other reference exists
-                    unsafe { &mut (*system.get()).system },
-                    context.error_handler,
-                    "Exclusive system panicked",
-                );
-                context.system_completed(system_index, res);
+                // SAFETY: this system is not running, no other reference exists
+                let system = unsafe { &mut (*system.get()).system };
+                if let Err(RunSystemError(err)) = system.run((), world) {
+                    (context.error_handler)(
+                        err,
+                        ErrorContext::System {
+                            name: system.name(),
+                            last_run: system.get_last_run(),
+                        },
+                    );
+                }
+                context.system_completed(system_index);
             };
 
             context.scope.spawn_on_scope(task);
@@ -664,9 +603,7 @@ impl ExecutorState {
         self.local_thread_running = true;
     }
 
-    fn finish_system_and_handle_dependents(&mut self, result: SystemResult) {
-        let SystemResult { system_index, .. } = result;
-
+    fn finish_system_and_handle_dependents(&mut self, system_index: usize) {
         if self.system_task_metadata[system_index].is_exclusive {
             self.exclusive_running = false;
         }
@@ -709,22 +646,12 @@ fn apply_deferred(
     unapplied_systems: &FixedBitSet,
     systems: &[SyncUnsafeCell<SystemWithAccess>],
     world: &mut World,
-    error_handler: ErrorHandler,
-) -> Result<(), Box<dyn Any + Send>> {
+) {
     for system_index in unapplied_systems.ones() {
         // SAFETY: none of these systems are running, no other references exist
         let system = &mut unsafe { &mut *systems[system_index].get() }.system;
-        handle_errors(
-            |system| {
-                system.apply_deferred(world);
-                Ok(())
-            },
-            system,
-            error_handler,
-            "Encountered a panic while applying system buffers",
-        )?;
+        system.apply_deferred(world);
     }
-    Ok(())
 }
 
 /// # Safety
@@ -734,7 +661,7 @@ unsafe fn evaluate_and_fold_conditions(
     conditions: &mut [ConditionWithAccess],
     world: UnsafeWorldCell,
     error_handler: ErrorHandler,
-    for_system: &ScheduleSystem,
+    for_system: &BoxedSystem,
     on_set: bool,
 ) -> bool {
     #[expect(
@@ -744,18 +671,13 @@ unsafe fn evaluate_and_fold_conditions(
     conditions
         .iter_mut()
         .map(|ConditionWithAccess { condition, .. }| {
-            // ANVIL-PATCH: no `catch_unwind` (panic = abort): a panic never reaches the error handler.
             // SAFETY:
             // - The caller ensures that `world` has permission to read any data
             //   required by the condition.
-            let result = unsafe {
-                __rust_begin_short_backtrace::readonly_run_unsafe(&mut **condition, world)
-            };
-            match result {
+            match unsafe { condition.run_unsafe((), world) } {
                 // Condition returned an error, let the error handler handle it
-                Err(RunSystemError::Failed(err)) => {
-                    __rust_begin_short_backtrace::error_handler(
-                        error_handler,
+                Err(RunSystemError(err)) => {
+                    error_handler(
                         err,
                         ErrorContext::RunCondition {
                             name: condition.name(),
@@ -766,49 +688,8 @@ unsafe fn evaluate_and_fold_conditions(
                     );
                     false
                 }
-                Err(RunSystemError::Skipped(_)) => false,
                 Ok(result) => result,
             }
         })
         .fold(true, |acc, res| acc && res)
-}
-
-/// Handle a potential panic or failed system by invoking the error handler
-/// and/or returning a panic payload with which to resume unwinding.
-fn handle_errors(
-    f: impl FnOnce(&mut BoxedSystem) -> Result<(), RunSystemError>,
-    system: &mut BoxedSystem,
-    error_handler: ErrorHandler,
-    error_message: &str,
-) -> Result<(), Box<dyn Any + Send>> {
-    // ANVIL-PATCH: no `catch_unwind` (panic = abort): only returned errors reach the handler.
-    let _ = error_message;
-    if let Err(RunSystemError::Failed(err)) = f(system) {
-        __rust_begin_short_backtrace::error_handler(
-            error_handler,
-            err,
-            ErrorContext::System {
-                name: system.name(),
-                last_run: system.get_last_run(),
-            },
-        );
-    }
-    Ok(())
-}
-
-/// New-typed [`ThreadExecutor`] [`Resource`] that is used to run systems on the main thread
-#[derive(Resource, Clone)]
-pub struct MainThreadExecutor(pub Arc<ThreadExecutor<'static>>);
-
-impl Default for MainThreadExecutor {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl MainThreadExecutor {
-    /// Creates a new executor that can be used to run systems on the main thread.
-    pub fn new() -> Self {
-        MainThreadExecutor(TaskPool::get_thread_executor())
-    }
 }

@@ -9,18 +9,14 @@
 //! - [`fs`], [`path`]: files and directories on UTF-8 `&str` paths (positioned reads, no cursor).
 //! - [`mod@env`], [`process`], [`io`] ([`io::Stderr`] for `writeln!`).
 //! - [`heap`]: [`heap::Malloc`], the global allocator over the C runtime.
-//! - [`math`]: [`math::Float`], the scalar float methods over `libm`.
+//! - [`math`]: [`math::Float`], the scalar float methods over hardware instructions and fast approximations (libm for the rest).
 //!
-//! Note: no lock poisoning and no unwinding (every profile is `panic = "abort"`); threads get a fixed 2 MiB stack
+//! No lock poisoning and no unwinding (every profile aborts on panic); threads get a fixed 2 MiB stack
 //! ([`thread::STACK_SIZE`]). Targets: Linux (libc) and Windows (`extern "system"` declarations in `sys::windows`).
 #![no_std]
-// An FFI layer: each unsafe block is one OS call whose contract is the OS documentation.
-#![allow(
-    clippy::undocumented_unsafe_blocks,
-    clippy::multiple_unsafe_ops_per_block
-)]
-
 extern crate alloc;
+#[cfg(test)]
+extern crate std;
 
 #[cfg(not(any(target_os = "linux", windows)))]
 compile_error!("anvil-platform supports Linux and Windows");
@@ -53,3 +49,6 @@ pub mod time;
 mod sys {
     pub mod windows;
 }
+
+#[cfg(test)]
+mod tests;

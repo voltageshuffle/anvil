@@ -21,7 +21,8 @@ use super::barriers::{Batch, Range as Sub, Use};
 use super::conv;
 use super::device::Device;
 use super::resources::{Buffer, BufferRange, RenderPipeline, Texture};
-use super::types::{Extent3d, Load, Rendering};
+use super::types::Extent3d;
+use super::types::{Load, Rendering};
 
 /// Vertex-buffer slots tracked (Vulkan guarantees at least 16 bindings; the drawers use far fewer).
 const MAX_VERTEX: usize = 16;

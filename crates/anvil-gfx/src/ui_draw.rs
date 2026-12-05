@@ -3,7 +3,7 @@
 //!
 //! The CPU side (layout + extract → `ExtractedUi`, in `ui::pass`) is CPU-only; this module copies the extracted quads' vertices
 //! and indices into the frame arena and records the batches into a caller-provided encoder + target view. Textures
-//! are read through their bindless indices (`UiPush`), re-pushed per batch; the doll and portrait targets they may
+//! are read through their bindless indices (`UiPush`), re-pushed per batch; the render targets they may
 //! name are moved to the sampled layout by the driver's `read_barrier`.
 //!
 //! Note: gamma-space blending (the engine's UNORM convention), raw texture sampling. The four
@@ -14,23 +14,27 @@ use alloc::vec::Vec;
 
 use anvil_scene::assets::AssetId;
 use anvil_scene::image::Image;
-use anvil_scene::math::Rect;
+use anvil_scene::math::{Rect, Vec2, Vec4};
 
 use super::device::GfxDevice;
 use super::gpu;
+use super::pack;
 use super::pipeline;
 use super::texture::GpuTextures;
 use crate::shader::Shader;
 use crate::ui::pass::{ExtractedUi, QuadKind};
 
+/// One vertex, 32 bytes (half a cache line). `color` and `bottom` are `R8G8B8A8_UNORM` (the vertex fetch widens
+/// them to the shader's `float4`): the tint is clamped to [0, 1] and quantised to 8 bits (abs error <= 1/510, half a
+/// step of the 8-bit swapchain it is blended into; a tint above 1 does not brighten the texture).
 #[repr(C)]
 #[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 struct UiVertex {
     position: [f32; 2],
     uv: [f32; 2],
     mask_uv: [f32; 2],
-    color: [f32; 4],
-    bottom: [f32; 4],
+    color: u32,
+    bottom: u32,
 }
 
 /// The push constants of `ui.slang`: the physical viewport size (px) in `viewport.xy`, then the bindless
@@ -84,13 +88,13 @@ impl UiPipelines {
                     shader_location: 2,
                 },
                 gpu::VertexAttribute {
-                    format: gpu::vk::Format::R32G32B32A32_SFLOAT,
+                    format: gpu::vk::Format::R8G8B8A8_UNORM,
                     offset: 24,
                     shader_location: 3,
                 },
                 gpu::VertexAttribute {
-                    format: gpu::vk::Format::R32G32B32A32_SFLOAT,
-                    offset: 40,
+                    format: gpu::vk::Format::R8G8B8A8_UNORM,
+                    offset: 28,
                     shader_location: 4,
                 },
             ],
@@ -157,6 +161,26 @@ pub struct UiFrame {
     batches: Vec<UiBatch>,
 }
 
+/// A texture's bindless view index and size in texels.
+type TexInfo = (u32, Vec2);
+
+/// `id`'s texture through `tex`, remembering the last lookup: consecutive quads mostly share a texture.
+#[inline]
+fn lookup(
+    last: &mut Option<(AssetId<Image>, Option<TexInfo>)>,
+    id: AssetId<Image>,
+    tex: &mut impl FnMut(AssetId<Image>) -> Option<TexInfo>,
+) -> Option<TexInfo> {
+    match *last {
+        Some((l, hit)) if l == id => hit,
+        _ => {
+            let hit = tex(id);
+            *last = Some((id, hit));
+            hit
+        }
+    }
+}
+
 impl UiFrame {
     pub fn prepare(
         &mut self,
@@ -164,97 +188,140 @@ impl UiFrame {
         quads: &ExtractedUi,
         textures: &GpuTextures,
     ) {
+        self.build(quads, |id| {
+            textures
+                .get(id)
+                .map(|t| (t.view.index(), t.size_2d().as_vec2()))
+        });
+        self.vertex_range =
+            (!self.vertices.is_empty()).then(|| arena.push_slice(&self.vertices).range);
+        self.index_range =
+            (!self.indices.is_empty()).then(|| arena.push_slice(&self.indices).range);
+    }
+
+    /// The vertices, indices and batches of `quads` in draw order. `tex` names a texture's view index and size;
+    /// a quad whose image has none is skipped, a quad whose mask has none keeps its vertices and loses its batch.
+    fn build(
+        &mut self,
+        quads: &ExtractedUi,
+        mut tex: impl FnMut(AssetId<Image>) -> Option<TexInfo>,
+    ) {
         self.vertices.clear();
         self.indices.clear();
         self.batches.clear();
-        for q in &quads.quads {
-            let norm = |r: Rect, id: Option<AssetId<Image>>| -> Rect {
-                let Some(id) = id else { return r };
-                let Some(gpu) = textures.get(id) else {
-                    return r;
-                };
-                let sz = gpu.size_2d().as_vec2();
-                if r.width() > 1.0 || r.height() > 1.0 {
-                    Rect::new(
-                        r.min.x / sz.x,
-                        r.min.y / sz.y,
-                        r.max.x / sz.x,
-                        r.max.y / sz.y,
-                    )
-                } else {
-                    r
+        self.vertices.reserve(quads.draw.len() * 4);
+        self.indices.reserve(quads.draw.len() * 6);
+        let mut last_image = None;
+        let mut last_mask = None;
+        for &qi in &quads.draw {
+            debug_assert!((qi as usize) < quads.quads.len());
+            // SAFETY: `draw` holds indices into `quads` (`collect_ui` builds both).
+            let q = unsafe { quads.quads.get_unchecked(qi as usize) };
+            let (tex_index, uv) = match q.image {
+                None => (0, q.uv),
+                Some(id) => {
+                    let Some((index, size)) = lookup(&mut last_image, id, &mut tex) else {
+                        continue;
+                    };
+                    let r = q.uv;
+                    if r.width() > 1.0 || r.height() > 1.0 {
+                        let n = Vec4::new(r.min.x, r.min.y, r.max.x, r.max.y)
+                            / Vec4::new(size.x, size.y, size.x, size.y);
+                        // `size` is positive, so an ordered rect stays ordered (no `Rect::new` min/max).
+                        (
+                            index,
+                            Rect {
+                                min: Vec2::new(n.x, n.y),
+                                max: Vec2::new(n.z, n.w),
+                            },
+                        )
+                    } else {
+                        (index, r)
+                    }
                 }
             };
-            if q.image.is_some_and(|id| textures.get(id).is_none()) {
-                continue;
+            // The mask uv is read by the masked pipeline only.
+            let mut muv = [[0.0; 2]; 4];
+            if q.kind == QuadKind::Masked {
+                let span = if q.mask_rect.width() > 0.0 && q.mask_rect.height() > 0.0 {
+                    q.mask_rect
+                } else {
+                    Rect::new(
+                        q.corners[0].x.min(q.corners[2].x),
+                        q.corners[0].y.min(q.corners[2].y),
+                        q.corners[0].x.max(q.corners[2].x),
+                        q.corners[0].y.max(q.corners[2].y),
+                    )
+                };
+                let size = span.size();
+                for (m, pt) in muv.iter_mut().zip(q.corners) {
+                    *m = ((pt - span.min) / size).to_array();
+                }
             }
-            let image = q.image;
-            let uv = norm(q.uv, image);
-            let mspan = if q.mask_rect.width() > 0.0 && q.mask_rect.height() > 0.0 {
-                q.mask_rect
-            } else {
-                Rect::new(
-                    q.corners[0].x.min(q.corners[2].x),
-                    q.corners[0].y.min(q.corners[2].y),
-                    q.corners[0].x.max(q.corners[2].x),
-                    q.corners[0].y.max(q.corners[2].y),
-                )
-            };
             let base = self.vertices.len() as u32;
-            let c = q.color;
-            let b = q.bottom;
+            let color = pack::unorm8x4(q.color);
+            let bottom = pack::unorm8x4(q.bottom);
             let uvs = [
                 [uv.min.x, uv.min.y],
                 [uv.max.x, uv.min.y],
                 [uv.max.x, uv.max.y],
                 [uv.min.x, uv.max.y],
             ];
-            let muvs = q.corners.map(|pt| {
-                [
-                    (pt.x - mspan.min.x) / mspan.width(),
-                    (pt.y - mspan.min.y) / mspan.height(),
-                ]
-            });
+            // `reserve` above made room for every quad's four vertices and six indices; writing in place avoids
+            // building the vertices on the stack (the wide copy out of it stalls on store forwarding).
+            debug_assert!(self.vertices.capacity() - self.vertices.len() >= 4);
+            let vp = self
+                .vertices
+                .spare_capacity_mut()
+                .as_mut_ptr()
+                .cast::<UiVertex>();
             for i in 0..4 {
-                self.vertices.push(UiVertex {
-                    position: q.corners[i].to_array(),
-                    uv: uvs[i],
-                    mask_uv: muvs[i],
-                    color: c,
-                    bottom: b,
-                });
+                // SAFETY: capacity for four more vertices (see above).
+                unsafe {
+                    vp.add(i).write(UiVertex {
+                        position: q.corners[i].to_array(),
+                        uv: uvs[i],
+                        mask_uv: muv[i],
+                        color,
+                        bottom,
+                    });
+                }
             }
+            // SAFETY: the four vertices were just written.
+            unsafe { self.vertices.set_len(self.vertices.len() + 4) };
             let start = self.indices.len() as u32;
-            self.indices
-                .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
-            let end = self.indices.len() as u32;
+            debug_assert!(self.indices.capacity() - self.indices.len() >= 6);
+            let ip = self.indices.spare_capacity_mut().as_mut_ptr().cast::<u32>();
+            for (i, v) in [0, 1, 2, 0, 2, 3].into_iter().enumerate() {
+                // SAFETY: capacity for six more indices (see above).
+                unsafe { ip.add(i).write(base + v) };
+            }
+            // SAFETY: the six indices were just written.
+            unsafe { self.indices.set_len(self.indices.len() + 6) };
+            let end = start + 6;
             // Texture indices (0 when absent); a masked quad's missing mask leaves `mask` None.
-            let tex = image
-                .and_then(|id| textures.get(id))
-                .map_or(0, |t| t.view.index());
             let mask = match q.mask {
                 None => Some(0),
-                Some(id) => textures.get(id).map(|t| t.view.index()),
+                Some(id) => lookup(&mut last_mask, id, &mut tex).map(|t| t.0),
             };
             let merge = self.batches.last().is_some_and(|last| {
-                last.tex == tex && last.mask == mask && last.kind == q.kind && last.clip == q.clip
+                last.tex == tex_index
+                    && last.mask == mask
+                    && last.kind == q.kind
+                    && last.clip == q.clip
             });
             if merge {
                 self.batches.last_mut().unwrap().range.end = end;
             } else {
                 self.batches.push(UiBatch {
                     range: start..end,
-                    tex,
+                    tex: tex_index,
                     kind: q.kind,
                     mask,
                     clip: q.clip,
                 });
             }
         }
-        self.vertex_range =
-            (!self.vertices.is_empty()).then(|| arena.push_slice(&self.vertices).range);
-        self.index_range =
-            (!self.indices.is_empty()).then(|| arena.push_slice(&self.indices).range);
     }
 
     /// Record the UI batches over `target` (LoadOp::Load — draws over the finished frame).

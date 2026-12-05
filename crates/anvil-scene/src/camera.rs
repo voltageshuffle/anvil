@@ -1,7 +1,7 @@
 //! The camera: one perspective, reverse-Z, infinite-far projection looking along its transform's −Z.
 //!
 //! A [`Camera`] draws either the main window ([`RenderTarget::PrimaryWindow`]) or an [`Image`]
-//! ([`RenderTarget::Image`], the doll / portrait / glow views) and is active or not; `order` sorts the image
+//! ([`RenderTarget::Image`], offscreen views) and is active or not; `order` sorts the image
 //! views. Only the window camera keeps screen-space data here: [`ScenePlugin`](crate::ScenePlugin) mirrors the
 //! window's size and scale into it and refreshes its aspect, `clip_from_view` and [`Frustum`] on change, which
 //! is what `world_to_viewport` / `viewport_to_world` use. An image camera's aspect is its owner's to set (the
@@ -13,7 +13,6 @@ use crate::math::{Dir3, Mat4, Ray3d, UVec2, Vec2, Vec3, ViewFrustum};
 use anvil_ecs::prelude::*;
 #[cfg_attr(test, allow(unused_imports))]
 use anvil_platform::math::Float as _;
-use glam::camera::rh::proj::directx as proj;
 
 use crate::assets::Handle;
 use crate::image::Image;
@@ -60,10 +59,6 @@ pub enum ViewportConversionError {
 impl Camera {
     pub fn physical_target_size(&self) -> Option<UVec2> {
         (self.target_size != UVec2::ZERO).then_some(self.target_size)
-    }
-
-    pub fn target_scaling_factor(&self) -> Option<f32> {
-        self.physical_target_size().map(|_| self.target_scale)
     }
 
     pub fn logical_target_size(&self) -> Option<Vec2> {
@@ -160,8 +155,10 @@ impl Default for Projection {
 }
 
 impl Projection {
+    /// The reverse-Z, infinite-far, right-handed, Y-up, zero-to-one-depth projection
+    /// ([`Mat4::perspective_infinite_reverse_rh`]).
     pub fn get_clip_from_view(&self) -> Mat4 {
-        proj::perspective_infinite_reverse(self.fov, self.aspect_ratio, self.near)
+        Mat4::perspective_infinite_reverse_rh(self.fov, self.aspect_ratio, self.near)
     }
 
     /// Fits the aspect to a `width` × `height` target (positive sizes only).
@@ -180,7 +177,7 @@ impl Projection {
     }
 }
 
-/// An image camera's exposure; the glow views use it as a marker (`ev100` 0).
+/// An image camera's exposure; a marker view may use it with `ev100` 0.
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub struct Exposure {
     pub ev100: f32,

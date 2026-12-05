@@ -36,14 +36,6 @@
 //!
 //! When working with commands, you can handle the result of each command separately
 //! using the [`Command::handle_error_with`] method.
-//!
-//! [`Schedule`]: crate::schedule::Schedule
-//! [`panic`]: panic()
-//! [`World`]: crate::world::World
-//! [`System`]: crate::system::System
-//! [`name`]: crate::system::System::name
-//! [`system piping feature`]: crate::system::In
-//! [`Command::handle_error_with`]: crate::system::Command::handle_error_with
 
 mod command_handling;
 mod engine_error;

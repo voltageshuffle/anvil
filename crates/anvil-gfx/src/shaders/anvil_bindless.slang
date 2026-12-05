@@ -4,7 +4,7 @@
 // or a record (`TextureView::index`), samplers by an index into the immutable table. Every other resource is a
 // buffer device address: a pointer (`T*`) in the push constants or in another buffer. There are no other
 // bindings. Layout: scalar block layout, column-major matrices (`-matrix-layout-column-major`; `mul(M, v)` is the
-// mathematical M·v, and the host's glam matrices upload as they are).
+// mathematical M·v, and the host's `Mat4`s upload as they are).
 //
 // Uniformity invariant: every bindless index used in one draw is the same for all invocations, so no
 // `NonUniformResourceIndex` is needed. A future per-invocation index must use it.

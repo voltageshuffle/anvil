@@ -5,8 +5,10 @@
 //! ([`ring`](crate::ring)) and the looped streams' [`Spare`] decoders.
 //!
 //! WAVs are played from memory ([`Pcm`]); `.ogg` files and big WAVs are decoded while they play (`Stream`), a
-//! looped one's next pass from a decoder built on the game thread ([`Spare`]). Note: the pitch / rate conversion is
-//! linear interpolation. 2D voices (`ears` None) pass through without ear gains.
+//! looped one's next pass from a decoder built on the game thread ([`Spare`]). Pitch / rate conversion is linear
+//! interpolation, one AVX2 kernel (`simd`) for all three kinds of voice: a stream and a live voice stage a few
+//! decoded stereo frames ahead and interpolate over them like a file in memory. 2D voices (`ears` None) pass
+//! through without ear gains.
 use crate::decode::{Decoder, SoundFile};
 use crate::output::{self, OUT_HZ};
 use crate::ring::{Rx, Tx};
@@ -18,8 +20,10 @@ use anvil_platform::sync::Mutex;
 use core::ffi::CStr;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-/// The two ears' gains of one playing 3D voice (distance gain × pan, `Listener::gains`), shared with the mixing
-/// thread; they scale the voice's clamped volume.
+mod simd;
+
+/// The two ears' gains of one playing 3D voice (distance gain × pan), shared with the mixing thread; they scale
+/// the voice's volume.
 #[derive(Clone, Default)]
 pub struct EarGains(Arc<[AtomicU32; 2]>);
 
@@ -120,11 +124,9 @@ impl Voice3d {
                     Src::Stream(Box::new(Stream {
                         dec,
                         spare: spare.clone(),
-                        cur: [0.0; 2],
-                        next: [0.0; 2],
-                        at: 0.0,
-                        primed: false,
-                        last: false,
+                        buf: Vec::new(),
+                        pos: 0.0,
+                        eof: false,
                     })),
                     channels,
                     rate,
@@ -144,7 +146,7 @@ impl Voice3d {
     }
 }
 
-/// A looped stream's decoder for its next pass: built on the game thread (`Spare::refill`, run by the game), never on the audio
+/// A looped stream's decoder for its next pass: built on the game thread (`Spare::refill`), never on the audio
 /// thread, and swapped in by the mixer at the loop's seam. After the swap the slot holds the spent decoder until the
 /// refill drops it.
 pub struct Spare {
@@ -222,9 +224,8 @@ impl VoiceCtl {
 pub const BLOCK: usize = 256;
 
 /// The game's mixer: every voice summed in blocks of [`BLOCK`] frames into one endless stereo span at the device's
-/// rate ([`OUT_HZ`]). Shared behind a mutex so a device switch (a device switch) keeps the voices. The audio thread never
-/// allocates or frees: new voices arrive through `inbox`, finished ones leave through `grave` to be dropped by the
-/// game thread (the game).
+/// rate ([`OUT_HZ`]). Shared behind a mutex so a device switch keeps the voices. The audio thread never allocates or
+/// frees: new voices arrive through `inbox`, finished ones leave through `grave` to be dropped by the game thread.
 pub struct BusState {
     inbox: Rx<BusVoice>,
     grave: Tx<BusVoice>,
@@ -302,13 +303,13 @@ impl Pump {
             if self.at == self.out.len() {
                 let mut s = self.state.lock();
                 s.mix_block();
-                for (d, v) in self.out.iter_mut().zip(s.out.iter()) {
-                    // max/min, not clamp: a NaN sample becomes -1.0 instead of reaching the device.
-                    #[allow(clippy::manual_clamp)]
-                    {
-                        *d = v.max(-1.0).min(1.0);
-                    }
+                if out.len() - done >= BLOCK * 2 {
+                    // A whole block goes straight to the device's buffer.
+                    simd::clamp_into(&s.out, &mut out[done..done + BLOCK * 2]);
+                    done += BLOCK * 2;
+                    continue;
                 }
+                simd::clamp_into(&s.out, &mut self.out);
                 self.at = 0;
             }
             let n = (out.len() - done).min(self.out.len() - self.at);
@@ -377,16 +378,16 @@ impl BusVoice {
                 out,
                 ramp,
             ),
-            Src::Stream(s) => s.mix(self.channels, self.step, self.looped, out, ramp),
+            Src::Stream(s) => s.mix(self.step, self.looped, out, ramp),
             Src::Live(l) => l.mix(self.step, out, ramp),
         }
     }
 }
 
-/// Interleaved stereo samples the game pushes while a voice plays them (the video's soundtrack, decoded as the
+/// Interleaved stereo samples the game pushes while a voice plays them (e.g. a video's soundtrack, decoded as the
 /// file is read): a live voice. The voice ends once [`LiveAudio::close`] was called and the queue ran dry; an
-/// empty queue before that is silence that holds the position. [`LiveAudio::played`] is the clock a video follows
-/// (`SoundManager::GetExternalStreamTime`): it only advances while the voice is mixed, so the game's pause stops it.
+/// empty queue before that is silence that holds the position. [`LiveAudio::played`] is the clock a video follows:
+/// it only advances while the voice is mixed, so pausing the voice stops it.
 #[derive(Clone)]
 pub struct LiveAudio(Arc<Live>);
 
@@ -413,7 +414,7 @@ impl LiveAudio {
     }
 
     pub fn close(&self) {
-        self.0.closed.store(true, Ordering::Relaxed);
+        self.0.closed.store(true, Ordering::Release);
     }
 
     pub fn played(&self) -> f32 {
@@ -421,99 +422,94 @@ impl LiveAudio {
     }
 }
 
-/// A [`LiveAudio`] voice: `Stream::mix`'s interpolation over the queue.
+/// A [`LiveAudio`] voice: the queue's frames staged in `buf` and interpolated like a file in memory.
 pub struct LiveSrc {
     live: Arc<Live>,
-    cur: [f32; 2],
-    next: [f32; 2],
-    at: f64,
-    /// Frames loaded into `cur` / `next` (0 to 2).
-    have: u8,
-    last: bool,
-}
-
-enum Pulled {
-    Frame([f32; 2]),
-    Wait,
-    End,
+    /// Interleaved stereo frames taken from the queue and not yet passed; `pos` is the position in them.
+    buf: Vec<f32>,
+    pos: f64,
+    /// The queue was closed and drained: `buf` is the end of the file.
+    eof: bool,
 }
 
 impl LiveSrc {
     fn new(live: Arc<Live>) -> Self {
         LiveSrc {
             live,
-            cur: [0.0; 2],
-            next: [0.0; 2],
-            at: 0.0,
-            have: 0,
-            last: false,
+            buf: Vec::new(),
+            pos: 0.0,
+            eof: false,
         }
     }
 
-    /// The queue's next frame; `q` is the locked [`Live::queue`].
-    fn pull(live: &Live, q: &mut alloc::collections::VecDeque<f32>) -> Pulled {
-        match (q.pop_front(), q.pop_front()) {
-            (Some(l), Some(r)) => {
-                live.pulled.fetch_add(1, Ordering::Relaxed);
-                Pulled::Frame([l, r])
-            }
-            _ if live.closed.load(Ordering::Relaxed) => Pulled::End,
-            // A lone sample (the decoder pushes whole frames) stays unplayed.
-            _ => Pulled::Wait,
-        }
-    }
-
-    /// The queue is locked for the whole block, not per frame.
+    /// The queue is locked once per block. Frames the queue cannot give yet stall the voice (silence for the rest
+    /// of the block, the position held); frames are never skipped.
     fn mix(&mut self, step: f64, out: &mut [f32], ramp: Ramp) -> bool {
         let live = &*self.live;
-        let mut q = live.queue.lock();
-        let [mut gl, mut gr] = ramp.gain;
-        let [dl, dr] = ramp.step;
-        let mut f = 0;
-        while f < out.len() {
-            if self.have < 2 {
-                match Self::pull(live, &mut q) {
-                    Pulled::Frame(fr) => {
-                        self.cur = self.next;
-                        self.next = fr;
-                        self.have += 1;
-                        continue;
-                    }
-                    Pulled::Wait => return true,
-                    Pulled::End => return false,
-                }
+        let n = out.len() / 2;
+        // The block reads frames up to floor(pos + n step) + 1.
+        let need = (self.pos + n as f64 * step) as usize + 2;
+        if !self.eof {
+            // Read before the queue: everything pushed before `close` is then in it.
+            let closed = live.closed.load(Ordering::Acquire);
+            let mut q = live.queue.lock();
+            let have = self.buf.len() / 2;
+            let take = (q.len() / 2).min(need.saturating_sub(have)) * 2;
+            if take > 0 {
+                let (a, b) = q.as_slices();
+                let first = take.min(a.len());
+                self.buf.extend_from_slice(&a[..first]);
+                self.buf.extend_from_slice(&b[..take - first]);
+                q.drain(..take);
             }
-            let t = self.at as f32;
-            gl += dl;
-            gr += dr;
-            out[f] += (self.cur[0] + (self.next[0] - self.cur[0]) * t) * gl;
-            out[f + 1] += (self.cur[1] + (self.next[1] - self.cur[1]) * t) * gr;
-            f += 2;
-            self.at += step;
-            while self.at >= 1.0 {
-                if self.last {
-                    return false;
-                }
-                match Self::pull(live, &mut q) {
-                    Pulled::Frame(fr) => {
-                        self.cur = self.next;
-                        self.next = fr;
-                        self.at -= 1.0;
-                    }
-                    Pulled::Wait => {
-                        // Hold the last frame until the decoder catches up.
-                        self.at = 1.0;
-                        return true;
-                    }
-                    Pulled::End => {
-                        self.cur = self.next;
-                        self.last = true;
-                        self.at -= 1.0;
-                    }
-                }
+            // A lone sample (the decoder pushes whole frames) is dropped at the end.
+            if closed && q.len() < 2 {
+                q.clear();
+                self.eof = true;
             }
         }
-        true
+        let frames = self.buf.len() / 2;
+        let alive = if self.eof {
+            interp(
+                &self.buf,
+                2,
+                frames,
+                &mut self.pos,
+                step,
+                false,
+                true,
+                out,
+                ramp,
+            )
+        } else {
+            // Output frames whose two taps are both there.
+            let ready = (frames.saturating_sub(1) as f64 - self.pos) / step;
+            let whole = ready as usize;
+            let m = (whole + (ready > whole as f64) as usize).min(n);
+            m == 0
+                || interp(
+                    &self.buf,
+                    2,
+                    frames,
+                    &mut self.pos,
+                    step,
+                    false,
+                    false,
+                    &mut out[..2 * m],
+                    ramp,
+                )
+        };
+        let passed = if alive {
+            (self.pos as usize).min(frames)
+        } else {
+            frames
+        };
+        live.pulled.fetch_add(passed as u64, Ordering::Relaxed);
+        if alive {
+            self.buf.drain(..2 * passed);
+            self.pos -= passed as f64;
+        }
+        alive
     }
 }
 
@@ -524,8 +520,96 @@ struct Ramp {
     step: [f32; 2],
 }
 
-/// Adds decoded samples to `out` from frame position `at`, `step` frames per output frame, linearly interpolated;
-/// false once a file that does not loop ended.
+/// Adds frames of `s` (`frames` of `channels` interleaved samples; a mono file feeds both sides, a wider one its
+/// first two) to `out` from frame position `at`, `step` frames per output frame, linearly interpolated, the gains
+/// ramping; false once a file that does not loop ended (`ends`; the caller of a file that goes on, and whose
+/// frames are all in range, passes false). The unrolled chunks (`simd`) take the stretches where
+/// both taps of 8 frames are inside the file; the end and the loop seam go through the scalar frame below.
+fn interp(
+    s: &[f32],
+    channels: usize,
+    frames: usize,
+    at: &mut f64,
+    step: f64,
+    looped: bool,
+    ends: bool,
+    out: &mut [f32],
+    ramp: Ramp,
+) -> bool {
+    if frames == 0 {
+        return false;
+    }
+    debug_assert!(s.len() >= frames * channels);
+    let len = frames as f64;
+    let [mut gl, mut gr] = ramp.gain;
+    let [dl, dr] = ramp.step;
+    let mut pos = *at;
+    let mut f = 0;
+    while f < out.len() {
+        let room = (out.len() - f) / 16;
+        // Frames k < x have floor(pos + k step) + 1 inside the file.
+        let safe = (((frames - 1) as f64 - pos) / step) as usize;
+        let chunks = room.min(safe / 8);
+        if chunks > 0 {
+            simd::interp(
+                s,
+                channels,
+                pos,
+                step,
+                chunks,
+                &mut out[f..],
+                gl,
+                gr,
+                dl,
+                dr,
+            );
+            let n = (chunks * 8) as f32;
+            gl += dl * n;
+            gr += dr * n;
+            pos += step * (chunks * 8) as f64;
+            f += 16 * chunks;
+        } else {
+            let i = pos as usize;
+            let t = (pos - i as f64) as f32;
+            let j = if i + 1 < frames {
+                i + 1
+            } else if looped {
+                0
+            } else {
+                i
+            };
+            let (a, b) = (i * channels, j * channels);
+            let (la, lb) = (s[a], s[b]);
+            let l = la + (lb - la) * t;
+            let r = if channels > 1 {
+                let (ra, rb) = (s[a + 1], s[b + 1]);
+                ra + (rb - ra) * t
+            } else {
+                l
+            };
+            gl += dl;
+            gr += dr;
+            out[f] += l * gl;
+            out[f + 1] += r * gr;
+            f += 2;
+            pos += step;
+        }
+        if pos >= len {
+            if looped {
+                pos -= len;
+                if pos >= len {
+                    pos %= len;
+                }
+            } else if ends {
+                return false;
+            }
+        }
+    }
+    *at = pos;
+    true
+}
+
+/// Adds decoded samples to `out` from frame position `at`: [`interp`] over a file in memory.
 fn mix_pcm(
     s: &[f32],
     channels: usize,
@@ -535,70 +619,49 @@ fn mix_pcm(
     out: &mut [f32],
     ramp: Ramp,
 ) -> bool {
-    let frames = s.len() / channels;
-    if frames == 0 {
-        return false;
-    }
-    let len = frames as f64;
-    let [mut gl, mut gr] = ramp.gain;
-    let [dl, dr] = ramp.step;
-    let mut pos = *at;
-    let mut f = 0;
-    while f < out.len() {
-        let i = pos as usize;
-        let t = (pos - i as f64) as f32;
-        let j = if i + 1 < frames {
-            i + 1
-        } else if looped {
-            0
-        } else {
-            i
-        };
-        let (a, b) = (i * channels, j * channels);
-        let (la, lb) = (s[a], s[b]);
-        let l = la + (lb - la) * t;
-        let r = if channels > 1 {
-            let (ra, rb) = (s[a + 1], s[b + 1]);
-            ra + (rb - ra) * t
-        } else {
-            l
-        };
-        gl += dl;
-        gr += dr;
-        out[f] += l * gl;
-        out[f + 1] += r * gr;
-        f += 2;
-        pos += step;
-        if pos >= len {
-            if !looped {
-                return false;
-            }
-            pos %= len;
-        }
-    }
-    *at = pos;
-    true
+    interp(
+        s,
+        channels,
+        s.len() / channels,
+        at,
+        step,
+        looped,
+        true,
+        out,
+        ramp,
+    )
 }
 
-/// A file decoded while it plays (`.ogg`, big WAVs): two frames kept for the interpolation, `at` the position between
-/// them.
+/// A file decoded while it plays (`.ogg`, big WAVs): decoded stereo frames staged in `buf` a block ahead and
+/// interpolated like a file in memory.
 struct Stream {
     dec: Decoder,
     spare: Option<Arc<Spare>>,
-    cur: [f32; 2],
-    next: [f32; 2],
-    at: f64,
-    primed: bool,
-    /// `next` is past the file's end (a stream that does not loop).
-    last: bool,
+    /// Interleaved stereo frames decoded and not yet passed (the file's first two channels; a mono one on both);
+    /// `pos` is the position in them.
+    buf: Vec<f32>,
+    pos: f64,
+    /// The decoder ran out and the stream does not loop: `buf` is the end of the file.
+    eof: bool,
 }
 
 impl Stream {
-    /// The file's next frame (its first two channels; a mono one on both). A looped stream at its end swaps in the
-    /// [`Spare`] decoder and goes on from the start; silence while the spare is not ready yet.
-    fn frame(&mut self, channels: usize, looped: bool) -> Option<[f32; 2]> {
-        let mut l = self.dec.next();
-        if l.is_none() && looped {
+    /// Decodes until `buf` holds `need` frames. A looped stream at its end swaps in the [`Spare`] decoder and goes
+    /// on from the start; silence while the spare is not ready yet. A stream that does not loop ends.
+    fn fill(&mut self, looped: bool, need: usize) {
+        while self.buf.len() < 2 * need {
+            let at = self.buf.len();
+            self.buf.resize(2 * need, 0.0);
+            let got = self.dec.read_stereo(&mut self.buf[at..]);
+            self.buf.truncate(at + 2 * got);
+            if at + 2 * got == 2 * need {
+                break;
+            }
+            // The decoder is out of frames.
+            if !looped {
+                self.eof = true;
+                break;
+            }
             let swapped = self.spare.as_ref().is_some_and(|sp| {
                 if !sp.fresh.load(Ordering::Acquire) {
                     return false;
@@ -614,67 +677,37 @@ impl Stream {
                 true
             });
             if !swapped {
-                return Some([0.0; 2]);
+                self.buf.resize(2 * need, 0.0);
             }
-            l = self.dec.next();
-        }
-        let l = l?;
-        let r = if channels > 1 {
-            self.dec.next().unwrap_or(l)
-        } else {
-            l
-        };
-        for _ in 2..channels {
-            self.dec.next();
-        }
-        Some([l, r])
-    }
-
-    fn advance(&mut self, channels: usize, looped: bool) {
-        self.cur = self.next;
-        match self.frame(channels, looped) {
-            Some(f) => self.next = f,
-            None => self.last = true,
         }
     }
 
     /// [`mix_pcm`] for a stream.
-    fn mix(
-        &mut self,
-        channels: usize,
-        step: f64,
-        looped: bool,
-        out: &mut [f32],
-        ramp: Ramp,
-    ) -> bool {
-        if !self.primed {
-            self.primed = true;
-            let Some(f) = self.frame(channels, looped) else {
-                return false;
-            };
-            self.next = f;
-            self.advance(channels, looped);
+    fn mix(&mut self, step: f64, looped: bool, out: &mut [f32], ramp: Ramp) -> bool {
+        let n = out.len() / 2;
+        // The block reads frames up to floor(pos + n step) + 1; the stream only ends at the decoder's end.
+        let need = (self.pos + n as f64 * step) as usize + 2;
+        if !self.eof {
+            self.fill(looped, need);
         }
-        let [mut gl, mut gr] = ramp.gain;
-        let [dl, dr] = ramp.step;
-        let mut f = 0;
-        while f < out.len() {
-            let t = self.at as f32;
-            gl += dl;
-            gr += dr;
-            out[f] += (self.cur[0] + (self.next[0] - self.cur[0]) * t) * gl;
-            out[f + 1] += (self.cur[1] + (self.next[1] - self.cur[1]) * t) * gr;
-            f += 2;
-            self.at += step;
-            while self.at >= 1.0 {
-                self.at -= 1.0;
-                if self.last {
-                    return false;
-                }
-                self.advance(channels, looped);
-            }
+        let frames = self.buf.len() / 2;
+        let alive = interp(
+            &self.buf,
+            2,
+            frames,
+            &mut self.pos,
+            step,
+            false,
+            true,
+            out,
+            ramp,
+        );
+        if alive {
+            let passed = (self.pos as usize).min(frames);
+            self.buf.drain(..2 * passed);
+            self.pos -= passed as f64;
         }
-        true
+        alive
     }
 }
 
@@ -687,3 +720,6 @@ pub fn open_output(
     let mut pump = Pump::new(state.clone());
     output::open(app_name, device, Box::new(move |out| pump.fill(out)))
 }
+
+#[cfg(test)]
+mod tests;

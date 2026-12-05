@@ -97,3 +97,6 @@ impl<T> Rx<T> {
         Some(v)
     }
 }
+
+#[cfg(test)]
+mod tests;

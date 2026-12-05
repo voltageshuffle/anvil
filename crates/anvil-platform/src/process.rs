@@ -10,10 +10,6 @@ pub fn abort() -> ! {
     sys::abort()
 }
 
-pub fn id() -> u32 {
-    sys::id()
-}
-
 #[cfg(target_os = "linux")]
 mod sys {
     pub fn exit(code: i32) -> ! {
@@ -24,11 +20,6 @@ mod sys {
     pub fn abort() -> ! {
         // SAFETY: plain libc call.
         unsafe { libc::abort() }
-    }
-
-    pub fn id() -> u32 {
-        // SAFETY: plain libc call.
-        unsafe { libc::getpid() as u32 }
     }
 }
 
@@ -47,10 +38,5 @@ mod sys {
             TerminateProcess(GetCurrentProcess(), 3);
             ExitProcess(3)
         }
-    }
-
-    pub fn id() -> u32 {
-        // SAFETY: plain Win32 call.
-        unsafe { GetCurrentProcessId() }
     }
 }

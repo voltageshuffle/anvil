@@ -76,19 +76,6 @@ impl DebugName {
         }
     }
 
-    /// Create a new `DebugName` from a type by using its [`core::any::type_name`]
-    ///
-    /// This is the same as `type_name::<T>()`, but can be used where the type of a
-    /// variable is not easily available.
-    ///
-    /// The value will be ignored if the `debug` feature is not enabled
-    pub fn type_name_of_val<T>(_val: &T) -> Self {
-        DebugName {
-            #[cfg(feature = "debug")]
-            name: Cow::Borrowed(type_name::<T>()),
-        }
-    }
-
     /// Get the [`ShortName`] corresponding to this debug name
     ///
     /// The value will be a static string if the `debug` feature is not enabled
@@ -97,14 +84,6 @@ impl DebugName {
         return ShortName(self.name.as_ref());
         #[cfg(not(feature = "debug"))]
         return ShortName(FEATURE_DISABLED);
-    }
-
-    /// Return the string hold by this `DebugName`
-    ///
-    /// This is intended for debugging purpose, and only available if the `debug` feature is enabled
-    #[cfg(feature = "debug")]
-    pub fn as_string(&self) -> String {
-        self.name.clone().into_owned()
     }
 }
 

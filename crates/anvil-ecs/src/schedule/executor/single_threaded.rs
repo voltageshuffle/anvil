@@ -2,20 +2,13 @@ use fixedbitset::FixedBitSet;
 
 use crate::{
     error::{ErrorContext, ErrorHandler},
-    schedule::{
-        BoxedCondition, ConditionWithAccess, SystemExecutor, SystemSchedule, is_apply_deferred,
-    },
-    system::{RunSystemError, ScheduleSystem},
+    schedule::{BoxedCondition, ConditionWithAccess, SystemSchedule, is_apply_deferred},
+    system::{BoxedSystem, RunSystemError},
     world::World,
 };
 
-use super::__rust_begin_short_backtrace;
-
-/// Runs the schedule using a single thread.
-///
-/// Useful if you're dealing with a single-threaded environment, saving your threads for
-/// other things, or just trying minimize overhead.
-#[derive(Default)]
+/// Runs the schedule on the calling thread; cheaper than the multi-threaded executor for schedules
+/// of a few light systems.
 pub struct SingleThreadedExecutor {
     /// System sets whose conditions have been evaluated.
     evaluated_sets: FixedBitSet,
@@ -23,12 +16,25 @@ pub struct SingleThreadedExecutor {
     completed_systems: FixedBitSet,
     /// Systems that have run but have not had their buffers applied.
     unapplied_systems: FixedBitSet,
-    /// Setting when true applies deferred system buffers after all systems have run
-    apply_final_deferred: bool,
 }
 
-impl SystemExecutor for SingleThreadedExecutor {
-    fn init(&mut self, schedule: &SystemSchedule) {
+impl Default for SingleThreadedExecutor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SingleThreadedExecutor {
+    /// Creates a single-threaded executor for [`Schedule::set_executor`](crate::schedule::Schedule::set_executor).
+    pub const fn new() -> Self {
+        Self {
+            evaluated_sets: FixedBitSet::new(),
+            completed_systems: FixedBitSet::new(),
+            unapplied_systems: FixedBitSet::new(),
+        }
+    }
+
+    pub(super) fn init(&mut self, schedule: &SystemSchedule) {
         // pre-allocate space
         let sys_count = schedule.system_ids.len();
         let set_count = schedule.set_ids.len();
@@ -37,7 +43,7 @@ impl SystemExecutor for SingleThreadedExecutor {
         self.unapplied_systems = FixedBitSet::with_capacity(sys_count);
     }
 
-    fn run(
+    pub(super) fn run(
         &mut self,
         schedule: &mut SystemSchedule,
         world: &mut World,
@@ -93,9 +99,7 @@ impl SystemExecutor for SingleThreadedExecutor {
                 continue;
             }
 
-            if let Err(RunSystemError::Failed(err)) =
-                __rust_begin_short_backtrace::run_without_applying_deferred(system, world)
-            {
+            if let Err(RunSystemError(err)) = system.run_without_applying_deferred((), world) {
                 error_handler(
                     err,
                     ErrorContext::System {
@@ -108,29 +112,9 @@ impl SystemExecutor for SingleThreadedExecutor {
             self.unapplied_systems.insert(system_index);
         }
 
-        if self.apply_final_deferred {
-            self.apply_deferred(schedule, world);
-        }
+        self.apply_deferred(schedule, world);
         self.evaluated_sets.clear();
         self.completed_systems.clear();
-    }
-
-    fn set_apply_final_deferred(&mut self, apply_final_deferred: bool) {
-        self.apply_final_deferred = apply_final_deferred;
-    }
-}
-
-impl SingleThreadedExecutor {
-    /// Creates a new single-threaded executor for use in a [`Schedule`].
-    ///
-    /// [`Schedule`]: crate::schedule::Schedule
-    pub const fn new() -> Self {
-        Self {
-            evaluated_sets: FixedBitSet::new(),
-            completed_systems: FixedBitSet::new(),
-            unapplied_systems: FixedBitSet::new(),
-            apply_final_deferred: true,
-        }
     }
 
     fn apply_deferred(&mut self, schedule: &mut SystemSchedule, world: &mut World) {
@@ -146,7 +130,7 @@ fn evaluate_and_fold_conditions(
     conditions: &mut [ConditionWithAccess],
     world: &mut World,
     error_handler: ErrorHandler,
-    for_system: &ScheduleSystem,
+    for_system: &BoxedSystem,
     on_set: bool,
 ) -> bool {
     #[expect(
@@ -157,22 +141,20 @@ fn evaluate_and_fold_conditions(
         .iter_mut()
         .map(|ConditionWithAccess { condition, .. }| {
             let condition: &mut BoxedCondition = condition;
-            __rust_begin_short_backtrace::readonly_run(&mut **condition, world).unwrap_or_else(
-                |err| {
-                    if let RunSystemError::Failed(err) = err {
-                        error_handler(
-                            err,
-                            ErrorContext::RunCondition {
-                                name: condition.name(),
-                                last_run: condition.get_last_run(),
-                                system: for_system.name(),
-                                on_set,
-                            },
-                        );
-                    };
+            condition
+                .run((), world)
+                .unwrap_or_else(|RunSystemError(err)| {
+                    error_handler(
+                        err,
+                        ErrorContext::RunCondition {
+                            name: condition.name(),
+                            last_run: condition.get_last_run(),
+                            system: for_system.name(),
+                            on_set,
+                        },
+                    );
                     false
-                },
-            )
+                })
         })
         .fold(true, |acc, res| acc && res)
 }

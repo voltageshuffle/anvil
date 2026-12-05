@@ -1,8 +1,4 @@
-use alloc::{boxed::Box, rc::Rc};
-
 use super::Entity;
-
-use anvil_base::sync::Arc;
 
 /// A trait for types that contain an [`Entity`].
 ///
@@ -46,12 +42,6 @@ pub trait ContainsEntity {
 /// deterministic and concerning [`Entity`], collisionless.
 /// Standard library hash collections handle collisions with an [`Eq`] fallback, but do not account for
 /// determinism when `BuildHasher` is unspecified.
-///
-/// [`Hash`]: core::hash::Hash
-/// [`Hasher`]: core::hash::Hasher
-/// [`Borrow`]: core::borrow::Borrow
-/// [`BorrowMut`]: core::borrow::BorrowMut
-/// [`entity()`]: ContainsEntity::entity
 pub unsafe trait EntityEquivalent: ContainsEntity + Eq {}
 
 impl ContainsEntity for Entity {
@@ -75,51 +65,3 @@ impl<T: ContainsEntity> ContainsEntity for &T {
 // `Clone` and `Borrow` maintain equality.
 // `&T` is `Freeze`.
 unsafe impl<T: EntityEquivalent> EntityEquivalent for &T {}
-
-impl<T: ContainsEntity> ContainsEntity for &mut T {
-    fn entity(&self) -> Entity {
-        (**self).entity()
-    }
-}
-
-// SAFETY:
-// `&mut T` delegates `PartialEq`, `Eq`, `PartialOrd`, `Ord`, and `Hash` to T.
-// `Borrow` and `BorrowMut` maintain equality.
-//  `&mut T` is `Freeze`.
-unsafe impl<T: EntityEquivalent> EntityEquivalent for &mut T {}
-
-impl<T: ContainsEntity> ContainsEntity for Box<T> {
-    fn entity(&self) -> Entity {
-        (**self).entity()
-    }
-}
-
-// SAFETY:
-// `Box<T>` delegates `PartialEq`, `Eq`, `PartialOrd`, `Ord`, and `Hash` to T.
-// `Clone`, `Borrow` and `BorrowMut` maintain equality.
-// `Box<T>` is `Freeze`.
-unsafe impl<T: EntityEquivalent> EntityEquivalent for Box<T> {}
-
-impl<T: ContainsEntity> ContainsEntity for Rc<T> {
-    fn entity(&self) -> Entity {
-        (**self).entity()
-    }
-}
-
-// SAFETY:
-// `Rc<T>` delegates `PartialEq`, `Eq`, `PartialOrd`, `Ord`, and `Hash` to T.
-// `Clone`, `Borrow` and `BorrowMut` maintain equality.
-// `Rc<T>` is `Freeze`.
-unsafe impl<T: EntityEquivalent> EntityEquivalent for Rc<T> {}
-
-impl<T: ContainsEntity> ContainsEntity for Arc<T> {
-    fn entity(&self) -> Entity {
-        (**self).entity()
-    }
-}
-
-// SAFETY:
-// `Arc<T>` delegates `PartialEq`, `Eq`, `PartialOrd`, `Ord`, and `Hash` to T.
-// `Clone`, `Borrow` and `BorrowMut` maintain equality.
-// `Arc<T>` is `Freeze`.
-unsafe impl<T: EntityEquivalent> EntityEquivalent for Arc<T> {}

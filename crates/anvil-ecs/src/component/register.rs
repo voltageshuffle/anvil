@@ -1,5 +1,4 @@
 use alloc::vec::Vec;
-use anvil_base::sync::PoisonError;
 use anvil_utils::TypeIdHashMap;
 use core::any::Any;
 use core::{any::TypeId, fmt::Debug, ops::Deref};
@@ -20,35 +19,12 @@ pub struct ComponentIds {
 }
 
 impl ComponentIds {
-    /// Peeks the next [`ComponentId`] to be generated without generating it.
-    pub fn peek(&self) -> ComponentId {
-        ComponentId::new(self.next.load(anvil_base::sync::atomic::Ordering::Relaxed))
-    }
-
-    /// Generates and returns the next [`ComponentId`].
-    pub fn next(&self) -> ComponentId {
-        ComponentId::new(
-            self.next
-                .fetch_add(1, anvil_base::sync::atomic::Ordering::Relaxed),
-        )
-    }
-
     /// Generates and returns the next [`ComponentId`].
     pub fn next_mut(&mut self) -> ComponentId {
         let id = self.next.get_mut();
         let result = ComponentId::new(*id);
         *id += 1;
         result
-    }
-
-    /// Returns the number of [`ComponentId`]s generated.
-    pub fn len(&self) -> usize {
-        self.peek().index()
-    }
-
-    /// Returns true if and only if no ids have been generated.
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
     }
 }
 
@@ -109,11 +85,7 @@ impl<'w> ComponentsRegistrator<'w> {
 
         // components
         while let Some(registrator) = {
-            let queued = self
-                .components
-                .queued
-                .get_mut()
-                .unwrap_or_else(PoisonError::into_inner);
+            let queued = self.components.queued.get_mut();
             queued.components.keys().next().copied().map(|type_id| {
                 // SAFETY: the id just came from a valid iterator.
                 unsafe { queued.components.remove(&type_id).debug_checked_unwrap() }
@@ -123,11 +95,7 @@ impl<'w> ComponentsRegistrator<'w> {
         }
 
         // dynamic
-        let queued = &mut self
-            .components
-            .queued
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner);
+        let queued = &mut self.components.queued.get_mut();
         if !queued.dynamic_registrations.is_empty() {
             for registrator in core::mem::take(&mut queued.dynamic_registrations) {
                 registrator.register(self);
@@ -165,14 +133,7 @@ impl<'w> ComponentsRegistrator<'w> {
             return id;
         }
 
-        if let Some(registrator) = self
-            .components
-            .queued
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner)
-            .components
-            .remove(&type_id)
-        {
+        if let Some(registrator) = self.components.queued.get_mut().components.remove(&type_id) {
             // If we are trying to register something that has already been queued, we respect the queue.
             // Just like if we are trying to register something that already is, we respect the first registration.
             return registrator.register(self);
@@ -271,14 +232,7 @@ impl<'w> ComponentsRegistrator<'w> {
             return *id;
         }
 
-        if let Some(registrator) = self
-            .components
-            .queued
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner)
-            .components
-            .remove(&type_id)
-        {
+        if let Some(registrator) = self.components.queued.get_mut().components.remove(&type_id) {
             // If we are trying to register something that has already been queued, we respect the queue.
             // Just like if we are trying to register something that already is, we respect the first registration.
             return registrator.register(self);
@@ -296,11 +250,6 @@ impl<'w> ComponentsRegistrator<'w> {
     /// Equivalent of `Components::any_queued_mut`
     pub fn any_queued_mut(&mut self) -> bool {
         self.components.any_queued_mut()
-    }
-
-    /// Equivalent of `Components::any_queued_mut`
-    pub fn num_queued_mut(&mut self) -> usize {
-        self.components.num_queued_mut()
     }
 }
 

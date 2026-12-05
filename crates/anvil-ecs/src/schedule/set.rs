@@ -17,21 +17,8 @@ use crate::{
 };
 
 define_label!(
-    /// A strongly-typed class of labels used to identify a [`Schedule`].
-    ///
-    /// Each schedule in a [`World`] has a unique schedule label value, and
-    /// schedules can be automatically created from labels via [`Schedules::add_systems()`].
-    ///
-    /// # Defining new schedule labels
-    ///
-    /// By default, you should use the engine's premade schedule labels which implement this trait.
-    /// If you are using [`anvil_ecs`] directly or if you need to run a group of systems outside
-    /// the existing schedules, you may define your own schedule labels by using
-    /// `#[derive(ScheduleLabel)]`.
-    ///
-    /// [`Schedule`]: crate::schedule::Schedule
-    /// [`Schedules::add_systems()`]: crate::schedule::Schedules::add_systems
-    /// [`World`]: crate::world::World
+    /// Identifies a [`Schedule`](crate::schedule::Schedule) in a [`World`](crate::world::World)'s
+    /// [`Schedules`](crate::schedule::Schedules). Derive it with `#[derive(ScheduleLabel)]`.
     #[diagnostic::on_unimplemented(
         note = "consider annotating `{Self}` with `#[derive(ScheduleLabel)]`"
     )]
@@ -39,48 +26,10 @@ define_label!(
 );
 
 define_label!(
-    /// System sets are tag-like labels that can be used to group systems together.
-    ///
-    /// This allows you to share configuration (like run conditions) across multiple systems,
-    /// and order systems or system sets relative to conceptual groups of systems.
-    /// To control the behavior of a system set as a whole, use [`Schedule::configure_sets`](crate::prelude::Schedule::configure_sets),
-    /// or the method of the same name on `App`.
-    ///
-    /// Systems can belong to any number of system sets, reflecting multiple roles or facets that they might have.
-    /// For example, you may want to annotate a system as "consumes input" and "applies forces",
-    /// and ensure that your systems are ordered correctly for both of those sets.
-    ///
-    /// System sets can belong to any number of other system sets,
-    /// allowing you to create nested hierarchies of system sets to group systems together.
-    /// Configuration applied to system sets will flow down to their members (including other system sets),
-    /// allowing you to set and modify the configuration in a single place.
-    ///
-    /// Systems sets are also useful for exposing a consistent public API for dependencies
-    /// to hook into across versions of your crate,
-    /// allowing them to add systems to a specific set, or order relative to that set,
-    /// without leaking implementation details of the exact systems involved.
-    ///
-    /// ## Defining new system sets
-    ///
-    /// To create a new system set, use the `#[derive(SystemSet)]` macro.
-    /// Unit structs are a good choice for one-off sets.
-    ///
-    /// When you want to define several related system sets,
-    /// consider creating an enum system set.
-    /// Each variant will be treated as a separate system set.
-    ///
-    /// By convention, the listed order of the system set in the enum
-    /// corresponds to the order in which the systems are run.
-    /// Ordering must be explicitly added to ensure that this is the case,
-    /// but following this convention will help avoid confusion.
-    ///
-    /// ### Adding systems to system sets
-    ///
-    /// To add systems to a system set, call [`in_set`](crate::prelude::IntoScheduleConfigs::in_set) on the system function
-    /// while adding it to your app or schedule.
-    ///
-    /// Like usual, these methods can be chained with other configuration methods like [`before`](crate::prelude::IntoScheduleConfigs::before),
-    /// or repeated to add systems to multiple sets.
+    /// A tag-like label that groups systems so they can share run conditions and be ordered
+    /// together. Sets may belong to other sets; configuration flows down to their members.
+    /// Derive it with `#[derive(SystemSet)]` and add systems with
+    /// [`in_set`](crate::prelude::IntoScheduleConfigs::in_set).
     #[diagnostic::on_unimplemented(
         note = "consider annotating `{Self}` with `#[derive(SystemSet)]`"
     )]
@@ -112,12 +61,8 @@ pub type InternedSystemSet = Interned<dyn SystemSet>;
 /// A shorthand for `Interned<dyn ScheduleLabel>`.
 pub type InternedScheduleLabel = Interned<dyn ScheduleLabel>;
 
-/// A [`SystemSet`] grouping instances of the same function.
-///
-/// This kind of set is automatically populated and thus has some special rules:
-/// - You cannot manually add members.
-/// - You cannot configure them.
-/// - You cannot order something relative to one if it has more than one member.
+/// A [`SystemSet`] grouping instances of the same function. It is populated automatically: no
+/// manual members, no configuration, and no ordering against it when it has several members.
 pub struct SystemTypeSet<T: 'static>(PhantomData<fn() -> T>);
 
 impl<T: 'static> SystemTypeSet<T> {
@@ -166,9 +111,7 @@ impl<T> SystemSet for SystemTypeSet<T> {
     }
 }
 
-/// A [`SystemSet`] implicitly created when using
-/// [`Schedule::add_systems`](super::Schedule::add_systems) or
-/// [`Schedule::configure_sets`](super::Schedule::configure_sets).
+/// A [`SystemSet`] implicitly created for a tuple of systems that shares run conditions.
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub struct AnonymousSet(usize);
 
@@ -188,13 +131,7 @@ impl SystemSet for AnonymousSet {
     }
 }
 
-/// Types that can be converted into a [`SystemSet`].
-///
-/// # Usage notes
-///
-/// This trait should only be used as a bound for trait implementations or as an
-/// argument to a function. If a system set needs to be returned from a function
-/// or stored somewhere, use [`SystemSet`] instead of this trait.
+/// Types that can be converted into a [`SystemSet`]; use as an argument bound only.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a system set",
     label = "invalid system set"
@@ -207,7 +144,6 @@ pub trait IntoSystemSet<Marker>: Sized {
     fn into_system_set(self) -> Self::Set;
 }
 
-// systems sets
 impl<S: SystemSet> IntoSystemSet<()> for S {
     type Set = Self;
 
@@ -217,7 +153,6 @@ impl<S: SystemSet> IntoSystemSet<()> for S {
     }
 }
 
-// systems
 impl<Marker, F> IntoSystemSet<(IsFunctionSystem, Marker)> for F
 where
     Marker: 'static,

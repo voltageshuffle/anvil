@@ -16,6 +16,10 @@ name = "lewton"
 version = "0.2"
 default-features = false
 
+# ANVIL-PATCH: the f32 methods used per packet (floor type 0: sqrt, exp) are the engine's fast ones.
+[dependencies.anvil-platform]
+path = "../../crates/anvil-platform"
+
 [dependencies.tinyvec]
 version = "1.0"
 features = ["alloc"]

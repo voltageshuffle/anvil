@@ -5,7 +5,7 @@
 //! Components are named after a retained-mode UI's ([`Node`], [`ImageNode`], [`BackgroundColor`], [`GlobalZIndex`], [`ZIndex`],
 //! [`UiTransform`]; [`Visibility`] is the scene's); `layout` resolves them to screen rects ([`ComputedNode`]) with the
 //! engine's rules: absolute `Val::Px` children, `Val::Percent` against the parent, `Auto` sizes from the children's
-//! extent plus padding (the ground loot labels), right/bottom anchoring, one clip rect per `Overflow::clip` ancestor,
+//! extent plus padding (labels sized by their text), right/bottom anchoring, one clip rect per `Overflow::Clip` ancestor,
 //! `UiTransform` (translation/scale/rotation) about the node's centre, `Display::None` and `Visibility::Hidden`
 //! hiding the subtree.
 //!
@@ -43,12 +43,6 @@ impl Val {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum PositionType {
-    #[default]
-    Absolute,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Display {
     #[default]
     Flex,
@@ -60,12 +54,6 @@ pub enum Overflow {
     #[default]
     Visible,
     Clip,
-}
-
-impl Overflow {
-    pub fn clip() -> Self {
-        Overflow::Clip
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
@@ -90,10 +78,9 @@ impl UiRect {
 /// A UI node: an absolute rect in physical px under its parent. `Auto` width/height size to the
 /// children's extent plus padding; `right`/`bottom` anchor to the parent's far edge when the
 /// matching size is `Auto` or the near edge is unset.
-#[derive(Component, Clone, Debug, PartialEq)]
+#[derive(Component, Clone, Debug, PartialEq, Default)]
 #[require(Visibility)]
 pub struct Node {
-    pub position_type: PositionType,
     pub display: Display,
     pub overflow: Overflow,
     pub left: Val,
@@ -104,24 +91,6 @@ pub struct Node {
     pub height: Val,
     pub padding: UiRect,
     pub border: UiRect,
-}
-
-impl Default for Node {
-    fn default() -> Self {
-        Self {
-            position_type: PositionType::Absolute,
-            display: Display::Flex,
-            overflow: Overflow::Visible,
-            left: Val::Auto,
-            top: Val::Auto,
-            right: Val::Auto,
-            bottom: Val::Auto,
-            width: Val::Auto,
-            height: Val::Auto,
-            padding: UiRect::default(),
-            border: UiRect::default(),
-        }
-    }
 }
 
 /// A textured quad: `image` sampled over `rect` (texture px; `None` = the whole texture), tinted
@@ -147,16 +116,12 @@ impl ImageNode {
     pub fn new(image: Handle<Image>) -> Self {
         Self { image, ..default() }
     }
-    pub fn with_color(mut self, color: Color) -> Self {
-        self.color = color;
-        self
-    }
 }
 
 #[derive(Component, Clone, Copy, Debug, PartialEq, Default)]
 pub struct BackgroundColor(pub Color);
 
-/// A vertical two-colour gradient (sRGB), top to bottom — the ground loot labels' background.
+/// A vertical two-colour gradient (sRGB), top to bottom.
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub struct BackgroundGradient {
     pub top: Color,
@@ -180,8 +145,8 @@ pub struct UiSeq(pub u64);
 
 /// The global UI spawn-sequence counter: one monotonically increasing number per spawned node
 /// ([`UiSeq`]). Global order is enough for the sibling tie-break: parents always spawn before
-/// their children and earlier siblings before later ones. Lives here (not in the game's UI layer, which
-/// depends on this crate); the kit threads it through [`UiSeq`]-stamping spawn helpers.
+/// their children and earlier siblings before later ones. Lives here, below the game's own UI layer, which
+/// depends on this crate; spawn helpers thread it through [`UiSeq`] stamping.
 #[derive(Resource, Default)]
 pub struct UiSeqCounter(pub u64);
 
@@ -193,7 +158,7 @@ impl UiSeqCounter {
 }
 
 /// A 2D affine transform applied about the node's centre: pan (translation, px), zoom (scale) and
-/// rotation (radians) — a pannable map, a compass, markers.
+/// rotation (radians) — a pannable view, a dial, markers.
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub struct UiTransform {
     pub translation: Vec2,
@@ -231,22 +196,59 @@ impl UiTransform {
             ..Self::IDENTITY
         }
     }
+    /// Rotation after scale as one 2x2; an unrotated transform skips the trigonometry.
+    #[inline]
+    fn linear(&self) -> Mat2 {
+        let (sin, cos) = if self.rotation == 0.0 {
+            (0.0, 1.0)
+        } else {
+            self.rotation.sin_cos()
+        };
+        Mat2::from_cols(
+            Vec2::new(cos * self.scale.x, sin * self.scale.x),
+            Vec2::new(-sin * self.scale.y, cos * self.scale.y),
+        )
+    }
     pub fn apply(&self, p: Vec2) -> Vec2 {
-        let (sin, cos) = self.rotation.sin_cos();
-        let s = p * self.scale;
-        Vec2::new(s.x * cos - s.y * sin, s.x * sin + s.y * cos) + self.translation
+        self.linear() * p + self.translation
+    }
+}
+
+/// A [`UiTransform`] about a pivot, resolved once per node (the sine and cosine are not recomputed per corner or
+/// per descendant): `p -> pivot + linear * (p - pivot) + translation`.
+#[derive(Clone, Copy)]
+struct Xf {
+    pivot: Vec2,
+    linear: Mat2,
+    translation: Vec2,
+}
+
+impl Xf {
+    fn new(pivot: Vec2, t: &UiTransform) -> Self {
+        Self {
+            pivot,
+            linear: t.linear(),
+            translation: t.translation,
+        }
+    }
+
+    #[inline]
+    fn apply(&self, corners: &mut [Vec2; 4]) {
+        for c in corners {
+            *c = self.pivot + (self.linear * (*c - self.pivot) + self.translation);
+        }
     }
 }
 
 /// The node's resolved screen quad (physical px), its clip rect and its draw key — written by
-/// `layout`, read by the pass and by consumers that place against a laid-out node (loot labels).
+/// `layout`, read by the pass and by consumers that place against a laid-out node (anchored labels).
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub struct ComputedNode {
     /// The node's axis-aligned bounds in screen px (after transforms); hit tests and sizing use it.
     pub rect: Rect,
     /// The quad's corners in screen px: top-left, top-right, bottom-right, bottom-left. Equal to
     /// `rect`'s corners unless a [`UiTransform`] rotates/scales it — the pass draws these, so
-    /// rotated quads (map links, a compass) keep their shape instead of their bounds.
+    /// rotated quads (links, a dial) keep their shape instead of their bounds.
     pub corners: [Vec2; 4],
     /// The clip rect from the nearest `Overflow::Clip` ancestor (screen px); the whole screen when none.
     pub clip: Rect,
@@ -264,8 +266,11 @@ pub struct UiPlugin;
 
 impl Plugin for UiPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(PostUpdate, layout.in_set(UiSystems::Layout))
-            .init_default::<UiSeqCounter>();
+        app.add_systems(
+            PostUpdate,
+            layout.in_set(UiSystems::Layout).run_if(ui_dirty),
+        )
+        .init_default::<UiSeqCounter>();
     }
 }
 
@@ -275,6 +280,47 @@ impl Plugin for UiPlugin {
 pub enum UiSystems {
     Layout,
     Prepare,
+}
+
+/// Whether any input of [`layout`] changed since the last evaluation: the window size, or a UI component
+/// was added, mutated or removed. Layout is a pure function of these, so an unchanged tree keeps its
+/// [`ComputedNode`]s. Every removal reader is drained (no short-circuit) so none replays next frame.
+fn ui_dirty(
+    window: Res<Window>,
+    mut size: Local<UVec2>,
+    changed: Query<
+        (),
+        Or<(
+            Changed<Node>,
+            Changed<ChildOf>,
+            Changed<Visibility>,
+            Changed<GlobalZIndex>,
+            Changed<ZIndex>,
+            Changed<UiSeq>,
+            Changed<UiTransform>,
+        )>,
+    >,
+    mut node: RemovedComponents<Node>,
+    mut child_of: RemovedComponents<ChildOf>,
+    mut global_z: RemovedComponents<GlobalZIndex>,
+    mut z: RemovedComponents<ZIndex>,
+    mut seq: RemovedComponents<UiSeq>,
+    mut xf: RemovedComponents<UiTransform>,
+) -> bool {
+    fn take<T: Component>(r: &mut RemovedComponents<T>) -> bool {
+        let any = !r.is_empty();
+        r.clear();
+        any
+    }
+    let removed = take(&mut node)
+        | take(&mut child_of)
+        | take(&mut global_z)
+        | take(&mut z)
+        | take(&mut seq)
+        | take(&mut xf);
+    let resized = *size != window.physical_size();
+    *size = window.physical_size();
+    resized || removed || changed.iter().next().is_some()
 }
 
 /// Resolves every [`Node`] tree to screen rects, clips and draw order. Roots are entities with a
@@ -335,14 +381,13 @@ fn layout(
 /// Resolves one node and its children. `origin` is the parent's top-left (screen px), `parent` the
 /// parent's size, `clip` the inherited clip rect, `visible` the inherited visibility, `xf` the
 /// inherited centre-transform (applied about this node's centre).
-#[allow(clippy::too_many_arguments)]
 fn resolve(
     e: Entity,
     origin: Vec2,
     parent: Vec2,
     clip: Rect,
     visible: bool,
-    xf: Option<(Vec2, &UiTransform)>,
+    xf: Option<Xf>,
     nodes: &Query<(
         &Node,
         Option<&ChildOf>,
@@ -415,18 +460,15 @@ fn resolve(
         rect.max,
         Vec2::new(rect.min.x, rect.max.y),
     ];
-    if let Some(t) = own_xf {
-        for c in &mut corners {
-            *c = centre + t.apply(*c - centre);
-        }
+    let own = own_xf.map(|t| Xf::new(centre, t));
+    if let Some(x) = own {
+        x.apply(&mut corners);
     }
-    if let Some((pc, t)) = xf {
-        for c in &mut corners {
-            *c = pc + t.apply(*c - pc);
-        }
+    if let Some(x) = xf {
+        x.apply(&mut corners);
     }
     // Clip rects follow the drawn bounds only for a rotated node itself; descendants keep the
-    // untransformed layout clip so their scissors don't shrink to a rotated link's bounds.
+    // untransformed layout clip so their scissors don't shrink to a rotated node's bounds.
     let my_clip = if node.overflow == Overflow::Clip {
         intersect(clip, rect)
     } else {
@@ -455,8 +497,7 @@ fn resolve(
             Some((k, 0, z.map_or(0, |z| z.0), seq.map_or(0, |s| s.0)))
         }));
         scratch[start..].sort_by_key(|&(k, g, z, seq)| (g, z, seq, k.index().index()));
-        let child_xf = own_xf.map(|t| (centre, t));
-        let pass_xf = child_xf.or(xf);
+        let pass_xf = own.or(xf);
         for i in start..scratch.len() {
             let k = scratch[i].0;
             resolve(
@@ -496,6 +537,8 @@ pub mod pass {
         pub image: Option<AssetId<Image>>,
         pub kind: QuadKind,
         pub clip: Rect,
+        /// The node's draw order shifted left 3, plus the quad's index within the node (at most 8 quads each):
+        /// unique, so an unstable sort keeps the draw order.
         pub order: u32,
         pub bottom: [f32; 4],
         /// Mask texture + its uv rect (kind == Masked).
@@ -511,13 +554,60 @@ pub mod pass {
         Gradient,
     }
 
+    /// The edge width of a [`BorderColor`] node's border quads, px.
+    const BORDER_PX: f32 = 2.0;
+
     #[derive(Resource, Default)]
     pub struct ExtractedUi {
+        /// The quads in query order (not draw order; they are large, so they are never moved).
         pub quads: Vec<UiQuad>,
+        /// Indices into `quads` in draw order (ascending [`UiQuad::order`]).
+        pub draw: Vec<u32>,
+        keys: Vec<u64>,
+        scratch: Vec<u64>,
+    }
+
+    /// Sorts `keys` by their high 32 bits (the quad's draw order; the low half carries the quad index): an LSD
+    /// radix sort of 11-bit digits with as many passes as the largest order needs, a comparison sort when there
+    /// are few keys. `scratch` is the ping-pong buffer; the result is in `keys`.
+    fn sort_by_order(keys: &mut Vec<u64>, scratch: &mut Vec<u64>) {
+        const DIGIT: u32 = 11;
+        let n = keys.len();
+        if keys.is_sorted() {
+            return;
+        }
+        if n < 512 {
+            keys.sort_unstable();
+            return;
+        }
+        let bits = 32 - ((keys.iter().fold(0, |a, &k| a | k) >> 32) as u32).leading_zeros();
+        scratch.clear();
+        scratch.resize(n, 0);
+        let mut shift = 32;
+        while shift < 32 + bits {
+            let mut next = [0u32; 1 << DIGIT];
+            for &k in keys.iter() {
+                next[(k >> shift) as usize & ((1 << DIGIT) - 1)] += 1;
+            }
+            let mut sum = 0;
+            for c in &mut next {
+                let count = *c;
+                *c = sum;
+                sum += count;
+            }
+            for &k in keys.iter() {
+                let slot = &mut next[(k >> shift) as usize & ((1 << DIGIT) - 1)];
+                scratch[*slot as usize] = k;
+                *slot += 1;
+            }
+            core::mem::swap(keys, scratch);
+            shift += DIGIT;
+        }
     }
 
     /// The one-world UI collector (the gfx layer's extract): reads the main world's UI entities
-    /// directly after `super::layout` has resolved them.
+    /// directly after `super::layout` has resolved them, into the caller-owned `out` (cleared first, so a
+    /// kept `ExtractedUi` allocates nothing in steady state).
     /// `viewport` is the UI target's physical size: the layout ran against the primary window, so
     /// every quad is rescaled when the target differs (the gfx scene window).
     pub fn collect_ui(
@@ -531,10 +621,15 @@ pub mod pass {
         )>,
         viewport: Vec2,
         layout_size: Vec2,
-    ) -> ExtractedUi {
-        let mut out = ExtractedUi::default();
+        out: &mut ExtractedUi,
+    ) {
+        out.quads.clear();
         for (cn, img, bg, grad, border, mat) in nodes.iter() {
+            let start = out.quads.len();
             push_node(&mut out.quads, cn, img, bg, grad, border, mat);
+            for (i, q) in out.quads[start..].iter_mut().enumerate() {
+                q.order = q.order << 3 | i as u32;
+            }
         }
         if viewport != layout_size && layout_size.x > 0.0 && layout_size.y > 0.0 {
             let s = viewport / layout_size;
@@ -542,16 +637,28 @@ pub mod pass {
                 for c in &mut q.corners {
                     *c *= s;
                 }
-                q.clip = Rect::new(
-                    q.clip.min.x * s.x,
-                    q.clip.min.y * s.y,
-                    q.clip.max.x * s.x,
-                    q.clip.max.y * s.y,
-                );
+                q.clip = Rect {
+                    min: q.clip.min * s,
+                    max: q.clip.max * s,
+                };
             }
         }
-        out.quads.sort_by_key(|q| q.order);
-        out
+        let ExtractedUi {
+            quads,
+            draw,
+            keys,
+            scratch,
+        } = out;
+        keys.clear();
+        keys.extend(
+            quads
+                .iter()
+                .enumerate()
+                .map(|(i, q)| (q.order as u64) << 32 | i as u64),
+        );
+        sort_by_order(keys, scratch);
+        draw.clear();
+        draw.extend(keys.iter().map(|&k| k as u32));
     }
 
     fn push_node(
@@ -627,12 +734,11 @@ pub mod pass {
             });
         }
         if let Some(b) = border {
-            // Border pieces are spawned as separate quads by the kit; BorderColor on a node with
-            // a `border` draws four edge quads.
+            // A `BorderColor` node draws four edge quads of `BORDER_PX`.
             let c = b.0.to_srgba().to_f32_array();
             if c[3] > 0.0 {
                 let r = cn.rect;
-                let bw = 2.0; // the apply window's mark border
+                let bw = BORDER_PX;
                 for edge in [
                     Rect::new(r.min.x, r.min.y, r.max.x, r.min.y + bw),
                     Rect::new(r.min.x, r.max.y - bw, r.max.x, r.max.y),

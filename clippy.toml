@@ -1,4 +1,3 @@
-allow-panic-in-tests = true
 allow-dbg-in-tests = true
 
 disallowed-types = [

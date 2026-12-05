@@ -219,13 +219,6 @@ impl Surface {
             .map_or(self.requested, |s| (s.extent.width, s.extent.height))
     }
 
-    pub fn supports_readback(&self) -> bool {
-        self.swapchain
-            .as_ref()
-            .and_then(|s| s.images.first())
-            .is_some_and(|i| i.texture.usage().contains(TextureUsages::COPY_SRC))
-    }
-
     /// Records a new window size; the swapchain is recreated by the next [`Self::begin_frame`]. Platforms that
     /// fix the surface's extent (X11, Win32) use it instead; a size of 0 is "minimised".
     pub fn resize(&mut self, width: u32, height: u32) {

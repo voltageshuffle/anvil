@@ -7,7 +7,6 @@ mod info;
 mod insert;
 mod remove;
 mod spawner;
-mod writer;
 
 pub(crate) use insert::BundleInserter;
 pub(crate) use remove::BundleRemover;
@@ -16,7 +15,6 @@ pub(crate) use spawner::BundleSpawner;
 use anvil_ptr::MovingPtr;
 use core::mem::MaybeUninit;
 pub use info::*;
-pub use writer::*;
 
 use crate::{
     component::{ComponentId, Components, ComponentsRegistrator, StorageType},
@@ -32,65 +30,11 @@ use anvil_ptr::OwningPtr;
 /// Currently, bundles can only contain one of each [`Component`], and will
 /// panic once initialized if this is not met.
 ///
-/// ## Insertion
-///
-/// The primary use for bundles is to add a useful collection of components to an entity.
-///
-/// Adding a value of bundle to an entity will add the components from the set it
-/// represents to the entity.
-/// The values of these components are taken from the bundle.
-/// If an entity already had one of these components, the entity's original component value
-/// will be overwritten.
-///
-/// Importantly, bundles are only their constituent set of components.
-/// You **should not** use bundles as a unit of behavior.
-/// The behavior of your app can only be considered in terms of components, as systems,
-/// which drive the behavior of an engine application, operate on combinations of
-/// components.
-///
-/// This rule is also important because multiple bundles may contain the same component type,
-/// calculated in different ways &mdash; adding both of these bundles to one entity
-/// would create incoherent behavior.
-/// This would be unexpected if bundles were treated as an abstraction boundary, as
-/// the abstraction would be unmaintainable for these cases.
-///
-/// For this reason, there is intentionally no [`Query`] to match whether an entity
-/// contains the components of a bundle.
-/// Queries should instead only select the components they logically operate on.
-///
-/// ## Removal
-///
-/// Bundles are also used when removing components from an entity.
-///
-/// Removing a bundle from an entity will remove any of its components attached
-/// to the entity from the entity.
-/// That is, if the entity does not have all the components of the bundle, those
-/// which are present will be removed.
-///
-/// # Implementers
-///
-/// Every type which implements [`Component`] also implements `Bundle`, since
-/// [`Component`] types can be added to or removed from an entity.
-///
-/// Additionally, [Tuples](`tuple`) of bundles are also `Bundle` (with up to 15 bundles).
-/// These bundles contain the items of the 'inner' bundles.
-/// This is a convenient shorthand which is primarily used when spawning entities.
-///
-/// [`unit`], otherwise known as [`()`](`unit`), is a `Bundle` containing no components (since it
-/// can also be considered as the empty tuple).
-/// This is what `World::spawn(())` spawns.
-///
-/// Tuple bundles can be nested, which can be used to create an anonymous bundle with more than
-/// 15 items.
-///
 /// # Safety
 ///
 /// Manual implementations of this trait are unsupported.
 /// That is, there is no safe way to implement this trait, and you must not do so.
 /// `Bundle` is implemented for every [`Component`], for tuples of bundles and for `()`.
-///
-/// [`Component`]: crate::component::Component
-/// [`Query`]: crate::system::Query
 // Some safety points:
 // - [`Bundle::component_ids`] must return the [`ComponentId`] for each component type in the
 // bundle, in the _exact_ order that [`DynamicBundle::get_components`] is called.
@@ -120,8 +64,6 @@ pub unsafe trait Bundle: DynamicBundle + Send + Sync + 'static {
 /// Manual implementations of this trait are unsupported.
 /// That is, there is no safe way to implement this trait, and you must not do so.
 /// It is implemented for every `Component`, for tuples of bundles and for `()`.
-///
-/// [`Query`]: crate::system::Query
 // Some safety points:
 // - [`Bundle::component_ids`] must return the [`ComponentId`] for each component type in the
 // bundle, in the _exact_ order that [`DynamicBundle::get_components`] is called.
@@ -161,8 +103,6 @@ pub trait DynamicBundle: Sized {
     ///    [`BundleFromComponents::from_components`].
     ///  - If any part of `ptr` is to be accessed in `apply_effect`, it must *not* be dropped at any point in this
     ///    function. Calling [`anvil_ptr::deconstruct_moving_ptr`] in this function automatically ensures this.
-    ///
-    /// [`Component`]: crate::component::Component
     // This function explicitly uses `MovingPtr` to avoid potentially large stack copies of the bundle
     // when inserting into ECS storage. for more
     // information.
@@ -188,8 +128,6 @@ pub trait DynamicBundle: Sized {
     ///    ensures this is the case.
     ///  - Note that `entity` may already have been despawned by hooks or observers at this point,
     ///    so check `EntityWorldMut::is_spawned` before trusting it.
-    ///
-    /// [`World`]: crate::world::World
     // This function explicitly uses `MovingPtr` to avoid potentially large stack copies of the bundle
     // when inserting into ECS storage. for more
     // information.

@@ -1,18 +1,15 @@
-use alloc::{boxed::Box, vec::Vec};
+use alloc::vec::Vec;
 use core::{
-    any::TypeId,
     fmt::{self, Debug},
-    ops::{Index, IndexMut, Range},
+    ops::{Index, Range},
 };
 
 use anvil_base::collections::HashMap;
-use anvil_utils::prelude::DebugName;
 use slotmap::{Key, KeyData, SecondaryMap, SlotMap, new_key_type};
 use thiserror::Error;
 
 use crate::{
-    change_detection::{CheckChangeTicks, Tick},
-    prelude::{SystemIn, SystemSet},
+    prelude::SystemSet,
     schedule::{
         BoxedCondition, InternedSystemSet,
         graph::{
@@ -21,213 +18,39 @@ use crate::{
             GraphNodeId,
         },
     },
-    system::{
-        ReadOnlySystem, RunSystemError, ScheduleSystem, System, SystemAccess, SystemStateFlags,
-    },
-    world::{DeferredWorld, World, unsafe_world_cell::UnsafeWorldCell},
+    system::{BoxedSystem, SystemAccess},
+    world::World,
 };
 
-/// A [`SystemWithAccess`] stored in a [`ScheduleGraph`].
-pub(crate) struct SystemNode {
-    pub(crate) inner: Option<SystemWithAccess>,
-}
-
-/// A [`ScheduleSystem`] stored alongside the access returned from [`System::initialize`].
+/// A [`BoxedSystem`] stored alongside the access returned from [`System::initialize`].
 pub struct SystemWithAccess {
-    /// The system itself.
-    pub(crate) system: ScheduleSystem,
-    /// The access returned by [`System::initialize`].
-    /// This will be empty if the system has not been initialized yet.
+    pub(crate) system: BoxedSystem,
+    /// Empty until the system is initialized.
     pub(crate) access: SystemAccess,
 }
 
 impl SystemWithAccess {
-    /// Constructs a new [`SystemWithAccess`] from a [`ScheduleSystem`].
-    /// The `access` will initially be empty.
-    pub fn new(system: ScheduleSystem) -> Self {
+    fn new(system: BoxedSystem) -> Self {
         Self {
             system,
             access: SystemAccess::default(),
         }
     }
-
-    /// Returns the underlying [`ScheduleSystem`]
-    pub fn system(&self) -> &ScheduleSystem {
-        &self.system
-    }
-
-    /// Returns the underlying [`SystemAccess`]
-    pub fn access(&self) -> &SystemAccess {
-        &self.access
-    }
-}
-
-impl System for SystemWithAccess {
-    type In = ();
-    type Out = ();
-
-    #[inline]
-    fn name(&self) -> DebugName {
-        self.system.name()
-    }
-
-    #[inline]
-    fn system_type(&self) -> TypeId {
-        self.system.system_type()
-    }
-
-    #[inline]
-    fn flags(&self) -> SystemStateFlags {
-        self.system.flags()
-    }
-
-    #[inline]
-    unsafe fn run_unsafe(
-        &mut self,
-        input: SystemIn<'_, Self>,
-        world: UnsafeWorldCell,
-    ) -> Result<Self::Out, RunSystemError> {
-        // SAFETY: Caller ensures the same safety requirements.
-        unsafe { self.system.run_unsafe(input, world) }
-    }
-
-    #[inline]
-    fn apply_deferred(&mut self, world: &mut World) {
-        self.system.apply_deferred(world);
-    }
-
-    #[inline]
-    fn queue_deferred(&mut self, world: DeferredWorld) {
-        self.system.queue_deferred(world);
-    }
-
-    #[inline]
-    fn initialize(&mut self, world: &mut World) -> SystemAccess {
-        self.system.initialize(world)
-    }
-
-    #[inline]
-    fn check_change_tick(&mut self, check: CheckChangeTicks) {
-        self.system.check_change_tick(check);
-    }
-
-    #[inline]
-    fn default_system_sets(&self) -> Vec<InternedSystemSet> {
-        self.system.default_system_sets()
-    }
-
-    #[inline]
-    fn get_last_run(&self) -> Tick {
-        self.system.get_last_run()
-    }
-
-    #[inline]
-    fn set_last_run(&mut self, last_run: Tick) {
-        self.system.set_last_run(last_run);
-    }
 }
 
 /// A [`BoxedCondition`] stored alongside the access returned from [`System::initialize`].
 pub struct ConditionWithAccess {
-    /// The condition itself.
-    pub condition: BoxedCondition,
-    /// The access returned by [`System::initialize`].
-    /// This will be empty if the system has not been initialized yet.
-    pub access: SystemAccess,
+    pub(crate) condition: BoxedCondition,
+    /// Empty until the condition is initialized.
+    pub(crate) access: SystemAccess,
 }
 
 impl ConditionWithAccess {
-    /// Constructs a new [`ConditionWithAccess`] from a [`BoxedCondition`].
-    /// The `access` will initially be empty.
-    pub fn new(condition: BoxedCondition) -> Self {
+    fn new(condition: BoxedCondition) -> Self {
         Self {
             condition,
             access: SystemAccess::default(),
         }
-    }
-}
-
-impl System for ConditionWithAccess {
-    type In = ();
-    type Out = bool;
-
-    #[inline]
-    fn name(&self) -> DebugName {
-        self.condition.name()
-    }
-
-    #[inline]
-    fn system_type(&self) -> TypeId {
-        self.condition.system_type()
-    }
-
-    #[inline]
-    fn flags(&self) -> SystemStateFlags {
-        self.condition.flags()
-    }
-
-    #[inline]
-    unsafe fn run_unsafe(
-        &mut self,
-        input: SystemIn<'_, Self>,
-        world: UnsafeWorldCell,
-    ) -> Result<Self::Out, RunSystemError> {
-        // SAFETY: Caller ensures the same safety requirements.
-        unsafe { self.condition.run_unsafe(input, world) }
-    }
-
-    #[inline]
-    fn apply_deferred(&mut self, world: &mut World) {
-        self.condition.apply_deferred(world);
-    }
-
-    #[inline]
-    fn queue_deferred(&mut self, world: DeferredWorld) {
-        self.condition.queue_deferred(world);
-    }
-
-    #[inline]
-    fn initialize(&mut self, world: &mut World) -> SystemAccess {
-        self.condition.initialize(world)
-    }
-
-    #[inline]
-    fn check_change_tick(&mut self, check: CheckChangeTicks) {
-        self.condition.check_change_tick(check);
-    }
-
-    #[inline]
-    fn default_system_sets(&self) -> Vec<InternedSystemSet> {
-        self.condition.default_system_sets()
-    }
-
-    #[inline]
-    fn get_last_run(&self) -> Tick {
-        self.condition.get_last_run()
-    }
-
-    #[inline]
-    fn set_last_run(&mut self, last_run: Tick) {
-        self.condition.set_last_run(last_run);
-    }
-}
-
-impl SystemNode {
-    /// Create a new [`SystemNode`]
-    pub fn new(system: ScheduleSystem) -> Self {
-        Self {
-            inner: Some(SystemWithAccess::new(system)),
-        }
-    }
-
-    /// Obtain a reference to the [`SystemWithAccess`] represented by this node.
-    pub fn get(&self) -> Option<&SystemWithAccess> {
-        self.inner.as_ref()
-    }
-
-    /// Obtain a mutable reference to the [`SystemWithAccess`] represented by this node.
-    pub fn get_mut(&mut self) -> Option<&mut SystemWithAccess> {
-        self.inner.as_mut()
     }
 }
 
@@ -436,82 +259,49 @@ impl From<CompactNodeIdPair> for (NodeId, NodeId) {
 /// Container for systems in a schedule.
 #[derive(Default)]
 pub struct Systems {
-    /// List of systems in the schedule.
-    nodes: SlotMap<SystemKey, SystemNode>,
-    /// List of conditions for each system, in the same order as `nodes`.
+    /// `None` while the system sits in the executable schedule.
+    nodes: SlotMap<SystemKey, Option<SystemWithAccess>>,
+    /// Conditions of each system.
     conditions: SecondaryMap<SystemKey, Vec<ConditionWithAccess>>,
     /// Systems and their conditions that have not been initialized yet.
     uninit: Vec<SystemKey>,
 }
 
 impl Systems {
-    /// Returns the number of systems in this container.
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.nodes.len()
     }
 
-    /// Returns `true` if this container is empty.
-    pub fn is_empty(&self) -> bool {
-        self.nodes.is_empty()
+    pub(crate) fn get(&self, key: SystemKey) -> Option<&SystemWithAccess> {
+        self.nodes.get(key)?.as_ref()
     }
 
-    /// Returns a reference to the system with the given key, if it exists.
-    pub fn get(&self, key: SystemKey) -> Option<&SystemWithAccess> {
-        self.nodes.get(key).and_then(|node| node.get())
-    }
-
-    /// Returns a mutable reference to the system with the given key, if it exists.
-    pub fn get_mut(&mut self, key: SystemKey) -> Option<&mut SystemWithAccess> {
-        self.nodes.get_mut(key).and_then(|node| node.get_mut())
-    }
-
-    /// Returns a mutable reference to the system with the given key. Will return
-    /// `None` if the key does not exist.
-    pub(crate) fn node_mut(&mut self, key: SystemKey) -> Option<&mut SystemNode> {
+    /// The slot of the system, empty while the system sits in the executable schedule.
+    pub(crate) fn slot_mut(&mut self, key: SystemKey) -> Option<&mut Option<SystemWithAccess>> {
         self.nodes.get_mut(key)
     }
 
-    /// Returns `true` if the system with the given key has conditions.
-    pub fn has_conditions(&self, key: SystemKey) -> bool {
+    pub(crate) fn has_conditions(&self, key: SystemKey) -> bool {
         self.conditions
             .get(key)
             .is_some_and(|conditions| !conditions.is_empty())
     }
 
-    /// Returns a mutable reference to the conditions for the system with the given key, if it exists.
-    pub fn get_conditions_mut(&mut self, key: SystemKey) -> Option<&mut Vec<ConditionWithAccess>> {
+    pub(crate) fn get_conditions_mut(
+        &mut self,
+        key: SystemKey,
+    ) -> Option<&mut Vec<ConditionWithAccess>> {
         self.conditions.get_mut(key)
     }
 
-    /// Returns an iterator over all systems and their conditions in this
-    /// container.
-    pub fn iter(
-        &self,
-    ) -> impl Iterator<Item = (SystemKey, &ScheduleSystem, &[ConditionWithAccess])> + '_ {
-        self.nodes.iter().filter_map(|(key, node)| {
-            let system = &node.get()?.system;
-            let conditions = self
-                .conditions
-                .get(key)
-                .map(Vec::as_slice)
-                .unwrap_or_default();
-            Some((key, system, conditions))
-        })
-    }
-
-    /// Inserts a new system into the container, along with its conditions,
-    /// and queues it to be initialized later in [`Systems::initialize`].
-    ///
-    /// We have to defer initialization of systems in the container until we have
-    /// `&mut World` access, so we store these in a list until
-    /// [`Systems::initialize`] is called. This is usually done upon the first
-    /// run of the schedule.
-    pub fn insert(
+    /// Inserts a system with its conditions, to be initialized in [`Systems::initialize`] once
+    /// `&mut World` is available.
+    pub(crate) fn insert(
         &mut self,
-        system: ScheduleSystem,
-        conditions: Vec<Box<dyn ReadOnlySystem<In = (), Out = bool>>>,
+        system: BoxedSystem,
+        conditions: Vec<BoxedCondition>,
     ) -> SystemKey {
-        let key = self.nodes.insert(SystemNode::new(system));
+        let key = self.nodes.insert(Some(SystemWithAccess::new(system)));
         self.conditions.insert(
             key,
             conditions
@@ -523,16 +313,14 @@ impl Systems {
         key
     }
 
-    /// Returns `true` if all systems in this container have been initialized.
-    pub fn is_initialized(&self) -> bool {
+    pub(crate) fn is_initialized(&self) -> bool {
         self.uninit.is_empty()
     }
 
-    /// Initializes all systems and their conditions that have not been
-    /// initialized yet.
-    pub fn initialize(&mut self, world: &mut World) {
+    /// Initializes the systems and conditions added since the last call.
+    pub(crate) fn initialize(&mut self, world: &mut World) {
         for key in self.uninit.drain(..) {
-            let Some(system) = self.nodes.get_mut(key).and_then(|node| node.get_mut()) else {
+            let Some(Some(system)) = self.nodes.get_mut(key) else {
                 continue;
             };
             system.access = system.system.initialize(world);
@@ -552,14 +340,6 @@ impl Index<SystemKey> for Systems {
     #[track_caller]
     fn index(&self, key: SystemKey) -> &Self::Output {
         self.get(key)
-            .unwrap_or_else(|| panic!("System with key {:?} does not exist in the schedule", key))
-    }
-}
-
-impl IndexMut<SystemKey> for Systems {
-    #[track_caller]
-    fn index_mut(&mut self, key: SystemKey) -> &mut Self::Output {
-        self.get_mut(key)
             .unwrap_or_else(|| panic!("System with key {:?} does not exist in the schedule", key))
     }
 }
@@ -596,28 +376,18 @@ struct UninitializedSet {
 
 impl SystemSets {
     /// Returns the number of system sets in this container.
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.sets.len()
     }
 
-    /// Returns `true` if this container is empty.
-    pub fn is_empty(&self) -> bool {
-        self.sets.is_empty()
-    }
-
-    /// Returns `true` if the given set is present in this container.
-    pub fn contains(&self, set: impl SystemSet) -> bool {
-        self.ids.contains_key(&set.intern())
-    }
-
     /// Returns a reference to the system set with the given key, if it exists.
-    pub fn get(&self, key: SystemSetKey) -> Option<&dyn SystemSet> {
+    pub(crate) fn get(&self, key: SystemSetKey) -> Option<&dyn SystemSet> {
         self.sets.get(key).map(|set| &**set)
     }
 
     /// Returns the key for the given system set, inserting it into this
     /// container if it does not already exist.
-    pub fn get_key_or_insert(&mut self, set: InternedSystemSet) -> SystemSetKey {
+    pub(crate) fn get_key_or_insert(&mut self, set: InternedSystemSet) -> SystemSetKey {
         *self.ids.entry(set).or_insert_with(|| {
             let key = self.sets.insert(set);
             self.conditions.insert(key, Vec::new());
@@ -626,7 +396,7 @@ impl SystemSets {
     }
 
     /// Returns `true` if the system set with the given key has conditions.
-    pub fn has_conditions(&self, key: SystemSetKey) -> bool {
+    pub(crate) fn has_conditions(&self, key: SystemSetKey) -> bool {
         self.conditions
             .get(key)
             .is_some_and(|conditions| !conditions.is_empty())
@@ -634,22 +404,11 @@ impl SystemSets {
 
     /// Returns a mutable reference to the conditions for the system set with
     /// the given key, if it exists.
-    pub fn get_conditions_mut(
+    pub(crate) fn get_conditions_mut(
         &mut self,
         key: SystemSetKey,
     ) -> Option<&mut Vec<ConditionWithAccess>> {
         self.conditions.get_mut(key)
-    }
-
-    /// Returns an iterator over all system sets in this container, along with
-    /// their conditions.
-    pub fn iter(
-        &self,
-    ) -> impl Iterator<Item = (SystemSetKey, &dyn SystemSet, &[ConditionWithAccess])> {
-        self.sets.iter().filter_map(|(key, set)| {
-            let conditions = self.conditions.get(key)?.as_slice();
-            Some((key, &**set, conditions))
-        })
     }
 
     /// Inserts conditions for a system set into the container, and queues the
@@ -661,10 +420,10 @@ impl SystemSets {
     /// until we have `&mut World` access, so we store these in a list until
     /// [`SystemSets::initialize`] is called. This is usually done upon the
     /// first run of the schedule.
-    pub fn insert(
+    pub(crate) fn insert(
         &mut self,
         set: InternedSystemSet,
-        new_conditions: Vec<Box<dyn ReadOnlySystem<In = (), Out = bool>>>,
+        new_conditions: Vec<BoxedCondition>,
     ) -> SystemSetKey {
         let key = self.get_key_or_insert(set);
         if !new_conditions.is_empty() {
@@ -681,7 +440,7 @@ impl SystemSets {
 
     /// Returns `true` if all system sets' conditions in this container have
     /// been initialized.
-    pub fn is_initialized(&self) -> bool {
+    pub(crate) fn is_initialized(&self) -> bool {
         self.uninit.is_empty()
     }
 
@@ -689,20 +448,20 @@ impl SystemSets {
     /// initialized yet. Because a system set's conditions may be appended to
     /// multiple times, we track which conditions were added since the last
     /// initialization and only initialize those.
-    pub fn initialize(&mut self, world: &mut World) {
+    pub(crate) fn initialize(&mut self, world: &mut World) {
         for uninit in self.uninit.drain(..) {
             let Some(conditions) = self.conditions.get_mut(uninit.key) else {
                 continue;
             };
             for condition in &mut conditions[uninit.uninitialized_conditions] {
-                condition.access = condition.initialize(world);
+                condition.access = condition.condition.initialize(world);
             }
         }
     }
 
     /// Ensures that there are no edges to system-type sets that have multiple
     /// instances.
-    pub fn check_type_set_ambiguity(
+    pub(crate) fn check_type_set_ambiguity(
         &self,
         set_systems: &DagGroups<SystemSetKey, SystemKey>,
         dependency: &DiGraph<NodeId>,

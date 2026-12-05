@@ -11,7 +11,7 @@
 
 use alloc::vec::Vec;
 
-use crate::math::Vec3;
+use crate::math::{Vec3, Vec3A};
 use anvil_ecs::component::Component;
 
 use crate::assets::{AssetId, Handle};
@@ -84,12 +84,8 @@ impl Mesh {
         Self::default()
     }
 
-    pub fn vertex_count(&self) -> usize {
-        self.positions.len()
-    }
-
     pub fn aabb(&self) -> Option<Aabb> {
-        Aabb::enclosing(self.positions.iter().map(|&p| Vec3::from_array(p)))
+        Aabb::from_positions(&self.positions)
     }
 
     /// Fills [`Mesh::skin_bounds`] from the joints' weighted vertices. Returns `false` (bounds left empty)
@@ -97,25 +93,34 @@ impl Mesh {
     pub fn generate_skin_bounds(&mut self) -> bool {
         self.skin_bounds.clear();
         let n = self.positions.len();
-        if n == 0
-            || self.joints.len() != n
-            || self.weights.len() != n
-            || self.indices.iter().any(|i| i >= n)
-        {
+        if n == 0 || self.joints.len() != n || self.weights.len() != n {
             return false;
         }
-        let mut boxes: Vec<Option<(Vec3, Vec3)>> = Vec::new();
+        // Max reductions over the whole index / joint arrays vectorise; `any` / `all` would stop early and not.
+        let past = match &self.indices {
+            Indices::U16(v) => v.iter().copied().max().is_some_and(|m| usize::from(m) >= n),
+            Indices::U32(v) => v.iter().copied().max().is_some_and(|m| m as usize >= n),
+        };
+        if past {
+            return false;
+        }
+        let slots = self
+            .joints
+            .iter()
+            .flatten()
+            .copied()
+            .max()
+            .map_or(0, |m| usize::from(m) + 1);
+        // An untouched box is (MAX, MIN): `lo > hi`.
+        let mut boxes = alloc::vec![(Vec3A::MAX, Vec3A::MIN); slots];
         for ((p, joints), weights) in self.positions.iter().zip(&self.joints).zip(&self.weights) {
-            let p = Vec3::from_array(*p);
+            let p = Vec3A::from(Vec3::from_array(*p));
             for (&joint, &weight) in joints.iter().zip(weights) {
                 if weight <= 0.0 {
                     continue;
                 }
-                let joint = usize::from(joint);
-                if joint >= boxes.len() {
-                    boxes.resize(joint + 1, None);
-                }
-                let b = boxes[joint].get_or_insert((p, p));
+                // SAFETY: `slots` is one past the largest joint index.
+                let b = unsafe { boxes.get_unchecked_mut(usize::from(joint)) };
                 b.0 = b.0.min(p);
                 b.1 = b.1.max(p);
             }
@@ -123,12 +128,10 @@ impl Mesh {
         self.skin_bounds = boxes
             .into_iter()
             .enumerate()
-            .filter_map(|(joint, b)| {
-                let (lo, hi) = b?;
-                Some(JointBounds {
-                    joint: joint as u16,
-                    aabb: Aabb::from_min_max(lo, hi),
-                })
+            .filter(|(_, (lo, hi))| lo.all_le(*hi))
+            .map(|(joint, (lo, hi))| JointBounds {
+                joint: joint as u16,
+                aabb: Aabb::from_min_max(lo.into(), hi.into()),
             })
             .collect();
         true
@@ -151,7 +154,7 @@ impl Mesh {
         }
     }
 
-    /// A `width` × `height` quad in the XY plane centred on the origin, facing +Z, UV (0,0) at (+x, +y).
+    /// A `width` × `height` quad in the XY plane centred on the origin, facing +Z, UV (0,0) at (-x, +y), (1,1) at (+x, -y).
     pub fn rectangle(width: f32, height: f32) -> Self {
         let (hw, hh) = (width * 0.5, height * 0.5);
         Self {

@@ -15,9 +15,6 @@
 //! not removed, and persist until the world is dropped.
 //!
 //! Archetypes can be fetched from [`Archetypes`], which is accessible via [`World::archetypes`].
-//!
-//! [`Table`]: crate::storage::Table
-//! [`World::archetypes`]: crate::world::World::archetypes
 
 use crate::{
     bundle::BundleId,
@@ -37,7 +34,7 @@ use core::{
 use nonmax::NonMaxU32;
 
 #[derive(Event)]
-#[expect(dead_code, reason = "Prepare for the upcoming Query as Entities")]
+#[expect(dead_code, reason = "the payload is only read by user observers")]
 pub(crate) struct ArchetypeCreated(pub ArchetypeId);
 
 pub(crate) const ARCHETYPE_CREATED: EventKey = EventKey(crate::component::ARCHETYPE_CREATED);
@@ -47,9 +44,6 @@ pub(crate) const ARCHETYPE_CREATED: EventKey = EventKey(crate::component::ARCHET
 /// This can be used in conjunction with [`ArchetypeId`] to find the exact location
 /// of an [`Entity`] within a [`World`]. An entity's archetype and index can be
 /// retrieved via [`Entities::get`].
-///
-/// [`World`]: crate::world::World
-/// [`Entities::get`]: crate::entity::Entities
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 // SAFETY: Must be repr(transparent) due to the safety requirements on EntityLocation
 #[repr(transparent)]
@@ -67,12 +61,6 @@ impl ArchetypeRow {
     pub const fn index(self) -> usize {
         self.0.get() as usize
     }
-
-    /// Gets the index of the row.
-    #[inline]
-    pub const fn index_u32(self) -> u32 {
-        self.0.get()
-    }
 }
 
 /// An opaque unique ID for a single [`Archetype`] within a [`World`].
@@ -81,9 +69,6 @@ impl ArchetypeRow {
 /// Attempting to use an archetype ID on a world that it wasn't sourced from will
 /// not return the archetype with the same components. The only exception to this is
 /// [`EMPTY`] which is guaranteed to be identical for all Worlds.
-///
-/// [`World`]: crate::world::World
-/// [`EMPTY`]: ArchetypeId::EMPTY
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash, PartialOrd, Ord)]
 // SAFETY: Must be repr(transparent) due to the safety requirements on EntityLocation
 #[repr(transparent)]
@@ -109,8 +94,6 @@ impl ArchetypeId {
     /// The plain value of this `ArchetypeId`.
     ///
     /// In engine, this is mostly used to store archetype ids in [`FixedBitSet`]s.
-    ///
-    /// [`FixedBitSet`]: fixedbitset::FixedBitSet
     #[inline]
     pub fn index(self) -> usize {
         self.0 as usize
@@ -202,8 +185,6 @@ impl BundleComponentStatus for SpawnBundleStatus {
 /// not to be a result of adding or removing that bundle, but rather that
 /// operation that has moved an entity along that edge has not been performed
 /// yet.
-///
-/// [`World`]: crate::world::World
 #[derive(Default)]
 pub struct Edges {
     insert_bundle: SparseArray<BundleId, ArchetypeAfterBundleInsert>,
@@ -333,8 +314,6 @@ impl ArchetypeEntity {
     }
 
     /// The row in the [`Table`] where the entity's components are stored.
-    ///
-    /// [`Table`]: crate::storage::Table
     #[inline]
     pub const fn table_row(&self) -> TableRow {
         self.table_row
@@ -351,8 +330,6 @@ pub(crate) struct ArchetypeSwapRemoveResult {
 }
 
 /// Internal metadata for a [`Component`] within a given [`Archetype`].
-///
-/// [`Component`]: crate::component::Component
 struct ArchetypeComponentInfo {
     storage_type: StorageType,
 }
@@ -379,9 +356,6 @@ bitflags::bitflags! {
 /// Metadata for a single archetype within a [`World`].
 ///
 /// For more information, see the *[module level documentation]*.
-///
-/// [`World`]: crate::world::World
-/// [module level documentation]: crate::archetype
 pub struct Archetype {
     id: ArchetypeId,
     table_id: TableId,
@@ -406,7 +380,7 @@ impl Archetype {
         let (min_sparse, _) = sparse_set_components.size_hint();
         let mut flags = ArchetypeFlags::empty();
         let mut archetype_components = SparseSet::with_capacity(min_table + min_sparse);
-        for (idx, component_id) in table_components.enumerate() {
+        for component_id in table_components {
             // SAFETY: We are creating an archetype that includes this component so it must exist
             let info = unsafe { components.get_info_unchecked(component_id) };
             info.update_archetype_flags(&mut flags);
@@ -417,13 +391,7 @@ impl Archetype {
                     storage_type: StorageType::Table,
                 },
             );
-            // NOTE: the `table_components` are sorted AND they were inserted in the `Table` in the same
-            // sorted order, so the index of the `Column` in the `Table` is the same as the index of the
-            // component in the `table_components` vector
-            component_index
-                .entry(component_id)
-                .or_default()
-                .insert(id, ArchetypeRecord { column: Some(idx) });
+            component_index.push(component_id, id);
         }
 
         for component_id in sparse_set_components {
@@ -437,10 +405,7 @@ impl Archetype {
                     storage_type: StorageType::SparseSet,
                 },
             );
-            component_index
-                .entry(component_id)
-                .or_default()
-                .insert(id, ArchetypeRecord { column: None });
+            component_index.push(component_id, id);
         }
         Self {
             id,
@@ -465,8 +430,6 @@ impl Archetype {
     }
 
     /// Fetches the archetype's [`Table`] ID.
-    ///
-    /// [`Table`]: crate::storage::Table
     #[inline]
     pub fn table_id(&self) -> TableId {
         self.table_id
@@ -478,32 +441,9 @@ impl Archetype {
         &self.entities
     }
 
-    /// Fetches the entities contained in this archetype.
-    #[inline]
-    pub fn entities_with_location(&self) -> impl Iterator<Item = (Entity, EntityLocation)> {
-        self.entities.iter().enumerate().map(
-            |(archetype_row, &ArchetypeEntity { entity, table_row })| {
-                (
-                    entity,
-                    EntityLocation {
-                        archetype_id: self.id,
-                        // SAFETY: The entities in the archetype must be unique and there are never more than u32::MAX entities.
-                        archetype_row: unsafe {
-                            ArchetypeRow::new(NonMaxU32::new_unchecked(archetype_row as u32))
-                        },
-                        table_id: self.table_id,
-                        table_row,
-                    },
-                )
-            },
-        )
-    }
-
     /// Gets an iterator of all of the components stored in [`Table`]s.
     ///
     /// All of the IDs are unique.
-    ///
-    /// [`Table`]: crate::storage::Table
     #[inline]
     pub fn table_components(&self) -> impl Iterator<Item = ComponentId> + '_ {
         self.components
@@ -515,8 +455,6 @@ impl Archetype {
     /// Gets an iterator of all of the components stored in [`ComponentSparseSet`]s.
     ///
     /// All of the IDs are unique.
-    ///
-    /// [`ComponentSparseSet`]: crate::storage::ComponentSparseSet
     #[inline]
     pub fn sparse_set_components(&self) -> impl Iterator<Item = ComponentId> + '_ {
         self.components
@@ -557,9 +495,6 @@ impl Archetype {
 
     /// Updates if the components for the entity at `index` can be found
     /// in the corresponding table.
-    ///
-    /// # Panics
-    /// This function will panic if `index >= self.len()`.
     #[inline]
     pub(crate) fn set_entity_table_row(&mut self, row: ArchetypeRow, table_row: TableRow) {
         self.entities[row.index()].table_row = table_row;
@@ -590,9 +525,6 @@ impl Archetype {
 
     /// Removes the entity at `row` by swapping it out. Returns the table row the entity is stored
     /// in.
-    ///
-    /// # Panics
-    /// This function will panic if `row >= self.entities.len()`
     #[inline]
     pub(crate) fn swap_remove(&mut self, row: ArchetypeRow) -> ArchetypeSwapRemoveResult {
         let is_last = row.index() == self.entities.len() - 1;
@@ -673,40 +605,30 @@ impl Archetype {
     }
 
     /// Returns true if any of the components in this archetype have at least one [`Add`] observer
-    ///
-    /// [`Add`]: crate::lifecycle::Add
     #[inline]
     pub fn has_add_observer(&self) -> bool {
         self.flags().contains(ArchetypeFlags::ON_ADD_OBSERVER)
     }
 
     /// Returns true if any of the components in this archetype have at least one [`Insert`] observer
-    ///
-    /// [`Insert`]: crate::lifecycle::Insert
     #[inline]
     pub fn has_insert_observer(&self) -> bool {
         self.flags().contains(ArchetypeFlags::ON_INSERT_OBSERVER)
     }
 
     /// Returns true if any of the components in this archetype have at least one [`Discard`] observer
-    ///
-    /// [`Discard`]: crate::lifecycle::Discard
     #[inline]
     pub fn has_discard_observer(&self) -> bool {
         self.flags().contains(ArchetypeFlags::ON_DISCARD_OBSERVER)
     }
 
     /// Returns true if any of the components in this archetype have at least one [`Remove`] observer
-    ///
-    /// [`Remove`]: crate::lifecycle::Remove
     #[inline]
     pub fn has_remove_observer(&self) -> bool {
         self.flags().contains(ArchetypeFlags::ON_REMOVE_OBSERVER)
     }
 
     /// Returns true if any of the components in this archetype have at least one [`Despawn`] observer
-    ///
-    /// [`Despawn`]: crate::lifecycle::Despawn
     #[inline]
     pub fn has_despawn_observer(&self) -> bool {
         self.flags().contains(ArchetypeFlags::ON_DESPAWN_OBSERVER)
@@ -734,33 +656,37 @@ struct ArchetypeComponents {
     sparse_set_components: Box<[ComponentId]>,
 }
 
-/// Maps a [`ComponentId`] to the list of [`Archetypes`]([`Archetype`]) that contain the [`Component`](crate::component::Component),
-/// along with an [`ArchetypeRecord`] which contains some metadata about how the component is stored in the archetype.
-pub type ComponentIndex = HashMap<ComponentId, HashMap<ArchetypeId, ArchetypeRecord>>;
+/// Maps a [`ComponentId`] to the [`ArchetypeId`]s (ascending) of the [`Archetypes`]([`Archetype`]) that contain the
+/// [`Component`](crate::component::Component). Dense, indexed by [`ComponentId`].
+#[derive(Default)]
+pub struct ComponentIndex(Vec<Vec<ArchetypeId>>);
+
+impl ComponentIndex {
+    /// The archetypes that contain `component_id`, in ascending order; empty if none does.
+    #[inline]
+    pub fn get(&self, component_id: ComponentId) -> &[ArchetypeId] {
+        self.0.get(component_id.index()).map_or(&[], Vec::as_slice)
+    }
+
+    /// Records that the archetype `id` (the newest one, so ascending order holds) contains `component_id`.
+    fn push(&mut self, component_id: ComponentId, id: ArchetypeId) {
+        let index = component_id.index();
+        if index >= self.0.len() {
+            self.0.resize_with(index + 1, Vec::new);
+        }
+        self.0[index].push(id);
+    }
+}
 
 /// The backing store of all [`Archetype`]s within a [`World`].
 ///
 /// For more information, see the *[module level documentation]*.
-///
-/// [`World`]: crate::world::World
-/// [module level documentation]: crate::archetype
 pub struct Archetypes {
     pub(crate) archetypes: Vec<Archetype>,
     /// find the archetype id by the archetype's components
     by_components: HashMap<ArchetypeComponents, ArchetypeId>,
     /// find all the archetypes that contain a component
     pub(crate) by_component: ComponentIndex,
-}
-
-/// Metadata about how a component is stored in an [`Archetype`].
-pub struct ArchetypeRecord {
-    /// Index of the component in the archetype's [`Table`](crate::storage::Table),
-    /// or None if the component is a sparse set component.
-    #[expect(
-        dead_code,
-        reason = "Recorded for every component of the archetype but not read yet."
-    )]
-    pub(crate) column: Option<usize>,
 }
 
 impl Archetypes {
@@ -804,13 +730,11 @@ impl Archetypes {
         self.archetypes.len()
     }
 
-    /// Fetches an immutable reference to the archetype without any components.
-    ///
-    /// Shorthand for `archetypes.get(ArchetypeId::EMPTY).unwrap()`
+    /// Every archetype; for the game's session census.
+    #[cfg(feature = "debug")]
     #[inline]
-    pub fn empty(&self) -> &Archetype {
-        // SAFETY: empty archetype always exists
-        unsafe { self.archetypes.get_unchecked(ArchetypeId::EMPTY.index()) }
+    pub fn iter(&self) -> impl Iterator<Item = &Archetype> {
+        self.archetypes.iter()
     }
 
     /// Fetches a mutable reference to the archetype without any components.
@@ -857,12 +781,6 @@ impl Archetypes {
             };
             (archetype_a, Some(archetype_b))
         }
-    }
-
-    /// Returns a read-only iterator over all archetypes.
-    #[inline]
-    pub fn iter(&self) -> impl Iterator<Item = &Archetype> {
-        self.archetypes.iter()
     }
 
     /// Gets the archetype id matching the given inputs or inserts a new one if it doesn't exist.
@@ -931,15 +849,11 @@ impl Archetypes {
         flags: ArchetypeFlags,
         set: bool,
     ) {
-        if let Some(archetypes) = self.by_component.get(&component_id) {
-            for archetype_id in archetypes.keys() {
-                // SAFETY: the component index only contains valid archetype ids
-                self.archetypes
-                    .get_mut(archetype_id.index())
-                    .unwrap()
-                    .flags
-                    .set(flags, set);
-            }
+        for archetype_id in self.by_component.get(component_id) {
+            // SAFETY: the component index only contains valid archetype ids
+            unsafe { self.archetypes.get_unchecked_mut(archetype_id.index()) }
+                .flags
+                .set(flags, set);
         }
     }
 }

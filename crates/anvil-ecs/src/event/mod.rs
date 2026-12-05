@@ -22,20 +22,7 @@ use core::marker::PhantomData;
 ///
 /// Then, we add an [`Observer`](crate::observer::Observer) to watch for this event type:
 ///
-/// Finally, we trigger the event by calling [`World::trigger`](World::trigger):
-///
-/// # Triggers
-///
-/// Every [`Event`] has an associated [`Trigger`] implementation (set via [`Event::Trigger`]), which defines which observers will run,
-/// what data will be passed to them, and the order they will be run in. Unless you are an internals developer or you have very specific
-/// needs, you don't need to worry too much about [`Trigger`]. When you derive [`Event`] (or a more specific event trait like [`EntityEvent`]),
-/// a [`Trigger`] will be provided for you.
-///
-/// The [`Event`] derive defaults [`Event::Trigger`] to [`GlobalTrigger`], which will run all observers that watch for the [`Event`].
-///
-/// # Entity Events
-///
-/// For events that "target" a specific [`Entity`], see [`EntityEvent`].
+/// Finally, we trigger the event by calling [`World::trigger`](World::trigger).
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not an `Event`",
     label = "invalid `Event`",
@@ -58,13 +45,6 @@ pub trait Event: Send + Sync + Sized + 'static {
 /// - [`Discard`]
 /// - [`Remove`]
 /// - [`Despawn`]
-///
-/// [`Observer`]: crate::observer::Observer
-/// [`Add`]: crate::lifecycle::Add
-/// [`Insert`]: crate::lifecycle::Insert
-/// [`Discard`]: crate::lifecycle::Discard
-/// [`Remove`]: crate::lifecycle::Remove
-/// [`Despawn`]: crate::lifecycle::Despawn
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not an `Event` or `EventPattern`",
     label = "invalid `EventPattern`",
@@ -94,37 +74,7 @@ impl<E: Event> EventPattern for E {
 ///
 /// The [`EntityEvent::event_target`] can also be manually set using the `#[event_target]` field attribute:
 ///
-/// You may also use any type which implements [`ContainsEntity`](crate::entity::ContainsEntity) as the event target:
-///
-/// ## Trigger Behavior
-///
-/// When derived, [`EntityEvent`] defaults to setting [`Event::Trigger`] to [`EntityTrigger`], which will run all normal "untargeted"
-/// observers added via [`World::add_observer`], just like a default [`Event`] would (see the example above).
-///
-/// However it will _also_ run all observers that watch _specific_ entities, which enables you to assign entity-specific logic:
-///
-/// ## Naming and Usage Conventions
-///
-/// In most cases, it is recommended to use a named struct field for the "event target" entity, and to use
-/// a name that is descriptive as possible, as this makes events easier to understand and read.
-///
-/// For events with only one [`Entity`] field, `entity` is often a reasonable name. But if there are multiple
-/// [`Entity`] fields, it is often a good idea to use a more descriptive name.
-///
-/// It is also generally recommended to _consume_ "event target" entities directly via their named field, as this
-/// can make the context clearer, allows for more specific documentation hints in IDEs, and it generally reads better.
-///
-/// ## Manually spawning [`EntityEvent`] observers
-///
-/// Entity-specific observer logic is added by spawning an [`Observer`] directly and manually watching the entity:
-///
-/// Note that the [`Observer`] component is not added to the entity it is observing. Observers should always be their own entities, as there
-/// can be multiple observers of the same entity!
-///
-/// You can call [`Observer::watch_entity`] more than once to watch multiple entities with the same [`Observer`].
-///
-/// [`Observer`]: crate::observer::Observer
-/// [`Observer::watch_entity`]: crate::observer::Observer::watch_entity
+/// You may also use any type which implements [`ContainsEntity`](crate::entity::ContainsEntity) as the event target.
 pub trait EntityEvent: Event {
     /// The [`Entity`] "target" of this [`EntityEvent`]. When triggered, this will run observers that watch for this specific entity.
     fn event_target(&self) -> Entity;
@@ -161,30 +111,5 @@ struct EventWrapperComponent<E: Event>(PhantomData<E>);
 ///
 /// For dynamic events not backed by a Rust type, create an `EventKey` from
 /// a [`ComponentId`] using [`EventKey::new`].
-///
-/// [observers]: crate::observer
 #[derive(Debug, Copy, Clone, Hash, Ord, PartialOrd, Eq, PartialEq)]
 pub struct EventKey(pub(crate) ComponentId);
-
-impl EventKey {
-    /// Creates a new [`EventKey`] from a [`ComponentId`].
-    ///
-    /// Useful for dynamic events not backed by a Rust type.
-    ///
-    /// # Safety
-    ///
-    /// The caller must ensure that `component_id` was registered for use as
-    /// an event.
-    /// Using an unrelated [`ComponentId`] may cause observers to receive
-    /// data with an unexpected layout.
-    #[inline]
-    pub const unsafe fn new(component_id: ComponentId) -> Self {
-        Self(component_id)
-    }
-
-    /// Returns the underlying [`ComponentId`] for this event key.
-    #[inline]
-    pub const fn component_id(self) -> ComponentId {
-        self.0
-    }
-}

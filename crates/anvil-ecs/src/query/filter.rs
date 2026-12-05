@@ -1,9 +1,9 @@
 use crate::{
     archetype::Archetype,
     change_detection::Tick,
-    component::{Component, ComponentId, Components, StorageType},
+    component::{Component, ComponentId, StorageType},
     entity::Entity,
-    query::{DebugCheckedUnwrap, FilteredAccess, FilteredAccessSet, StorageSwitch, WorldQuery},
+    query::{DebugCheckedUnwrap, FilteredAccess, StorageSwitch, WorldQuery},
     storage::{ComponentSparseSet, Table, TableRow},
     world::{World, unsafe_world_cell::UnsafeWorldCell},
 };
@@ -12,69 +12,29 @@ use anvil_utils::prelude::DebugName;
 use core::{cell::UnsafeCell, marker::PhantomData};
 use variadics_please::all_tuples;
 
-/// Types that filter the results of a [`Query`].
-///
-/// There are many types that natively implement this trait:
-/// - **Component filters.**
-///   [`With`] and [`Without`] filters can be applied to check if the queried entity does or does not contain a particular component.
-/// - **Change detection filters.**
-///   [`Added`] and [`Changed`] filters can be applied to detect component changes to an entity.
-/// - **Spawned filter.**
-///   `Spawned` filter can be applied to check if the queried entity was spawned recently.
-/// - **`QueryFilter` tuples.**
-///   If every element of a tuple implements `QueryFilter`, then the tuple itself also implements the same trait.
-///   This enables a single `Query` to filter over multiple conditions.
-///   Due to the current lack of variadic generics in Rust, the trait has been implemented for tuples from 0 to 15 elements,
-///   but nesting of tuples allows infinite `QueryFilter`s.
-/// - **Filter disjunction operator.**
-///   By default, tuples compose query filters in such a way that all conditions must be satisfied to generate a query item for a given entity.
-///   Wrapping a tuple inside an [`Or`] operator will relax the requirement to just one condition.
-///
-/// Implementing the trait manually can allow for a fundamentally new type of behavior.
-///
-/// Query design can be easily structured by deriving `QueryFilter` for custom types.
-/// Despite the added complexity, this approach has several advantages over using `QueryFilter` tuples.
-/// The most relevant improvements are:
-///
-/// - Reusability across multiple systems.
-/// - Filters can be composed together to create a more complex filter.
-///
-/// This trait can only be derived for structs if each field also implements `QueryFilter`.
-///
-/// [`Query`]: crate::system::Query
+/// Types that filter the results of a [`Query`](crate::system::Query): [`With`], [`Without`], [`Added`], [`Changed`],
+/// [`Or`] and tuples of filters (all must match).
 ///
 /// # Safety
 ///
 /// The [`WorldQuery`] implementation must not take any mutable access.
-/// This is the same safety requirement as [`ReadOnlyQueryData`](crate::query::ReadOnlyQueryData).
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a valid `Query` filter",
     label = "invalid `Query` filter",
     note = "a `QueryFilter` typically uses a combination of `With<T>` and `Without<T>` statements"
 )]
 pub unsafe trait QueryFilter: WorldQuery {
-    /// Returns true if (and only if) this Filter relies strictly on archetypes to limit which
-    /// components are accessed by the Query.
-    ///
-    /// This enables optimizations for [`QueryIter`](`crate::query::QueryIter`) that rely on knowing exactly how
-    /// many elements are being iterated (such as `Iterator::collect()`).
-    ///
-    /// If this is `true`, then [`QueryFilter::filter_fetch`] must always return true.
+    /// True if (and only if) this filter relies strictly on archetypes; then [`QueryFilter::filter_fetch`] always
+    /// returns true and a [`QueryIter`](crate::query::QueryIter) knows its exact length.
     const IS_ARCHETYPAL: bool;
 
-    /// Returns true if the provided [`Entity`] and [`TableRow`] should be included in the query results.
-    /// If false, the entity will be skipped.
-    ///
-    /// Note that this is called after already restricting the matched [`Table`]s and [`Archetype`]s to the
-    /// ones that are compatible with the Filter's access.
-    ///
-    /// Implementors of this method will generally either have a trivial `true` body (required for archetypal filters),
-    /// or access the necessary data within this function to make the final decision on filter inclusion.
+    /// Returns true if the entity should be included in the query results, after the matched tables and
+    /// archetypes were already restricted by the filter's access.
     ///
     /// # Safety
     ///
-    /// Must always be called _after_ [`WorldQuery::set_table`] or [`WorldQuery::set_archetype`]. `entity` and
-    /// `table_row` must be in the range of the current table and archetype.
+    /// Must be called after [`WorldQuery::set_table`] / [`WorldQuery::set_archetype`], with an `entity` and
+    /// `table_row` in the current table and archetype.
     unsafe fn filter_fetch(
         state: &Self::State,
         fetch: &mut Self::Fetch<'_>,
@@ -83,12 +43,7 @@ pub unsafe trait QueryFilter: WorldQuery {
     ) -> bool;
 }
 
-/// Filter that selects entities with a component `T`.
-///
-/// This can be used in a [`Query`](crate::system::Query) if entities are required to have the
-/// component `T` but you don't actually care about components value.
-///
-/// This is the negation of [`Without`].
+/// Selects entities with a component `T`.
 pub struct With<T>(PhantomData<T>);
 
 // SAFETY:
@@ -99,8 +54,6 @@ pub struct With<T>(PhantomData<T>);
 unsafe impl<T: Component> WorldQuery for With<T> {
     type Fetch<'w> = ();
     type State = ComponentId;
-
-    fn shrink_fetch<'wlong: 'wshort, 'wshort>(_: Self::Fetch<'wlong>) -> Self::Fetch<'wshort> {}
 
     #[inline]
     unsafe fn init_fetch(
@@ -135,20 +88,8 @@ unsafe impl<T: Component> WorldQuery for With<T> {
         access.and_with(id);
     }
 
-    fn init_nested_access(
-        _state: &Self::State,
-        _system_name: Option<&str>,
-        _component_access_set: &mut FilteredAccessSet,
-        _world: UnsafeWorldCell,
-    ) {
-    }
-
     fn init_state(world: &mut World) -> ComponentId {
         world.register_component::<T>()
-    }
-
-    fn get_state(components: &Components) -> Option<Self::State> {
-        components.component_id::<T>()
     }
 
     fn matches_component_set(
@@ -157,8 +98,6 @@ unsafe impl<T: Component> WorldQuery for With<T> {
     ) -> bool {
         set_contains_id(id)
     }
-
-    fn update_archetypes(_state: &mut Self::State, _world: UnsafeWorldCell) {}
 }
 
 // SAFETY: WorldQuery impl performs no access at all
@@ -176,9 +115,7 @@ unsafe impl<T: Component> QueryFilter for With<T> {
     }
 }
 
-/// Filter that selects entities without a component `T`.
-///
-/// This is the negation of [`With`].
+/// Selects entities without a component `T`.
 pub struct Without<T>(PhantomData<T>);
 
 // SAFETY:
@@ -189,8 +126,6 @@ pub struct Without<T>(PhantomData<T>);
 unsafe impl<T: Component> WorldQuery for Without<T> {
     type Fetch<'w> = ();
     type State = ComponentId;
-
-    fn shrink_fetch<'wlong: 'wshort, 'wshort>(_: Self::Fetch<'wlong>) -> Self::Fetch<'wshort> {}
 
     #[inline]
     unsafe fn init_fetch(
@@ -225,20 +160,8 @@ unsafe impl<T: Component> WorldQuery for Without<T> {
         access.and_without(id);
     }
 
-    fn init_nested_access(
-        _state: &Self::State,
-        _system_name: Option<&str>,
-        _component_access_set: &mut FilteredAccessSet,
-        _world: UnsafeWorldCell,
-    ) {
-    }
-
     fn init_state(world: &mut World) -> ComponentId {
         world.register_component::<T>()
-    }
-
-    fn get_state(components: &Components) -> Option<Self::State> {
-        components.component_id::<T>()
     }
 
     fn matches_component_set(
@@ -247,8 +170,6 @@ unsafe impl<T: Component> WorldQuery for Without<T> {
     ) -> bool {
         !set_contains_id(id)
     }
-
-    fn update_archetypes(_state: &mut Self::State, _world: UnsafeWorldCell) {}
 }
 
 // SAFETY: WorldQuery impl performs no access at all
@@ -266,13 +187,7 @@ unsafe impl<T: Component> QueryFilter for Without<T> {
     }
 }
 
-/// A filter that tests if any of the given filters apply.
-///
-/// This is useful for example if a system with multiple components in a query only wants to run
-/// when one or more of the components have changed.
-///
-/// The `And` equivalent to this filter is a [`prim@tuple`] testing that all the contained filters
-/// apply instead.
+/// Matches if any of the given filters apply (a tuple of filters requires all of them).
 pub struct Or<T>(PhantomData<T>);
 
 #[doc(hidden)]
@@ -293,10 +208,6 @@ impl<T: WorldQuery> Clone for OrFetch<'_, T> {
 macro_rules! impl_or_query_filter {
     ($(#[$meta:meta])* $(($filter: ident, $state: ident)),*) => {
         $(#[$meta])*
-        #[expect(
-            clippy::allow_attributes,
-            reason = "This is a tuple-related macro; as such the lints below may not always apply."
-        )]
         #[allow(
             non_snake_case,
             reason = "The names of some variables are provided by the macro's caller, not by us."
@@ -317,16 +228,6 @@ macro_rules! impl_or_query_filter {
         unsafe impl<$($filter: QueryFilter),*> WorldQuery for Or<($($filter,)*)> {
             type Fetch<'w> = ($(OrFetch<'w, $filter>,)*);
             type State = ($($filter::State,)*);
-
-            fn shrink_fetch<'wlong: 'wshort, 'wshort>(fetch: Self::Fetch<'wlong>) -> Self::Fetch<'wshort> {
-                let ($($filter,)*) = fetch;
-                ($(
-                    OrFetch {
-                        fetch: $filter::shrink_fetch($filter.fetch),
-                        matches: $filter.matches
-                    },
-                )*)
-            }
 
             const IS_DENSE: bool = true $(&& $filter::IS_DENSE)*;
 
@@ -403,22 +304,8 @@ macro_rules! impl_or_query_filter {
                 *access = new_access;
             }
 
-            fn init_nested_access(
-                state: &Self::State,
-                _system_name: Option<&str>,
-                _component_access_set: &mut FilteredAccessSet,
-                _world: UnsafeWorldCell,
-            ) {
-                let ($($state,)*) = state;
-                $($filter::init_nested_access($state, _system_name, _component_access_set, _world);)*
-            }
-
             fn init_state(world: &mut World) -> Self::State {
                 ($($filter::init_state(world),)*)
-            }
-
-            fn get_state(components: &Components) -> Option<Self::State> {
-                Some(($($filter::get_state(components)?,)*))
             }
 
             fn matches_component_set(state: &Self::State, set_contains_id: &impl Fn(ComponentId) -> bool) -> bool {
@@ -426,16 +313,8 @@ macro_rules! impl_or_query_filter {
                 false $(|| $filter::matches_component_set($filter, set_contains_id))*
             }
 
-            fn update_archetypes(state: &mut Self::State, _world: UnsafeWorldCell) {
-                let ($($filter,)*) = state;
-                $($filter::update_archetypes($filter, _world);)*
-            }
         }
 
-        #[expect(
-            clippy::allow_attributes,
-            reason = "This is a tuple-related macro; as such the lints below may not always apply."
-        )]
         #[allow(
             non_snake_case,
             reason = "The names of some variables are provided by the macro's caller, not by us."
@@ -474,10 +353,6 @@ macro_rules! impl_or_query_filter {
 
 macro_rules! impl_tuple_query_filter {
     ($(#[$meta:meta])* $(($name: ident, $state: ident)),*) => {
-        #[expect(
-            clippy::allow_attributes,
-            reason = "This is a tuple-related macro; as such the lints below may not always apply."
-        )]
         #[allow(
             non_snake_case,
             reason = "The names of some variables are provided by the macro's caller, not by us."
@@ -510,28 +385,8 @@ macro_rules! impl_tuple_query_filter {
 all_tuples!(impl_tuple_query_filter, 0, 15, F, S);
 all_tuples!(impl_or_query_filter, 0, 15, F, S);
 
-/// A filter on a component that only retains results the first time after they have been added.
-///
-/// A common use for this filter is one-time initialization.
-///
-/// To retain all results without filtering but still check whether they were added after the
-/// system last ran, use [`Ref<T>`](crate::change_detection::Ref).
-///
-/// **Note** that this includes changes that happened before the first time this `Query` was run.
-///
-/// # Deferred
-///
-/// Note, that entity modifications issued with [`Commands`](crate::system::Commands)
-/// are visible only after deferred operations are applied, typically after the system
-/// that queued them.
-///
-/// # Time complexity
-///
-/// `Added` is not [`ArchetypeFilter`], which practically means that
-/// if the query (with `T` component filter) matches a million entities,
-/// `Added<T>` filter will iterate over all of them even if none of them were just added.
-///
-/// For example, these two systems are roughly equivalent in terms of performance:
+/// Retains results only the first time after the component `T` was added (also changes made before the query
+/// first ran). Not an [`ArchetypeFilter`]: it visits every entity matching `T`.
 pub struct Added<T>(PhantomData<T>);
 
 #[doc(hidden)]
@@ -566,10 +421,6 @@ impl<T: Component> Clone for AddedFetch<'_, T> {
 unsafe impl<T: Component> WorldQuery for Added<T> {
     type Fetch<'w> = AddedFetch<'w, T>;
     type State = ComponentId;
-
-    fn shrink_fetch<'wlong: 'wshort, 'wshort>(fetch: Self::Fetch<'wlong>) -> Self::Fetch<'wshort> {
-        fetch
-    }
 
     #[inline]
     unsafe fn init_fetch<'w, 's>(
@@ -636,27 +487,15 @@ unsafe impl<T: Component> WorldQuery for Added<T> {
     fn update_component_access(&id: &ComponentId, access: &mut FilteredAccess) {
         if access.access().has_write(id) {
             panic!(
-                "$state_name<{}> conflicts with a previous access in this query. Shared access cannot coincide with exclusive access.",
+                "Added<{}> conflicts with a previous access in this query. Shared access cannot coincide with exclusive access.",
                 DebugName::type_name::<T>()
             );
         }
         access.add_read(id);
     }
 
-    fn init_nested_access(
-        _state: &Self::State,
-        _system_name: Option<&str>,
-        _component_access_set: &mut FilteredAccessSet,
-        _world: UnsafeWorldCell,
-    ) {
-    }
-
     fn init_state(world: &mut World) -> ComponentId {
         world.register_component::<T>()
-    }
-
-    fn get_state(components: &Components) -> Option<ComponentId> {
-        components.component_id::<T>()
     }
 
     fn matches_component_set(
@@ -665,8 +504,6 @@ unsafe impl<T: Component> WorldQuery for Added<T> {
     ) -> bool {
         set_contains_id(id)
     }
-
-    fn update_archetypes(_state: &mut Self::State, _world: UnsafeWorldCell) {}
 }
 
 // SAFETY: WorldQuery impl performs only read access on ticks
@@ -704,31 +541,8 @@ unsafe impl<T: Component> QueryFilter for Added<T> {
     }
 }
 
-/// A filter on a component that only retains results the first time after they have been added or mutably dereferenced.
-///
-/// A common use for this filter is avoiding redundant work when values have not changed.
-///
-/// **Note** that simply *mutably dereferencing* a component is considered a change (`DerefMut`).
-/// the engine does not compare components to their previous values.
-///
-/// To retain all results without filtering but still check whether they were changed after the
-/// system last ran, use [`Ref<T>`](crate::change_detection::Ref).
-///
-/// **Note** that this includes changes that happened before the first time this `Query` was run.
-///
-/// # Deferred
-///
-/// Note, that entity modifications issued with [`Commands`](crate::system::Commands)
-/// (like entity creation or entity component addition or removal) are visible only
-/// after deferred operations are applied, typically after the system that queued them.
-///
-/// # Time complexity
-///
-/// `Changed` is not [`ArchetypeFilter`], which practically means that
-/// if query (with `T` component filter) matches million entities,
-/// `Changed<T>` filter will iterate over all of them even if none of them were changed.
-///
-/// For example, these two systems are roughly equivalent in terms of performance:
+/// Retains results only the first time after the component `T` was added or mutably dereferenced (also changes
+/// made before the query first ran). Not an [`ArchetypeFilter`]: it visits every entity matching `T`.
 pub struct Changed<T>(PhantomData<T>);
 
 #[doc(hidden)]
@@ -761,10 +575,6 @@ impl<T: Component> Clone for ChangedFetch<'_, T> {
 unsafe impl<T: Component> WorldQuery for Changed<T> {
     type Fetch<'w> = ChangedFetch<'w, T>;
     type State = ComponentId;
-
-    fn shrink_fetch<'wlong: 'wshort, 'wshort>(fetch: Self::Fetch<'wlong>) -> Self::Fetch<'wshort> {
-        fetch
-    }
 
     #[inline]
     unsafe fn init_fetch<'w, 's>(
@@ -831,27 +641,15 @@ unsafe impl<T: Component> WorldQuery for Changed<T> {
     fn update_component_access(&id: &ComponentId, access: &mut FilteredAccess) {
         if access.access().has_write(id) {
             panic!(
-                "$state_name<{}> conflicts with a previous access in this query. Shared access cannot coincide with exclusive access.",
+                "Changed<{}> conflicts with a previous access in this query. Shared access cannot coincide with exclusive access.",
                 DebugName::type_name::<T>()
             );
         }
         access.add_read(id);
     }
 
-    fn init_nested_access(
-        _state: &Self::State,
-        _system_name: Option<&str>,
-        _component_access_set: &mut FilteredAccessSet,
-        _world: UnsafeWorldCell,
-    ) {
-    }
-
     fn init_state(world: &mut World) -> ComponentId {
         world.register_component::<T>()
-    }
-
-    fn get_state(components: &Components) -> Option<ComponentId> {
-        components.component_id::<T>()
     }
 
     fn matches_component_set(
@@ -860,8 +658,6 @@ unsafe impl<T: Component> WorldQuery for Changed<T> {
     ) -> bool {
         set_contains_id(id)
     }
-
-    fn update_archetypes(_state: &mut Self::State, _world: UnsafeWorldCell) {}
 }
 
 // SAFETY: WorldQuery impl performs only read access on ticks
@@ -900,19 +696,8 @@ unsafe impl<T: Component> QueryFilter for Changed<T> {
     }
 }
 
-/// A marker trait to indicate that the filter works at an archetype level.
-///
-/// This is needed to:
-/// - implement [`ExactSizeIterator`] for [`QueryIter`](crate::query::QueryIter) that contains archetype-level filters.
-/// - ensure table filtering for `QueryContiguousIter`.
-///
-/// The trait must only be implemented for filters where its corresponding [`QueryFilter::IS_ARCHETYPAL`]
-/// is [`prim@true`]. As such, only the [`With`] and [`Without`] filters can implement the trait.
-/// [Tuples](prim@tuple) and [`Or`] filters are automatically implemented with the trait only if its containing types
-/// also implement the same trait.
-///
-/// [`Added`], [`Changed`] and `Spawned` work with entities, and therefore are not archetypal. As such
-/// they do not implement [`ArchetypeFilter`].
+/// Marker for filters whose [`QueryFilter::IS_ARCHETYPAL`] is true ([`With`], [`Without`], and tuples / [`Or`] of
+/// them); needed for [`ExactSizeIterator`] on [`QueryIter`](crate::query::QueryIter).
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a valid `Query` filter based on archetype information",
     label = "invalid `Query` filter",

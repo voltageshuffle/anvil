@@ -51,9 +51,12 @@ fn transformed(aabb: &Aabb, transform: &Affine3A) -> Aabb {
     let m = &transform.matrix3;
     Aabb {
         center: transform.transform_point3a(aabb.center),
-        half_extents: m.x_axis.abs() * Vec3A::splat(h.x)
-            + m.y_axis.abs() * Vec3A::splat(h.y)
-            + m.z_axis.abs() * Vec3A::splat(h.z),
+        half_extents: m.z_axis.abs().mul_add(
+            Vec3A::splat(h.z),
+            m.y_axis
+                .abs()
+                .mul_add(Vec3A::splat(h.y), m.x_axis.abs() * Vec3A::splat(h.x)),
+        ),
     }
 }
 
@@ -90,7 +93,7 @@ pub(crate) fn update_skinned_bounds(
                 lo = lo.min(world.min());
                 hi = hi.max(world.max());
             }
-            if lo.cmpgt(hi).any() {
+            if lo.any_gt(hi) {
                 return;
             }
             let world = Aabb {

@@ -37,7 +37,8 @@ struct Saved {
 
 struct State {
     hwnd: HWND,
-    sink: Option<*mut (dyn FnMut(Event) + 'static)>,
+    /// The live `pump` sink: its address and a monomorphised caller for it.
+    sink: Option<(*mut (), unsafe fn(*mut (), Event))>,
     queue: Vec<Event>,
     tracking: bool,
     /// Held mouse buttons, one bit each (capture is held while any is).
@@ -73,7 +74,7 @@ fn hiword(v: usize) -> u32 {
 unsafe fn emit(st: *mut State, ev: Event) {
     let sink = unsafe { (*st).sink };
     match sink {
-        Some(p) => unsafe { (*p)(ev) },
+        Some((data, call)) => unsafe { call(data, ev) },
         None => unsafe { (*st).queue.push(ev) },
     }
 }
@@ -697,13 +698,15 @@ impl Window {
         }
     }
 
-    pub fn pump(&mut self, timeout: Option<Duration>, sink: &mut dyn FnMut(Event)) {
+    pub fn pump<F: FnMut(Event)>(&mut self, timeout: Option<Duration>, sink: &mut F) {
         let st = self.state;
         unsafe {
-            let queued = core::mem::take(&mut (*st).queue);
-            for ev in queued {
+            // Nothing is queued while the sink runs, so the buffer keeps its allocation.
+            let mut queued = core::mem::take(&mut (*st).queue);
+            for ev in queued.drain(..) {
                 sink(ev);
             }
+            (*st).queue = queued;
             let zero = matches!(timeout, Some(d) if d.is_zero());
             if !zero {
                 let start = anvil_platform::time::Instant::now();
@@ -727,12 +730,11 @@ impl Window {
                     }
                 }
             }
+            unsafe fn call<F: FnMut(Event)>(data: *mut (), ev: Event) {
+                unsafe { (*data.cast::<F>())(ev) }
+            }
             // The pointer is valid only until this function returns, and `sink` is cleared before that.
-            let p: *mut (dyn FnMut(Event) + '_) = sink;
-            (*st).sink = Some(core::mem::transmute::<
-                *mut (dyn FnMut(Event) + '_),
-                *mut (dyn FnMut(Event) + 'static),
-            >(p));
+            (*st).sink = Some((core::ptr::from_mut(sink).cast(), call::<F>));
             let mut msg: MSG = zeroed();
             while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
                 TranslateMessage(&msg);

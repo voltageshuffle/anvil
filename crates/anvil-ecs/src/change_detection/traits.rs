@@ -1,16 +1,9 @@
-use crate::{change_detection::MaybeLocation, change_detection::Tick};
+use crate::change_detection::Tick;
 use alloc::borrow::ToOwned;
 use core::mem;
 
 /// Types that can read change detection information.
 /// This change detection is controlled by [`DetectChangesMut`] types such as [`ResMut`].
-///
-/// ## Example
-/// Using types that implement [`DetectChanges`], such as [`Res`], provide
-/// a way to query if a value has been mutated in another system.
-///
-/// [`Res`]: crate::change_detection::params::Res
-/// [`ResMut`]: crate::change_detection::params::ResMut
 pub trait DetectChanges {
     /// Returns `true` if this value was added after the system last ran.
     fn is_added(&self) -> bool;
@@ -47,28 +40,9 @@ pub trait DetectChanges {
 
     /// Returns the change tick of the last run of this system.
     fn last_run(&self) -> Tick;
-
-    /// The location that last caused this to change.
-    fn changed_by(&self) -> MaybeLocation;
 }
 
 /// Types that implement reliable change detection.
-///
-/// ## Example
-/// Using types that implement [`DetectChangesMut`], such as [`ResMut`], provide
-/// a way to query if a value has been mutated in another system.
-/// Normally change detection is triggered by either [`DerefMut`] or [`AsMut`], however
-/// it can be manually triggered via [`set_changed`](DetectChangesMut::set_changed).
-///
-/// To ensure that changes are only triggered when the value actually differs,
-/// check if the value would change before assignment, such as by checking that `new != old`.
-/// You must be *sure* that you are not mutably dereferencing in this process.
-///
-/// [`set_if_neq`](DetectChangesMut::set_if_neq) is a helper
-/// method for this common functionality.
-///
-/// [`ResMut`]: crate::change_detection::params::ResMut
-/// [`DerefMut`]: core::ops::DerefMut
 pub trait DetectChangesMut: DetectChanges {
     /// The type contained within this smart pointer
     ///
@@ -93,26 +67,13 @@ pub trait DetectChangesMut: DetectChanges {
     fn set_added(&mut self);
 
     /// Manually sets the change tick recording the time when this data was last mutated.
-    ///
-    /// # Warning
-    /// This is a complex and error-prone operation, primarily intended for use with rollback networking strategies.
-    /// If you merely want to flag this data as changed, use [`set_changed`](DetectChangesMut::set_changed) instead.
-    /// If you want to avoid triggering change detection, use [`bypass_change_detection`](DetectChangesMut::bypass_change_detection) instead.
     fn set_last_changed(&mut self, last_changed: Tick);
 
     /// Manually sets the added tick recording the time when this data was last added.
-    ///
-    /// # Warning
-    /// The caveats of [`set_last_changed`](DetectChangesMut::set_last_changed) apply. This modifies both the added and changed ticks together.
     fn set_last_added(&mut self, last_added: Tick);
 
     // NOTE: if you are changing the following comment also change the [`ContiguousMut::bypass_change_detection`] comment.
     /// Manually bypasses change detection, allowing you to mutate the underlying value without updating the change tick.
-    ///
-    /// # Warning
-    /// This is a risky operation, that can have unexpected consequences on any system relying on this code.
-    /// However, it can be an essential escape hatch when, for example,
-    /// you are trying to synchronize representations using change detection and need to avoid infinite recursion.
     fn bypass_change_detection(&mut self) -> &mut Self::Inner;
 
     /// Overwrites this smart pointer with the given value, if and only if `*self != value`.
@@ -128,13 +89,7 @@ pub trait DetectChangesMut: DetectChanges {
     /// [`ResMut::map_unchanged`] or [`NonSendMut::map_unchanged`] for an example
     ///
     /// If you need the previous value, use [`replace_if_neq`](DetectChangesMut::replace_if_neq).
-    ///
-    /// [`Mut::map_unchanged`]: crate::change_detection::params::Mut::map_unchanged
-    /// [`MutUntyped::map_unchanged`]: crate::change_detection::params::MutUntyped::map_unchanged
-    /// [`ResMut::map_unchanged`]: crate::change_detection::params::ResMut::map_unchanged
-    /// [`NonSendMut::map_unchanged`]: crate::change_detection::params::NonSendMut::map_unchanged
     #[inline]
-    #[track_caller]
     fn set_if_neq(&mut self, value: Self::Inner) -> bool
     where
         Self::Inner: Sized + PartialEq,
@@ -162,11 +117,6 @@ pub trait DetectChangesMut: DetectChanges {
     /// [`ResMut::map_unchanged`] or [`NonSendMut::map_unchanged`] for an example
     ///
     /// If you don't need the previous value, use [`set_if_neq`](DetectChangesMut::set_if_neq).
-    ///
-    /// [`Mut::map_unchanged`]: crate::change_detection::params::Mut::map_unchanged
-    /// [`MutUntyped::map_unchanged`]: crate::change_detection::params::MutUntyped::map_unchanged
-    /// [`ResMut::map_unchanged`]: crate::change_detection::params::ResMut::map_unchanged
-    /// [`NonSendMut::map_unchanged`]: crate::change_detection::params::NonSendMut::map_unchanged
     #[inline]
     #[must_use = "If you don't need to handle the previous value, use `set_if_neq` instead."]
     fn replace_if_neq(&mut self, value: Self::Inner) -> Option<Self::Inner>
@@ -250,11 +200,6 @@ macro_rules! change_detection_impl {
             fn last_run(&self) -> Tick {
                 self.ticks.last_run
             }
-
-            #[inline]
-            fn changed_by(&self) -> MaybeLocation {
-                self.ticks.changed_by.copied()
-            }
         }
 
         impl<$($generics),*: ?Sized $(+ $traits)?> Deref for $name<$($generics),*> {
@@ -283,42 +228,34 @@ macro_rules! change_detection_mut_impl {
             type Inner = $target;
 
             #[inline]
-            #[track_caller]
             fn set_changed(&mut self) {
                 *self.ticks.changed = self.ticks.this_run;
-                self.ticks.changed_by.assign(MaybeLocation::caller());
                 if let Some(summary_tick) = self.ticks.summary_tick {
                     summary_tick.set(self.ticks.this_run);
                 }
             }
 
             #[inline]
-            #[track_caller]
             fn set_added(&mut self) {
                 *self.ticks.changed = self.ticks.this_run;
                 *self.ticks.added = self.ticks.this_run;
-                self.ticks.changed_by.assign(MaybeLocation::caller());
                 if let Some(summary_tick) = self.ticks.summary_tick {
                     summary_tick.set(self.ticks.this_run);
                 }
             }
 
             #[inline]
-            #[track_caller]
             fn set_last_changed(&mut self, last_changed: Tick) {
                 *self.ticks.changed = last_changed;
-                self.ticks.changed_by.assign(MaybeLocation::caller());
                 if let Some(summary_tick) = self.ticks.summary_tick {
                     summary_tick.set(self.ticks.this_run);
                 }
             }
 
             #[inline]
-            #[track_caller]
             fn set_last_added(&mut self, last_added: Tick) {
                 *self.ticks.added = last_added;
                 *self.ticks.changed = last_added;
-                self.ticks.changed_by.assign(MaybeLocation::caller());
                 if let Some(summary_tick) = self.ticks.summary_tick {
                     summary_tick.set(self.ticks.this_run);
                 }
@@ -332,10 +269,8 @@ macro_rules! change_detection_mut_impl {
 
         impl<$($generics),* : ?Sized $(+ $traits)?> DerefMut for $name<$($generics),*> {
             #[inline]
-            #[track_caller]
             fn deref_mut(&mut self) -> &mut Self::Target {
                 self.set_changed();
-                self.ticks.changed_by.assign(MaybeLocation::caller());
                 self.value
             }
         }
@@ -372,7 +307,6 @@ macro_rules! impl_methods {
                     ticks: ComponentTicksMut {
                         added: self.ticks.added,
                         changed: self.ticks.changed,
-                        changed_by: self.ticks.changed_by.as_deref_mut(),
                         last_run: self.ticks.last_run,
                         this_run: self.ticks.this_run,
                         summary_tick: self.ticks.summary_tick,

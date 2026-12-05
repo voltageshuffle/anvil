@@ -1,5 +1,10 @@
 //! Hand-written Win32 declarations (x64: one calling convention, `extern "system"`). Only what the backend calls.
-#![allow(non_snake_case, non_camel_case_types, clippy::upper_case_acronyms)]
+#![allow(
+    non_snake_case,
+    non_camel_case_types,
+    clippy::upper_case_acronyms,
+    reason = "Win32 names as documented"
+)]
 
 use core::ffi::c_void;
 

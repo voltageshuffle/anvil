@@ -2,11 +2,10 @@ use anvil_ecs_macros::Event;
 use core::{
     cell::UnsafeCell,
     fmt::{self, Debug, Formatter},
-    panic::Location,
     sync::atomic::{AtomicU32, Ordering},
 };
 
-use crate::change_detection::{MAX_CHANGE_AGE, MaybeLocation};
+use crate::change_detection::MAX_CHANGE_AGE;
 
 /// A value that tracks when a system ran relative to other systems.
 /// This is used to power change detection.
@@ -35,12 +34,6 @@ impl Tick {
     #[inline]
     pub const fn get(self) -> u32 {
         self.tick
-    }
-
-    /// Sets the value of this change tick.
-    #[inline]
-    pub fn set(&mut self, tick: u32) {
-        self.tick = tick;
     }
 
     /// Returns `true` if this `Tick` occurred since the system's `last_run`.
@@ -137,15 +130,6 @@ impl Debug for AtomicTick {
 /// An [`Event`] that can be used to maintain [`Tick`]s in custom data structures, enabling to make
 /// use of the engine's periodic checks that clamps ticks to a certain range, preventing overflows and thus
 /// keeping methods like [`Tick::is_newer_than`] reliably return `false` for ticks that got too old.
-///
-/// # Example
-///
-/// Here a schedule is stored in a custom resource. This way the systems in it would not have their change
-/// ticks automatically updated via [`World::check_change_ticks`](crate::world::World::check_change_ticks),
-/// possibly causing `Tick`-related bugs on long-running apps.
-///
-/// To fix that, add an observer for this event that calls the schedule's
-/// [`Schedule::check_change_ticks`](anvil_ecs::schedule::Schedule::check_change_ticks).
 #[derive(Debug, Clone, Copy, Event)]
 pub struct CheckChangeTicks(pub(crate) Tick);
 
@@ -163,8 +147,6 @@ pub struct ComponentTickCells<'a> {
     pub added: &'a UnsafeCell<Tick>,
     /// The tick indicating the last time the value was modified.
     pub changed: &'a UnsafeCell<Tick>,
-    /// The calling location that last modified the value.
-    pub changed_by: MaybeLocation<&'a UnsafeCell<&'static Location<'static>>>,
     /// The summary tick for the column, if the component is dense and has a
     /// summary tick.
     pub summary_tick: Option<&'a AtomicTick>,
@@ -178,38 +160,4 @@ pub struct ComponentTicks {
 
     /// Tick recording the time this component or resource was most recently changed.
     pub changed: Tick,
-}
-
-impl ComponentTicks {
-    /// Returns `true` if the component or resource was added after the system last ran
-    /// (or the system is running for the first time).
-    #[inline]
-    pub fn is_added(&self, last_run: Tick, this_run: Tick) -> bool {
-        self.added.is_newer_than(last_run, this_run)
-    }
-
-    /// Returns `true` if the component or resource was added or mutably dereferenced after the system last ran
-    /// (or the system is running for the first time).
-    #[inline]
-    pub fn is_changed(&self, last_run: Tick, this_run: Tick) -> bool {
-        self.changed.is_newer_than(last_run, this_run)
-    }
-
-    /// Creates a new instance with the same change tick for `added` and `changed`.
-    pub fn new(change_tick: Tick) -> Self {
-        Self {
-            added: change_tick,
-            changed: change_tick,
-        }
-    }
-
-    /// Manually sets the change tick.
-    ///
-    /// This is normally done automatically via the [`DerefMut`](core::ops::DerefMut) implementation
-    /// on [`Mut<T>`](crate::change_detection::Mut), [`ResMut<T>`](crate::change_detection::ResMut), etc.
-    /// However, components and resources that make use of interior mutability might require manual updates.
-    #[inline]
-    pub fn set_changed(&mut self, change_tick: Tick) {
-        self.changed = change_tick;
-    }
 }

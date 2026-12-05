@@ -145,7 +145,6 @@ impl Device {
         }))
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn build_pipeline(
         &self,
         layout: vk::PipelineLayout,

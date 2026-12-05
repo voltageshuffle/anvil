@@ -19,12 +19,6 @@
 //! - no client-side decorations: Wayland never draws a title bar or asks for server-side ones;
 //! - Wayland pointer warping is unsupported ([`Platform::set_cursor_position`] returns an error).
 #![no_std]
-// An FFI layer: each unsafe block is one OS or library call whose contract is that library's documentation.
-#![allow(
-    clippy::undocumented_unsafe_blocks,
-    clippy::multiple_unsafe_ops_per_block
-)]
-
 extern crate alloc;
 
 use alloc::string::String;
@@ -136,8 +130,8 @@ impl TextBuf {
     }
 
     pub fn as_str(&self) -> &str {
-        // Only `new` writes the bytes, from a `&str` cut on a char boundary.
-        core::str::from_utf8(&self.bytes[..self.len as usize]).unwrap_or("")
+        // SAFETY: only `new` writes the bytes, from a `&str` cut on a char boundary.
+        unsafe { core::str::from_utf8_unchecked(self.bytes.get_unchecked(..self.len as usize)) }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -326,7 +320,7 @@ impl Platform {
 
     /// Waits up to `timeout` for events (`None` waits indefinitely, `Some(ZERO)` only drains), handing each to
     /// `sink`. A pending key repeat or the interrupt signal shortens the wait.
-    pub fn pump(&mut self, timeout: Option<Duration>, sink: &mut dyn FnMut(Event)) {
+    pub fn pump(&mut self, timeout: Option<Duration>, sink: &mut impl FnMut(Event)) {
         dispatch!(mut self, w => w.pump(timeout, sink))
     }
 

@@ -1,12 +1,22 @@
-//! Provides [`HashMap`] and [`HashSet`] from [`hashbrown`] with some customized defaults.
+//! `hashbrown` maps and sets defaulting to the deterministic [`FixedHasher`](crate::hash::FixedHasher), and [`AlignedVec`].
 //!
-//! Provides [`AlignedVec`] based on [rkyv::util::AlignedVec](https://github.com/rkyv/rkyv/blob/main/rkyv/src/util/alloc/aligned_vec.rs)'s implementation but the alignment can be set at runtime.
+//! The aliases have no `new()` / `with_capacity()` (hashbrown offers those only for its default hasher): use
+//! `default()` and `with_capacity_and_hasher(n, Default::default())`.
+
+use crate::hash::FixedHasher;
 
 pub use aligned_vec::AlignedVec;
-pub use hash_map::HashMap;
-pub use hash_set::HashSet;
-pub use hashbrown::Equivalent;
 
 pub mod aligned_vec;
-pub mod hash_map;
-pub mod hash_set;
+
+/// A [`hashbrown::HashMap`] hashing with [`FixedHasher`] unless told otherwise.
+pub type HashMap<K, V, S = FixedHasher> = hashbrown::HashMap<K, V, S>;
+
+/// A [`hashbrown::HashSet`] hashing with [`FixedHasher`] unless told otherwise.
+pub type HashSet<T, S = FixedHasher> = hashbrown::HashSet<T, S>;
+
+/// `hashbrown`'s map iterators and entries next to the [`HashMap`] alias.
+pub mod hash_map {
+    pub use super::HashMap;
+    pub use hashbrown::hash_map::{Entry, IntoIter, IntoKeys, Iter, IterMut, Keys};
+}

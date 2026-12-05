@@ -1,4 +1,4 @@
-use alloc::{format, string::String, vec::Vec};
+use alloc::{format, vec::Vec};
 use anvil_platform::{
     sync::Mutex,
     thread::{self, JoinHandle, LocalKey},
@@ -16,10 +16,8 @@ use async_task::FallibleTask;
 use concurrent_queue::ConcurrentQueue;
 use futures_lite::FutureExt;
 
-use crate::{
-    Task, block_on,
-    thread_executor::{ThreadExecutor, ThreadExecutorTicker},
-};
+use crate::thread_executor::{ThreadExecutor, ThreadExecutorTicker};
+use anvil_base::future::block_on;
 
 // ANVIL-PATCH: `thread_local!` is `anvil_platform::thread::LocalKey`, and the pool shuts down through `Shutdown`
 // (upstream: `async_channel`).
@@ -72,83 +70,7 @@ impl Shutdown {
     }
 }
 
-struct CallOnDrop(Option<Arc<dyn Fn() + Send + Sync + 'static>>);
-
-impl Drop for CallOnDrop {
-    fn drop(&mut self) {
-        if let Some(call) = self.0.as_ref() {
-            call();
-        }
-    }
-}
-
-/// Used to create a [`TaskPool`]
-#[derive(Default)]
-#[must_use]
-pub struct TaskPoolBuilder {
-    /// If set, we'll set up the thread pool to use at most `num_threads` threads.
-    /// Otherwise use the logical core count of the system
-    num_threads: Option<usize>,
-    /// Allows customizing the name of the threads - helpful for debugging. If set, threads will
-    /// be named `<thread_name> (<thread_index>)`, i.e. `"MyThreadPool (2)"`.
-    thread_name: Option<String>,
-
-    on_thread_spawn: Option<Arc<dyn Fn() + Send + Sync + 'static>>,
-    on_thread_destroy: Option<Arc<dyn Fn() + Send + Sync + 'static>>,
-}
-
-impl TaskPoolBuilder {
-    /// Override the number of threads created for the pool. If unset, we default to the number
-    /// of logical cores of the system
-    pub fn num_threads(mut self, num_threads: usize) -> Self {
-        self.num_threads = Some(num_threads);
-        self
-    }
-
-    /// Override the name of the threads created for the pool. If set, threads will
-    /// be named `<thread_name> (<thread_index>)`, i.e. `MyThreadPool (2)`
-    pub fn thread_name(mut self, thread_name: String) -> Self {
-        self.thread_name = Some(thread_name);
-        self
-    }
-
-    /// Sets a callback that is invoked once for every created thread as it starts.
-    ///
-    /// This is called on the thread itself and has access to all thread-local storage.
-    /// This will block running async tasks on the thread until the callback completes.
-    pub fn on_thread_spawn(mut self, f: impl Fn() + Send + Sync + 'static) -> Self {
-        let arc = Arc::new(f);
-
-        self.on_thread_spawn = Some(arc);
-        self
-    }
-
-    /// Sets a callback that is invoked once for every created thread as it terminates.
-    ///
-    /// This is called on the thread itself and has access to all thread-local storage.
-    /// This will block thread termination until the callback completes.
-    pub fn on_thread_destroy(mut self, f: impl Fn() + Send + Sync + 'static) -> Self {
-        let arc = Arc::new(f);
-
-        self.on_thread_destroy = Some(arc);
-        self
-    }
-
-    /// Creates a new [`TaskPool`] based on the current options.
-    pub fn build(self) -> TaskPool {
-        TaskPool::new_internal(self)
-    }
-}
-
-/// A thread pool for executing tasks.
-///
-/// While futures usually need to be polled to be executed, tasks are being
-/// automatically driven by the pool on threads owned by the pool. The [`Task`]
-/// future only needs to be polled in order to receive the result. (For that
-/// purpose, it is often stored in a component or resource.)
-///
-/// If the result is not required, one may also use [`Task::detach`] and the pool
-/// will still execute a task, even if it is dropped.
+/// A pool of worker threads that run the futures spawned in [`TaskPool::scope`].
 pub struct TaskPool {
     /// The executor for the pool.
     executor: Arc<crate::anvil_executor::Executor<'static>>,
@@ -172,42 +94,20 @@ impl TaskPool {
         THREAD_EXECUTOR.with(Clone::clone)
     }
 
-    /// Create a `TaskPool` with the default configuration.
-    pub fn new() -> Self {
-        TaskPoolBuilder::default().build()
-    }
-
-    fn new_internal(builder: TaskPoolBuilder) -> Self {
+    /// A pool of `num_threads` worker threads.
+    pub fn new(num_threads: usize) -> Self {
         let shutdown = Arc::new(Shutdown::new());
 
         let executor = Arc::new(crate::anvil_executor::Executor::new());
 
-        let num_requested_threads = builder
-            .num_threads
-            .unwrap_or_else(crate::available_parallelism);
-
-        let threads = (0..num_requested_threads)
+        let threads = (0..num_threads)
             .map(|i| {
                 let ex = Arc::clone(&executor);
                 let shutdown = Arc::clone(&shutdown);
 
-                let thread_name = if let Some(thread_name) = builder.thread_name.as_deref() {
-                    format!("{thread_name} ({i})")
-                } else {
-                    format!("TaskPool ({i})")
-                };
-
-                let on_thread_spawn = builder.on_thread_spawn.clone();
-                let on_thread_destroy = builder.on_thread_destroy.clone();
-
-                thread::spawn_sized(&thread_name, thread::STACK_SIZE, move || {
+                thread::spawn_sized(&format!("TaskPool ({i})"), thread::STACK_SIZE, move || {
                     // Register the thread's dense index now, so `PerThread` slots cover every pool thread.
                     thread::index();
-                    if let Some(on_thread_spawn) = on_thread_spawn {
-                        on_thread_spawn();
-                        drop(on_thread_spawn);
-                    }
-                    let _destructor = CallOnDrop(on_thread_destroy);
                     block_on(ex.run(shutdown.wait()));
                 })
                 .expect("Failed to spawn thread.")
@@ -226,88 +126,11 @@ impl TaskPool {
         self.threads.len()
     }
 
-    /// Allows spawning non-`'static` futures on the thread pool. The function takes a callback,
-    /// passing a scope object into it. The scope object provided to the callback can be used
-    /// to spawn tasks. This function will await the completion of all tasks before returning.
+    /// Runs `f` with a [`Scope`] to spawn futures that borrow from the caller's stack, and returns the
+    /// results of all of them once they completed. The calling thread helps run them.
     ///
-    /// This is similar to [`thread::scope`] and `rayon::scope`.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// use anvil_tasks::TaskPool;
-    ///
-    /// let pool = TaskPool::new();
-    /// let mut x = 0;
-    /// let results = pool.scope(|s| {
-    ///     s.spawn(async {
-    ///         // you can borrow the spawner inside a task and spawn tasks from within the task
-    ///         s.spawn(async {
-    ///             // borrow x and mutate it.
-    ///             x = 2;
-    ///             // return a value from the task
-    ///             1
-    ///         });
-    ///         // return some other value from the first task
-    ///         0
-    ///     });
-    /// });
-    ///
-    /// // The ordering of results is non-deterministic if you spawn from within tasks as above.
-    /// // If you're doing this, you'll have to write your code to not depend on the ordering.
-    /// assert!(results.contains(&0));
-    /// assert!(results.contains(&1));
-    ///
-    /// // The ordering is deterministic if you only spawn directly from the closure function.
-    /// let results = pool.scope(|s| {
-    ///     s.spawn(async { 0 });
-    ///     s.spawn(async { 1 });
-    /// });
-    /// assert_eq!(&results[..], &[0, 1]);
-    ///
-    /// // You can access x after scope runs, since it was only temporarily borrowed in the scope.
-    /// assert_eq!(x, 2);
-    /// ```
-    ///
-    /// # Lifetimes
-    ///
-    /// The [`Scope`] object takes two lifetimes: `'scope` and `'env`.
-    ///
-    /// The `'scope` lifetime represents the lifetime of the scope. That is the time during
-    /// which the provided closure and tasks that are spawned into the scope are run.
-    ///
-    /// The `'env` lifetime represents the lifetime of whatever is borrowed by the scope.
-    /// Thus this lifetime must outlive `'scope`.
-    ///
-    /// ```ignore
-    /// use anvil_tasks::TaskPool;
-    /// fn scope_escapes_closure() {
-    ///     let pool = TaskPool::new();
-    ///     let foo = Box::new(42);
-    ///     pool.scope(|scope| {
-    ///         std::thread::spawn(move || {
-    ///             // UB. This could spawn on the scope after `.scope` returns and the internal Scope is dropped.
-    ///             scope.spawn(async move {
-    ///                 assert_eq!(*foo, 42);
-    ///             });
-    ///         });
-    ///     });
-    /// }
-    /// ```
-    ///
-    /// ```ignore
-    /// use anvil_tasks::TaskPool;
-    /// fn cannot_borrow_from_closure() {
-    ///     let pool = TaskPool::new();
-    ///     pool.scope(|scope| {
-    ///         let x = 1;
-    ///         let y = &x;
-    ///         scope.spawn(async move {
-    ///             assert_eq!(*y, 1);
-    ///         });
-    ///     });
-    /// }
-    /// ```
+    /// `'scope` is the time the closure and its spawned tasks run; `'env` is whatever the scope borrows and must
+    /// outlive `'scope`.
     pub fn scope<'env, F, T>(&self, f: F) -> Vec<T>
     where
         F: for<'scope> FnOnce(&'scope Scope<'scope, 'env, T>),
@@ -358,7 +181,6 @@ impl TaskPool {
         })
     }
 
-    #[expect(unsafe_code, reason = "Required to transmute lifetimes.")]
     fn scope_with_executor_inner<'env, F, T>(
         &self,
         tick_task_pool_executor: bool,
@@ -509,23 +331,12 @@ impl TaskPool {
         };
         get_results.or(tick_forever).await
     }
-
-    /// Spawns a static future onto the thread pool. The returned [`Task`] is a
-    /// future that can be polled for the result. It can also be canceled and
-    /// "detached", allowing the task to continue running even if dropped. In
-    /// any case, the pool will execute the task even without polling by the
-    /// end-user.
-    pub fn spawn<T>(&self, future: impl Future<Output = T> + Send + 'static) -> Task<T>
-    where
-        T: Send + 'static,
-    {
-        self.executor.spawn(future)
-    }
 }
 
 impl Default for TaskPool {
+    /// One worker per logical core.
     fn default() -> Self {
-        Self::new()
+        Self::new(anvil_platform::thread::available_parallelism())
     }
 }
 

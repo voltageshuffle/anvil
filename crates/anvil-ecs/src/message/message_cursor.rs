@@ -1,4 +1,4 @@
-use crate::message::{Message, MessageIterator, MessageIteratorWithId, Messages};
+use crate::message::{Message, MessageIterator, Messages};
 use core::marker::PhantomData;
 
 /// Stores the state for a [`MessageReader`].
@@ -10,8 +10,6 @@ use core::marker::PhantomData;
 /// which will automatically manage the state for you.
 ///
 /// However, this type can be useful if you need to manually track messages.
-///
-/// [`MessageReader`]: super::MessageReader
 #[derive(Debug)]
 pub struct MessageCursor<M: Message> {
     pub(super) last_message_count: usize,
@@ -37,17 +35,9 @@ impl<M: Message> Clone for MessageCursor<M> {
 }
 
 impl<M: Message> MessageCursor<M> {
-    /// See [`MessageReader::read`](super::MessageReader::read)
+    /// Iterates over the messages not seen yet and marks them as seen.
     pub fn read<'a>(&'a mut self, messages: &'a Messages<M>) -> MessageIterator<'a, M> {
-        self.read_with_id(messages).without_id()
-    }
-
-    /// See [`MessageReader::read_with_id`](super::MessageReader::read_with_id)
-    pub fn read_with_id<'a>(
-        &'a mut self,
-        messages: &'a Messages<M>,
-    ) -> MessageIteratorWithId<'a, M> {
-        MessageIteratorWithId::new(self, messages)
+        MessageIterator::new(self, messages)
     }
 
     /// See [`MessageReader::len`](super::MessageReader::len)

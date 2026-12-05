@@ -299,7 +299,6 @@ pub fn build(
     entries: &'static [Entry],
     layouts: &[(&str, &str)],
 ) {
-    let shaders = shader_dir;
     println!("cargo:rerun-if-changed={}", shader_dir.display());
     for dir in include_dirs {
         println!("cargo:rerun-if-changed={}", dir.display());
@@ -343,7 +342,7 @@ pub fn build(
                 loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(job) = jobs.get(i) else { break };
-                    let built = run_job(&slangc, shaders, include_dirs, &spv_dir, job);
+                    let built = run_job(&slangc, shader_dir, include_dirs, &spv_dir, job);
                     results.lock().expect("results lock")[i] = Some(built);
                 }
             });

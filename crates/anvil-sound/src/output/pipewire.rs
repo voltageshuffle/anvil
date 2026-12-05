@@ -12,10 +12,6 @@
 //!
 //! The C layouts below are the ones of PipeWire 0.3 (`pipewire/*.h`, `spa/*`); the library never changes them
 //! incompatibly (they are public ABI).
-#![allow(
-    clippy::undocumented_unsafe_blocks,
-    clippy::multiple_unsafe_ops_per_block
-)]
 
 use super::{Fill, OUT_HZ, OutputDevice};
 use alloc::boxed::Box;
@@ -235,8 +231,8 @@ static FORMAT_POD: FormatPod = FormatPod([
 
 macro_rules! api {
     ($($name:ident: $ty:ty,)*) => {
-        /// The resolved entry points. The library stays loaded for the life of the process (the global below holds it):
-/// PipeWire keeps threads and exit handlers in it.
+        /// The resolved entry points. The library stays loaded for the life of the process (`api()` holds it):
+        /// PipeWire keeps threads and exit handlers in it.
         struct Api {
             $($name: $ty,)*
             _lib: Library,

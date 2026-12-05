@@ -10,8 +10,10 @@
 //! layer 0. [`NoFrustumCulling`] / [`NoAutoAabb`] keep `calculate_bounds` away from an entity whose box the
 //! game manages (or that must never be culled).
 
-use anvil_base::collections::HashSet;
+use alloc::vec::Vec;
+
 use anvil_ecs::prelude::*;
+use anvil_platform::collections::HashSet;
 
 use crate::assets::{AssetEvent, AssetId, Assets};
 use crate::camera::Camera;
@@ -83,10 +85,6 @@ impl RenderLayers {
     pub const fn layer(layer: usize) -> Self {
         assert!(layer < 32, "render layer out of range");
         Self(1 << layer)
-    }
-
-    pub fn from_layers(layers: &[usize]) -> Self {
-        layers.iter().fold(Self(0), |mask, &layer| mask.with(layer))
     }
 
     pub const fn with(self, layer: usize) -> Self {
@@ -221,6 +219,12 @@ fn set_and_descend(
     }
 }
 
+/// An active camera as [`check_view_visibility`] tests against it, gathered once per run.
+pub(crate) struct View {
+    layers: RenderLayers,
+    frustum: Frustum,
+}
+
 /// Sets [`ViewVisibility`]: the entity is inherited-visible and some active camera shares a layer and, unless
 /// the entity is unculled or has no box, sees the box inside its frustum (near plane included, far not).
 pub(crate) fn check_view_visibility(
@@ -233,21 +237,28 @@ pub(crate) fn check_view_visibility(
         &GlobalTransform,
         Has<NoFrustumCulling>,
     )>,
+    mut views: Local<Vec<View>>,
 ) {
-    for (inherited, mut view, layers, aabb, gt, unculled) in &mut seen {
-        let layers = layers.copied().unwrap_or_default();
-        let affine = gt.affine();
-        let visible = inherited.get()
-            && cameras.iter().any(|(camera, frustum, camera_layers)| {
-                camera.is_active
-                    && camera_layers
-                        .copied()
-                        .unwrap_or_default()
-                        .intersects(&layers)
-                    && (unculled
-                        || aabb
-                            .is_none_or(|aabb| frustum.intersects_obb(aabb, &affine, true, false)))
-            });
-        view.set_if_neq(ViewVisibility(visible));
-    }
+    views.clear();
+    views.extend(cameras.iter().filter(|(camera, ..)| camera.is_active).map(
+        |(_, frustum, layers)| View {
+            layers: layers.copied().unwrap_or_default(),
+            frustum: *frustum,
+        },
+    ));
+    let views = &views[..];
+    seen.par_iter_mut()
+        .for_each(|(inherited, mut view, layers, aabb, gt, unculled)| {
+            let layers = layers.copied().unwrap_or_default();
+            let affine = gt.affine();
+            let visible = inherited.get()
+                && views.iter().any(|view| {
+                    view.layers.intersects(&layers)
+                        && (unculled
+                            || aabb.is_none_or(|aabb| {
+                                view.frustum.intersects_obb(aabb, &affine, true, false)
+                            }))
+                });
+            view.set_if_neq(ViewVisibility(visible));
+        });
 }

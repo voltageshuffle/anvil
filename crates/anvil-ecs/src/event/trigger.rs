@@ -4,7 +4,7 @@ use crate::{
     component::ComponentId,
     entity::Entity,
     event::{EntityEvent, Event},
-    observer::{CachedObservers, TriggerContext},
+    observer::CachedObservers,
     world::DeferredWorld,
 };
 use anvil_ptr::PtrMut;
@@ -38,18 +38,11 @@ pub unsafe trait Trigger<E: Event> {
     ///
     /// # Safety
     /// - The [`CachedObservers`] `observers` must come from the [`DeferredWorld`] `world`
-    /// - [`TriggerContext`] must contain an [`EventKey`](crate::event::EventKey) that matches the `E` [`Event`] type
     /// - `observers` must correspond to observers compatible with the event type `E`
     /// - Read and abide by the "Safety" section defined in the top-level [`Trigger`] docs. Calling this function is
     ///   unintuitively risky. _Do not use it directly unless you know what you are doing_. Importantly, this should only
     ///   be called for an `event` whose [`Event::Trigger`] matches this trigger.
-    unsafe fn trigger(
-        &mut self,
-        world: DeferredWorld,
-        observers: &CachedObservers,
-        trigger_context: &TriggerContext,
-        event: &mut E,
-    );
+    unsafe fn trigger(&mut self, world: DeferredWorld, observers: &CachedObservers, event: &mut E);
 }
 
 /// Shorthand for accessing an [`EventPattern`]s [`Trigger`] via its [`Event`].
@@ -66,20 +59,13 @@ pub struct GlobalTrigger;
 // - `E`'s [`Event::Trigger`] is constrained to [`GlobalTrigger`]
 // - The implementation abides by the other safety constraints defined in [`Trigger`]
 unsafe impl<E: for<'a> Event<Trigger<'a> = Self>> Trigger<E> for GlobalTrigger {
-    unsafe fn trigger(
-        &mut self,
-        world: DeferredWorld,
-        observers: &CachedObservers,
-        trigger_context: &TriggerContext,
-        event: &mut E,
-    ) {
+    unsafe fn trigger(&mut self, world: DeferredWorld, observers: &CachedObservers, event: &mut E) {
         // SAFETY:
         // - The caller of `trigger` ensures that `observers` come from the `world`
         // - The passed in event ptr comes from `event`, which is E: Event
         // - E: Event::Trigger is constrained to GlobalTrigger
-        // - The caller of `trigger` ensures that `TriggerContext::event_key` matches `event`
         unsafe {
-            self.trigger_internal(world, observers, trigger_context, event.into());
+            self.trigger_internal(world, observers, event.into());
         }
     }
 }
@@ -89,12 +75,10 @@ impl GlobalTrigger {
     /// - `observers` must come from the `world` [`DeferredWorld`], and correspond to observers that match the `event` type
     /// - `event` must point to an [`Event`]
     /// -  The `event` [`Event::Trigger`] must be [`GlobalTrigger`]
-    /// - `trigger_context`'s [`TriggerContext::event_key`] must correspond to the `event` type.
     unsafe fn trigger_internal(
         &mut self,
         mut world: DeferredWorld,
         observers: &CachedObservers,
-        trigger_context: &TriggerContext,
         mut event: PtrMut,
     ) {
         // SAFETY: `observers` is the only active reference to something in `world`
@@ -106,16 +90,9 @@ impl GlobalTrigger {
             // - `observers` come from `world` and match the `event` type, enforced by the call to `trigger_internal`
             // - the passed in event pointer is an `Event`, enforced by the call to `trigger_internal`
             // - `trigger` is a matching trigger type, as it comes from `self`, which is the Trigger for `event`, enforced by `trigger_internal`
-            // - `trigger_context`'s event_key matches `E`, enforced by the call to `trigger_internal`
             // - this abides by the nuances defined in the `Trigger` safety docs
             unsafe {
-                (runner)(
-                    world.reborrow(),
-                    *observer,
-                    trigger_context,
-                    event.reborrow(),
-                    self.into(),
-                );
+                (runner)(world.reborrow(), *observer, event.reborrow(), self.into());
             }
         }
     }
@@ -127,8 +104,6 @@ impl GlobalTrigger {
 /// - Runs every "entity scoped" [`Observer`] that watches the given [`EntityEvent::event_target`] entity.
 ///
 /// The [`EntityEvent`] derive defaults to using this [`Trigger`], and it is usable for any [`EntityEvent`] type.
-///
-/// [`Observer`]: crate::observer::Observer
 #[derive(Default, Debug)]
 pub struct EntityTrigger;
 
@@ -136,28 +111,14 @@ pub struct EntityTrigger;
 // - `E`'s [`Event::Trigger`] is constrained to [`EntityTrigger`]
 // - The implementation abides by the other safety constraints defined in [`Trigger`]
 unsafe impl<E: EntityEvent + for<'a> Event<Trigger<'a> = Self>> Trigger<E> for EntityTrigger {
-    unsafe fn trigger(
-        &mut self,
-        world: DeferredWorld,
-        observers: &CachedObservers,
-        trigger_context: &TriggerContext,
-        event: &mut E,
-    ) {
+    unsafe fn trigger(&mut self, world: DeferredWorld, observers: &CachedObservers, event: &mut E) {
         let entity = event.event_target();
         // SAFETY:
         // - `observers` come from `world` and match the event type `E`, enforced by the call to `trigger`
         // - the passed in event pointer comes from `event`, which is an `Event`
         // - `trigger` is a matching trigger type, as it comes from `self`, which is the Trigger for `E`
-        // - `trigger_context`'s event_key matches `E`, enforced by the call to `trigger`
         unsafe {
-            trigger_entity_internal(
-                world,
-                observers,
-                event.into(),
-                self.into(),
-                entity,
-                trigger_context,
-            );
+            trigger_entity_internal(world, observers, event.into(), self.into(), entity);
         }
     }
 }
@@ -169,7 +130,6 @@ unsafe impl<E: EntityEvent + for<'a> Event<Trigger<'a> = Self>> Trigger<E> for E
 /// - `observers` must come from the `world` [`DeferredWorld`], and correspond to observers that match the `event` type
 /// - `event` must point to an [`Event`]
 /// - `trigger` must correspond to the [`Event::Trigger`] type expected by the `event`
-/// - `trigger_context`'s [`TriggerContext::event_key`] must correspond to the `event` type.
 /// - Read, understand, and abide by the [`Trigger`] safety documentation
 // Note: this is not an EntityTrigger method so the logic stays reusable.
 #[inline(never)]
@@ -179,7 +139,6 @@ pub unsafe fn trigger_entity_internal(
     mut event: PtrMut,
     mut trigger: PtrMut,
     target_entity: Entity,
-    trigger_context: &TriggerContext,
 ) {
     // SAFETY: there are no outstanding world references
     unsafe {
@@ -190,12 +149,10 @@ pub unsafe fn trigger_entity_internal(
         // - `observers` come from `world` and match the `event` type, enforced by the call to `trigger_entity_internal`
         // - the passed in event pointer is an `Event`, enforced by the call to `trigger_entity_internal`
         // - `trigger` is a matching trigger type, enforced by the call to `trigger_entity_internal`
-        // - `trigger_context`'s event_key matches `E`, enforced by the call to `trigger_entity_internal`
         unsafe {
             (runner)(
                 world.reborrow(),
                 *observer,
-                trigger_context,
                 event.reborrow(),
                 trigger.reborrow(),
             );
@@ -208,12 +165,10 @@ pub unsafe fn trigger_entity_internal(
             // - `observers` come from `world` and match the `event` type, enforced by the call to `trigger_entity_internal`
             // - the passed in event pointer is an `Event`, enforced by the call to `trigger_entity_internal`
             // - `trigger` is a matching trigger type, enforced by the call to `trigger_entity_internal`
-            // - `trigger_context`'s event_key matches `E`, enforced by the call to `trigger_entity_internal`
             unsafe {
                 (runner)(
                     world.reborrow(),
                     *observer,
-                    trigger_context,
                     event.reborrow(),
                     trigger.reborrow(),
                 );
@@ -260,20 +215,13 @@ pub struct EntityComponentsTrigger<'a> {
 unsafe impl<'a, E: EntityEvent + Event<Trigger<'a> = EntityComponentsTrigger<'a>>> Trigger<E>
     for EntityComponentsTrigger<'a>
 {
-    unsafe fn trigger(
-        &mut self,
-        world: DeferredWorld,
-        observers: &CachedObservers,
-        trigger_context: &TriggerContext,
-        event: &mut E,
-    ) {
+    unsafe fn trigger(&mut self, world: DeferredWorld, observers: &CachedObservers, event: &mut E) {
         let entity = event.event_target();
         // SAFETY:
         // - `observers` come from `world` and match the event type `E`, enforced by the call to `trigger`
         // - the passed in event pointer comes from `event`, which is an `Event`
-        // - `trigger_context`'s event_key matches `E`, enforced by the call to `trigger`
         unsafe {
-            self.trigger_internal(world, observers, event.into(), entity, trigger_context);
+            self.trigger_internal(world, observers, event.into(), entity);
         }
     }
 }
@@ -282,7 +230,6 @@ impl<'a> EntityComponentsTrigger<'a> {
     /// # Safety
     /// - `observers` must come from the `world` [`DeferredWorld`]
     /// - `event` must point to an [`Event`] whose [`Event::Trigger`] is [`EntityComponentsTrigger`]
-    /// - `trigger_context`'s [`TriggerContext::event_key`] must correspond to the `event` type.
     #[inline(never)]
     unsafe fn trigger_internal(
         &mut self,
@@ -290,13 +237,11 @@ impl<'a> EntityComponentsTrigger<'a> {
         observers: &CachedObservers,
         mut event: PtrMut,
         entity: Entity,
-        trigger_context: &TriggerContext,
     ) {
         // SAFETY:
         // - `observers` come from `world` and match the event type `E`, enforced by the call to `trigger`
         // - the passed in event pointer comes from `event`, which is an `Event`
         // - `trigger` is a matching trigger type, as it comes from `self`, which is the Trigger for `E`
-        // - `trigger_context`'s event_key matches `E`, enforced by the call to `trigger`
         unsafe {
             trigger_entity_internal(
                 world.reborrow(),
@@ -304,7 +249,6 @@ impl<'a> EntityComponentsTrigger<'a> {
                 event.reborrow(),
                 self.into(),
                 entity,
-                trigger_context,
             );
         }
 
@@ -316,15 +260,8 @@ impl<'a> EntityComponentsTrigger<'a> {
                     // - `observers` come from `world` and match the `event` type, enforced by the call to `trigger_internal`
                     // - the passed in event pointer is an `Event`, enforced by the call to `trigger_internal`
                     // - `trigger` is a matching trigger type, enforced by the call to `trigger_internal`
-                    // - `trigger_context`'s event_key matches `E`, enforced by the call to `trigger_internal`
                     unsafe {
-                        (runner)(
-                            world.reborrow(),
-                            *observer,
-                            trigger_context,
-                            event.reborrow(),
-                            self.into(),
-                        );
+                        (runner)(world.reborrow(), *observer, event.reborrow(), self.into());
                     }
                 }
 
@@ -337,15 +274,8 @@ impl<'a> EntityComponentsTrigger<'a> {
                         // - `observers` come from `world` and match the `event` type, enforced by the call to `trigger_internal`
                         // - the passed in event pointer is an `Event`, enforced by the call to `trigger_internal`
                         // - `trigger` is a matching trigger type, enforced by the call to `trigger_internal`
-                        // - `trigger_context`'s event_key matches `E`, enforced by the call to `trigger_internal`
                         unsafe {
-                            (runner)(
-                                world.reborrow(),
-                                *observer,
-                                trigger_context,
-                                event.reborrow(),
-                                self.into(),
-                            );
+                            (runner)(world.reborrow(), *observer, event.reborrow(), self.into());
                         }
                     }
                 }

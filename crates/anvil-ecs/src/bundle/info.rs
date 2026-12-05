@@ -11,7 +11,7 @@ use indexmap::{IndexMap, IndexSet};
 use crate::{
     archetype::{Archetype, BundleComponentStatus, ComponentStatus},
     bundle::{Bundle, DynamicBundle},
-    change_detection::{MaybeLocation, Tick},
+    change_detection::Tick,
     component::{
         ComponentId, Components, ComponentsRegistrator, RequiredComponentConstructor, StorageType,
     },
@@ -21,8 +21,6 @@ use crate::{
 };
 
 /// For a specific [`World`], this stores a unique value identifying a type of a registered [`Bundle`].
-///
-/// [`World`]: crate::world::World
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
 pub struct BundleId(usize);
 
@@ -41,11 +39,6 @@ impl SparseSetIndex for BundleId {
     fn sparse_set_index(&self) -> usize {
         self.index()
     }
-
-    #[inline]
-    fn get_sparse_set_index(value: usize) -> Self {
-        Self(value)
-    }
 }
 
 /// What to do on insertion if a component already exists.
@@ -58,8 +51,6 @@ pub enum InsertMode {
 }
 
 /// Stores metadata associated with a specific type of [`Bundle`] for a given [`World`].
-///
-/// [`World`]: crate::world::World
 pub struct BundleInfo {
     pub(super) id: BundleId,
 
@@ -125,7 +116,7 @@ impl BundleInfo {
             for (&required_id, required_component) in &info.required_components().all {
                 depth_first_components
                     .entry(required_id)
-                    .or_insert_with(|| required_component.clone());
+                    .or_insert_with(|| *required_component);
             }
 
             storages.prepare_component(component_id, info);
@@ -234,8 +225,6 @@ impl BundleInfo {
     ///
     /// `table` must be the "new" table for `entity`. `table_row` must have space allocated for the
     /// `entity`, `bundle` must match this [`BundleInfo`]'s type
-    ///
-    /// [`apply_effect`]: crate::bundle::DynamicBundle::apply_effect
     #[inline]
     pub(super) unsafe fn write_components<'a, T: DynamicBundle, S: BundleComponentStatus>(
         &self,
@@ -248,7 +237,6 @@ impl BundleInfo {
         change_tick: Tick,
         bundle: MovingPtr<'_, T>,
         insert_mode: InsertMode,
-        caller: MaybeLocation,
     ) {
         // NOTE: get_components calls `write_component` on each component in "bundle order".
         // bundle_info.component_ids are also in "bundle order"
@@ -272,14 +260,14 @@ impl BundleInfo {
                         // - table_row valid per preconditions
                         // - component_ptr valid per unsafe bundle impl
                         (ComponentStatus::Added, _) => unsafe {
-                            column.initialize(table_row, component_ptr, change_tick, caller);
+                            column.initialize(table_row, component_ptr, change_tick);
                         },
                         // SAFETY:
                         // - table_row valid per preconditions
                         // - component_ptr valid per unsafe bundle impl
                         // - component exists per bundle_component_status requirements
                         (ComponentStatus::Existing, InsertMode::Replace) => unsafe {
-                            column.replace(table_row, component_ptr, change_tick, caller);
+                            column.replace(table_row, component_ptr, change_tick);
                         },
                         (ComponentStatus::Existing, InsertMode::Keep) => {
                             if let Some(drop_fn) = table.get_drop_for(component_id) {
@@ -297,7 +285,7 @@ impl BundleInfo {
                     match (status, insert_mode) {
                         // SAFETY: component_ptr valid per unsafe bundle impl
                         (ComponentStatus::Added, _) | (_, InsertMode::Replace) => unsafe {
-                            sparse_set.insert(entity, component_ptr, change_tick, caller);
+                            sparse_set.insert(entity, component_ptr, change_tick);
                         },
                         (ComponentStatus::Existing, InsertMode::Keep) => {
                             if let Some(drop_fn) = sparse_set.get_drop() {
@@ -322,14 +310,7 @@ impl BundleInfo {
         for required_component in required_components {
             // SAFETY: we're in write_components
             unsafe {
-                required_component.initialize(
-                    table,
-                    sparse_sets,
-                    change_tick,
-                    table_row,
-                    entity,
-                    caller,
-                );
+                required_component.initialize(table, sparse_sets, change_tick, table_row, entity);
             }
         }
     }
@@ -355,7 +336,6 @@ impl BundleInfo {
         component_id: ComponentId,
         storage_type: StorageType,
         component_ptr: OwningPtr,
-        caller: MaybeLocation,
     ) {
         // SAFETY:
         // - if component_id is in required_components, `BundleInfo::new` ensured that the storage exists
@@ -364,11 +344,11 @@ impl BundleInfo {
             match storage_type {
                 StorageType::Table => {
                     let column = table.get_column_mut(component_id).debug_checked_unwrap();
-                    column.initialize(table_row, component_ptr, change_tick, caller);
+                    column.initialize(table_row, component_ptr, change_tick);
                 }
                 StorageType::SparseSet => {
                     let sparse_set = sparse_sets.get_mut(component_id).debug_checked_unwrap();
-                    sparse_set.insert(entity, component_ptr, change_tick, caller);
+                    sparse_set.insert(entity, component_ptr, change_tick);
                 }
             }
         }
@@ -397,7 +377,6 @@ pub struct Bundles {
     bundle_ids: TypeIdHashMap<BundleId>,
     /// Cache dynamic [`BundleId`] with multiple components
     dynamic_bundle_ids: HashMap<Box<[ComponentId]>, BundleId>,
-    dynamic_bundle_storages: HashMap<BundleId, Vec<StorageType>>,
     /// Cache optimized dynamic [`BundleId`] with single component
     dynamic_component_bundle_ids: HashMap<ComponentId, BundleId>,
     dynamic_component_storages: HashMap<BundleId, StorageType>,
@@ -412,18 +391,6 @@ impl Bundles {
     /// Returns true if no [`Bundle`] registered in [`Storages`].
     pub fn is_empty(&self) -> bool {
         self.len() == 0
-    }
-
-    /// Iterate over [`BundleInfo`].
-    pub fn iter(&self) -> impl Iterator<Item = &BundleInfo> {
-        self.bundle_infos.iter()
-    }
-
-    /// Gets the metadata associated with a specific type of bundle.
-    /// Returns `None` if the bundle is not registered with the world.
-    #[inline]
-    pub fn get(&self, bundle_id: BundleId) -> Option<&BundleInfo> {
-        self.bundle_infos.get(bundle_id.index())
     }
 
     /// Gets the value identifying a specific type of bundle.
@@ -441,8 +408,6 @@ impl Bundles {
     /// # Safety
     ///
     /// `components` and `storages` must be from the same [`World`] as `self`.
-    ///
-    /// [`World`]: crate::world::World
     pub(crate) unsafe fn register_info<T: Bundle>(
         &mut self,
         components: &mut ComponentsRegistrator,
@@ -482,23 +447,7 @@ impl Bundles {
         }
     }
 
-    /// # Safety
-    /// This [`BundleId`] must have been initialized via [`init_dynamic_info`](Self::init_dynamic_info)
-    pub(crate) unsafe fn get_storages_unchecked(&mut self, id: BundleId) -> &mut Vec<StorageType> {
-        // SAFETY: Added in `init_dynamic_info`
-        unsafe {
-            self.dynamic_bundle_storages
-                .get_mut(&id)
-                .debug_checked_unwrap()
-        }
-    }
-
     /// Initializes a new [`BundleInfo`] for a dynamic [`Bundle`].
-    ///
-    /// # Panics
-    ///
-    /// Panics if any of the provided [`ComponentId`]s do not exist in the
-    /// provided [`Components`].
     pub(crate) fn init_dynamic_info(
         &mut self,
         storages: &mut Storages,
@@ -513,27 +462,18 @@ impl Bundles {
             .raw_entry_mut()
             .from_key(component_ids)
             .or_insert_with(|| {
-                let (id, storages) = initialize_dynamic_bundle(
+                let (id, _) = initialize_dynamic_bundle(
                     bundle_infos,
                     storages,
                     components,
                     Vec::from(component_ids),
                 );
-                // SAFETY: The ID always increases when new bundles are added, and so, the ID is unique.
-                unsafe {
-                    self.dynamic_bundle_storages
-                        .insert_unique_unchecked(id, storages);
-                }
                 (component_ids.into(), id)
             });
         *bundle_id
     }
 
     /// Initializes a new [`BundleInfo`] for a dynamic [`Bundle`] with single component.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the provided [`ComponentId`] does not exist in the provided [`Components`].
     pub(crate) fn init_component_info(
         &mut self,
         storages: &mut Storages,

@@ -23,7 +23,7 @@ pub use task_pool_plugin::*;
 pub mod prelude {
     #[doc(hidden)]
     pub use crate::{
-        Plugin, TaskPoolOptions, TaskPoolPlugin,
+        Plugin,
         app::{App, AppExit},
         main_schedule::{
             First, FixedFirst, FixedLast, FixedPostUpdate, FixedPreUpdate, FixedUpdate, Last, Main,

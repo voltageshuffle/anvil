@@ -27,7 +27,7 @@ anvil-utils = { path = "../anvil-utils" }
 bytemuck.workspace = true
 anvil-app = { path = "../anvil-app" }
 anvil-platform = { path = "../anvil-platform" }
-anvil-scene = { path = "../anvil-scene" }
+anvil-scene = { path = "../anvil-scene", features = ["bytemuck"] }
 anvil-vk = { path = "../anvil-vk" }
 anvil-window = { path = "../anvil-window" }
 # The shader table's SPIR-V is stored LZ4-compressed (anvil-shader-build); this is the decoder.

@@ -8,9 +8,10 @@
 //! drawer needs to cull itself (frusta, boxes, visibility) is a plain component. A leaf crate: it names no
 //! workspace crate.
 #![no_std]
-#![allow(clippy::type_complexity)]
 
 extern crate alloc;
+#[cfg(test)]
+extern crate std;
 
 pub mod assets;
 pub mod camera;
@@ -36,7 +37,7 @@ use crate::transform::TransformSystems;
 use crate::visibility::VisibilitySystems;
 
 pub mod prelude {
-    pub use crate::assets::{Asset, AssetApp, AssetEvent, AssetId, Assets, Handle};
+    pub use crate::assets::{Asset, AssetApp, AssetEvent, AssetId, Assets, Handle, WeakHandle};
     pub use crate::camera::{Camera, Projection};
     pub use crate::image::Image;
     pub use crate::light::{DirectionalLight, PointLight};
@@ -86,3 +87,6 @@ impl Plugin for ScenePlugin {
             );
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,14 +1,7 @@
-//! `Graph<DIRECTED>` is a graph datastructure where node values are mapping
-//! keys.
-//! Based on the `GraphMap` datastructure from [`petgraph`].
-//!
-//! [`petgraph`]: https://docs.rs/petgraph/0.6.5/petgraph/
+//! Directed graph whose node values are mapping keys, based on petgraph's `GraphMap`.
 
 use alloc::{vec, vec::Vec};
-use core::{
-    fmt::{self, Debug},
-    hash::{BuildHasher, Hash},
-};
+use core::{fmt::Debug, hash::Hash};
 use thiserror::Error;
 
 use anvil_base::{
@@ -20,145 +13,86 @@ use smallvec::SmallVec;
 
 use Direction::{Incoming, Outgoing};
 
-/// Types that can be used as node identifiers in a [`DiGraph`]/[`UnGraph`].
-///
-/// [`DiGraph`]: crate::schedule::graph::DiGraph
-/// [`UnGraph`]: crate::schedule::graph::UnGraph
+/// Types that can be used as node identifiers in a [`DiGraph`].
 pub trait GraphNodeId: Copy + Eq + Hash + Ord + Debug {
-    /// The type that packs and unpacks this [`GraphNodeId`] with a [`Direction`].
-    /// This is used to save space in the graph's adjacency list.
+    /// Packs this id with a [`Direction`] to save space in the adjacency lists.
     type Adjacent: Copy + Debug + From<(Self, Direction)> + Into<(Self, Direction)>;
-    /// The type that packs and unpacks this [`GraphNodeId`] with another
-    /// [`GraphNodeId`]. This is used to save space in the graph's edge list.
+    /// Packs this id with another one to save space in the edge set.
     type Edge: Copy + Eq + Hash + Debug + From<(Self, Self)> + Into<(Self, Self)>;
 
-    /// Name of the kind of this node id.
-    ///
-    /// For structs, this should return a human-readable name of the struct.
-    /// For enums, this should return a human-readable name of the enum variant.
+    /// Human-readable name of the kind of this node id, used in error messages.
     fn kind(&self) -> &'static str;
 }
 
-/// A `Graph` with undirected edges of some [`GraphNodeId`] `N`.
-///
-/// For example, an edge between *1* and *2* is equivalent to an edge between
-/// *2* and *1*.
-pub type UnGraph<N, S = FixedHasher> = Graph<false, N, S>;
-
-/// A `Graph` with directed edges of some [`GraphNodeId`] `N`.
-///
-/// For example, an edge from *1* to *2* is distinct from an edge from *2* to
-/// *1*.
-pub type DiGraph<N, S = FixedHasher> = Graph<true, N, S>;
-
-/// `Graph<DIRECTED>` is a graph datastructure using an associative array
-/// of its node weights of some [`GraphNodeId`].
-///
-/// It uses a combined adjacency list and sparse adjacency matrix
-/// representation, using **O(|N| + |E|)** space, and allows testing for edge
-/// existence in constant time.
-///
-/// `Graph` is parameterized over:
-///
-/// - Constant generic bool `DIRECTED` determines whether the graph edges are directed or
-///   undirected.
-/// - The `GraphNodeId` type `N`, which is used as the node weight.
-/// - The `BuildHasher` `S`.
-///
-/// You can use the type aliases `UnGraph` and `DiGraph` for convenience.
-///
-/// `Graph` does not allow parallel edges, but self loops are allowed.
+/// A directed graph of [`GraphNodeId`]s: an adjacency list plus an edge set for constant-time edge
+/// tests. No parallel edges; self loops are allowed.
 #[derive(Clone)]
-pub struct Graph<const DIRECTED: bool, N: GraphNodeId, S = FixedHasher>
-where
-    S: BuildHasher,
-{
-    nodes: IndexMap<N, Vec<N::Adjacent>, S>,
-    edges: HashSet<N::Edge, S>,
+pub struct DiGraph<N: GraphNodeId> {
+    nodes: IndexMap<N, Vec<N::Adjacent>, FixedHasher>,
+    edges: HashSet<N::Edge>,
 }
 
-impl<const DIRECTED: bool, N: GraphNodeId, S: BuildHasher> Debug for Graph<DIRECTED, N, S> {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        self.nodes.fmt(f)
+impl<N: GraphNodeId> Default for DiGraph<N> {
+    fn default() -> Self {
+        Self::with_capacity(0, 0)
     }
 }
 
-impl<const DIRECTED: bool, N: GraphNodeId, S: BuildHasher> Graph<DIRECTED, N, S> {
-    /// Create a new `Graph` with estimated capacity.
-    pub fn with_capacity(nodes: usize, edges: usize) -> Self
-    where
-        S: Default,
-    {
+impl<N: GraphNodeId> DiGraph<N> {
+    /// Creates a graph with room for `nodes` nodes and `edges` edges.
+    pub fn with_capacity(nodes: usize, edges: usize) -> Self {
         Self {
-            nodes: IndexMap::with_capacity_and_hasher(nodes, S::default()),
-            edges: HashSet::with_capacity_and_hasher(edges, S::default()),
+            nodes: IndexMap::with_capacity_and_hasher(nodes, FixedHasher),
+            edges: HashSet::with_capacity_and_hasher(edges, FixedHasher),
         }
     }
 
-    /// Use their natural order to map the node pair (a, b) to a canonical edge id.
-    #[inline]
-    fn edge_key(a: N, b: N) -> N::Edge {
-        let (a, b) = if DIRECTED || a <= b { (a, b) } else { (b, a) };
-
-        N::Edge::from((a, b))
-    }
-
-    /// Return the number of nodes in the graph.
+    /// Number of nodes.
     pub fn node_count(&self) -> usize {
         self.nodes.len()
     }
 
-    /// Return the number of edges in the graph.
+    /// Number of edges.
     pub fn edge_count(&self) -> usize {
         self.edges.len()
     }
 
-    /// Add node `n` to the graph.
+    /// Adds node `n` if absent.
     pub fn add_node(&mut self, n: N) {
         self.nodes.entry(n).or_default();
     }
 
-    /// Remove a node `n` from the graph.
-    ///
-    /// Computes in **O(N)** time, due to the removal of edges with other nodes.
+    /// Removes node `n` and its edges. O(N).
     pub fn remove_node(&mut self, n: N) {
         let Some(links) = self.nodes.swap_remove(&n) else {
             return;
         };
 
-        let links = links.into_iter().map(N::Adjacent::into);
-
-        for (succ, dir) in links {
+        for (succ, dir) in links.into_iter().map(N::Adjacent::into) {
             let edge = if dir == Outgoing {
-                Self::edge_key(n, succ)
+                (n, succ)
             } else {
-                Self::edge_key(succ, n)
+                (succ, n)
             };
-            // remove all successor links
             self.remove_single_edge(succ, n, dir.opposite());
-            // Remove all edge values
-            self.edges.remove(&edge);
+            self.edges.remove(&N::Edge::from(edge));
         }
     }
 
-    /// Return `true` if the node is contained in the graph.
+    /// Whether `n` is in the graph.
     pub fn contains_node(&self, n: N) -> bool {
         self.nodes.contains_key(&n)
     }
 
-    /// Add an edge connecting `a` and `b` to the graph.
-    /// For a directed graph, the edge is directed from `a` to `b`.
-    ///
-    /// Inserts nodes `a` and/or `b` if they aren't already part of the graph.
+    /// Adds the edge `a -> b`, inserting the nodes if needed.
     pub fn add_edge(&mut self, a: N, b: N) {
-        if self.edges.insert(Self::edge_key(a, b)) {
-            // insert in the adjacency list if it's a new edge
+        if self.edges.insert(N::Edge::from((a, b))) {
             self.nodes
                 .entry(a)
                 .or_insert_with(|| Vec::with_capacity(1))
                 .push(N::Adjacent::from((b, Outgoing)));
+            // self loops have no `Incoming` entry
             if a != b {
-                // self loops don't have the Incoming entry
                 self.nodes
                     .entry(b)
                     .or_insert_with(|| Vec::with_capacity(1))
@@ -167,9 +101,6 @@ impl<const DIRECTED: bool, N: GraphNodeId, S: BuildHasher> Graph<DIRECTED, N, S>
         }
     }
 
-    /// Remove edge relation from a to b.
-    ///
-    /// Return `true` if it did exist.
     fn remove_single_edge(&mut self, a: N, b: N, dir: Direction) -> bool {
         let Some(sus) = self.nodes.get_mut(&a) else {
             return false;
@@ -179,7 +110,7 @@ impl<const DIRECTED: bool, N: GraphNodeId, S: BuildHasher> Graph<DIRECTED, N, S>
             .iter()
             .copied()
             .map(N::Adjacent::into)
-            .position(|elt| (DIRECTED && elt == (b, dir)) || (!DIRECTED && elt.0 == b))
+            .position(|elt| elt == (b, dir))
         else {
             return false;
         };
@@ -188,9 +119,7 @@ impl<const DIRECTED: bool, N: GraphNodeId, S: BuildHasher> Graph<DIRECTED, N, S>
         true
     }
 
-    /// Remove edge from `a` to `b` from the graph.
-    ///
-    /// Return `false` if the edge didn't exist.
+    /// Removes the edge `a -> b`; returns whether it existed.
     pub fn remove_edge(&mut self, a: N, b: N) -> bool {
         let exist1 = self.remove_single_edge(a, b, Outgoing);
         let exist2 = if a != b {
@@ -198,37 +127,27 @@ impl<const DIRECTED: bool, N: GraphNodeId, S: BuildHasher> Graph<DIRECTED, N, S>
         } else {
             exist1
         };
-        let weight = self.edges.remove(&Self::edge_key(a, b));
+        let weight = self.edges.remove(&N::Edge::from((a, b)));
         debug_assert!(exist1 == exist2 && exist1 == weight);
         weight
     }
 
-    /// Reserve capacity for at least `additional` more edges to be inserted
-    /// in the graph.
+    /// Reserves room for `additional` more edges.
     pub fn reserve_edges(&mut self, additional: usize) {
         self.edges.reserve(additional);
     }
 
-    /// Return an iterator over the nodes of the graph.
+    /// Iterates the nodes in insertion order.
     pub fn nodes(&self) -> impl DoubleEndedIterator<Item = N> + ExactSizeIterator<Item = N> + '_ {
         self.nodes.keys().copied()
     }
 
-    /// Return an iterator of all nodes with an edge starting from `a`.
+    /// Nodes with an edge starting from `a`.
     pub fn neighbors(&self, a: N) -> impl DoubleEndedIterator<Item = N> + '_ {
-        let iter = match self.nodes.get(&a) {
-            Some(neigh) => neigh.iter(),
-            None => [].iter(),
-        };
-
-        iter.copied()
-            .map(N::Adjacent::into)
-            .filter_map(|(n, dir)| (!DIRECTED || dir == Outgoing).then_some(n))
+        self.neighbors_directed(a, Outgoing)
     }
 
-    /// Return an iterator of all neighbors that have an edge between them and
-    /// `a`, in the specified direction.
-    /// If the graph's edges are undirected, this is equivalent to *.neighbors(a)*.
+    /// Neighbors of `a` along edges in direction `dir` (a self loop counts in both).
     pub fn neighbors_directed(
         &self,
         a: N,
@@ -241,37 +160,20 @@ impl<const DIRECTED: bool, N: GraphNodeId, S: BuildHasher> Graph<DIRECTED, N, S>
 
         iter.copied()
             .map(N::Adjacent::into)
-            .filter_map(move |(n, d)| (!DIRECTED || d == dir || n == a).then_some(n))
+            .filter_map(move |(n, d)| (d == dir || n == a).then_some(n))
     }
 
-    /// Return an iterator of target nodes with an edge starting from `a`,
-    /// paired with their respective edge weights.
-    pub fn edges(&self, a: N) -> impl DoubleEndedIterator<Item = (N, N)> + '_ {
-        self.neighbors(a)
-            .map(move |b| match self.edges.get(&Self::edge_key(a, b)) {
-                None => unreachable!(),
-                Some(_) => (a, b),
-            })
-    }
-
-    /// Return an iterator of target nodes with an edge starting from `a`,
-    /// paired with their respective edge weights.
+    /// Edges of `a` in direction `dir`, as `(from, to)` pairs.
     pub fn edges_directed(
         &self,
         a: N,
         dir: Direction,
     ) -> impl DoubleEndedIterator<Item = (N, N)> + '_ {
-        self.neighbors_directed(a, dir).map(move |b| {
-            let (a, b) = if dir == Incoming { (b, a) } else { (a, b) };
-
-            match self.edges.get(&Self::edge_key(a, b)) {
-                None => unreachable!(),
-                Some(_) => (a, b),
-            }
-        })
+        self.neighbors_directed(a, dir)
+            .map(move |b| if dir == Incoming { (b, a) } else { (a, b) })
     }
 
-    /// Return an iterator over all edges of the graph with their weight in arbitrary order.
+    /// Iterates all edges in arbitrary order.
     pub fn all_edges(&self) -> impl ExactSizeIterator<Item = (N, N)> + '_ {
         self.edges.iter().copied().map(N::Edge::into)
     }
@@ -280,22 +182,12 @@ impl<const DIRECTED: bool, N: GraphNodeId, S: BuildHasher> Graph<DIRECTED, N, S>
         self.nodes.get_index_of(&ix).unwrap()
     }
 
-    /// Converts from one [`GraphNodeId`] type to another. If the conversion fails,
-    /// it returns the error from the target type's [`TryFrom`] implementation.
-    ///
-    /// Nodes must uniquely convert from `N` to `T` (i.e. no two `N` can convert
-    /// to the same `T`).
-    ///
-    /// # Errors
-    ///
-    /// If the conversion fails, it returns an error of type `N::Error`.
-    pub fn try_convert<T>(self) -> Result<Graph<DIRECTED, T, S>, N::Error>
+    /// Converts the node type; nodes must convert uniquely.
+    pub fn try_convert<T>(self) -> Result<DiGraph<T>, N::Error>
     where
         N: TryInto<T>,
         T: GraphNodeId,
-        S: Default,
     {
-        // Converts the node key and every adjacency list entry from `N` to `T`.
         fn try_convert_node<N: GraphNodeId + TryInto<T>, T: GraphNodeId>(
             (key, adj): (N, Vec<N::Adjacent>),
         ) -> Result<(T, Vec<T::Adjacent>), N::Error> {
@@ -309,7 +201,6 @@ impl<const DIRECTED: bool, N: GraphNodeId, S: BuildHasher> Graph<DIRECTED, N, S>
                 .collect::<Result<_, N::Error>>()?;
             Ok((key, adj))
         }
-        // Unpacks the edge pair, converts the nodes from `N` to `T`, and repacks them.
         fn try_convert_edge<N: GraphNodeId + TryInto<T>, T: GraphNodeId>(
             edge: N::Edge,
         ) -> Result<T::Edge, N::Error> {
@@ -327,36 +218,14 @@ impl<const DIRECTED: bool, N: GraphNodeId, S: BuildHasher> Graph<DIRECTED, N, S>
             .into_iter()
             .map(try_convert_edge::<N, T>)
             .collect::<Result<_, N::Error>>()?;
-        Ok(Graph { nodes, edges })
+        Ok(DiGraph { nodes, edges })
     }
-}
 
-/// Create a new empty `Graph`.
-impl<const DIRECTED: bool, N, S> Default for Graph<DIRECTED, N, S>
-where
-    N: GraphNodeId,
-    S: BuildHasher + Default,
-{
-    fn default() -> Self {
-        Self::with_capacity(0, 0)
-    }
-}
-
-impl<N: GraphNodeId, S: BuildHasher> DiGraph<N, S> {
-    /// Tries to topologically sort this directed graph.
+    /// Topologically sorts the graph, reusing `scratch`'s allocation.
     ///
-    /// If the graph is acyclic, returns [`Ok`] with the list of [`GraphNodeId`]s
-    /// in a valid topological order. If the graph contains cycles, returns [`Err`]
-    /// with the list of strongly-connected components that contain cycles
-    /// (also in a valid topological order).
-    ///
-    /// # Errors
-    ///
-    /// - If the graph contains a self-loop, returns [`DiGraphToposortError::Loop`].
-    /// - If the graph contains cycles, returns [`DiGraphToposortError::Cycle`].
+    /// On failure returns the self-loop, or the simple cycles of each strongly-connected component.
     pub fn toposort(&self, mut scratch: Vec<N>) -> Result<Vec<N>, DiGraphToposortError<N>> {
-        // Check explicitly for self-edges.
-        // `iter_sccs` won't report them as cycles because they still form components of one node.
+        // `iter_sccs` does not report self loops: they form single-node components.
         if let Some((node, _)) = self.all_edges().find(|(left, right)| left == right) {
             return Err(DiGraphToposortError::Loop(node));
         }
@@ -368,17 +237,14 @@ impl<N: GraphNodeId, S: BuildHasher> DiGraph<N, S> {
         let mut sccs_with_cycles = Vec::new();
 
         for scc in self.iter_sccs() {
-            // A strongly-connected component is a group of nodes who can all reach each other
-            // through one or more paths. If an SCC contains more than one node, there must be
-            // at least one cycle within them.
             top_sorted_nodes.extend_from_slice(&scc);
+            // more than one node in a component means a cycle
             if scc.len() > 1 {
                 sccs_with_cycles.push(scc);
             }
         }
 
         if sccs_with_cycles.is_empty() {
-            // reverse to get topological order
             top_sorted_nodes.reverse();
             Ok(top_sorted_nodes)
         } else {
@@ -391,15 +257,11 @@ impl<N: GraphNodeId, S: BuildHasher> DiGraph<N, S> {
         }
     }
 
-    /// Returns the simple cycles in a strongly-connected component of a directed graph.
-    ///
-    /// The algorithm implemented comes from
-    /// ["Finding all the elementary circuits of a directed graph"][1] by D. B. Johnson.
-    ///
-    /// [1]: https://doi.org/10.1137/0204007
-    pub fn simple_cycles_in_component(&self, scc: &[N]) -> Vec<Vec<N>> {
+    /// Simple cycles of a strongly-connected component, by D. B. Johnson,
+    /// ["Finding all the elementary circuits of a directed graph"](https://doi.org/10.1137/0204007).
+    fn simple_cycles_in_component(&self, scc: &[N]) -> Vec<Vec<N>> {
         let mut cycles = vec![];
-        let mut sccs = vec![SmallVec::from_slice(scc)];
+        let mut sccs = vec![SmallVec::<[N; 4]>::from_slice(scc)];
 
         while let Some(mut scc) = sccs.pop() {
             // only look at nodes and edges in this strongly-connected component
@@ -418,48 +280,38 @@ impl<N: GraphNodeId, S: BuildHasher> DiGraph<N, S> {
 
             // path of nodes that may form a cycle
             let mut path = Vec::with_capacity(subgraph.node_count());
-            // we mark nodes as "blocked" to avoid finding permutations of the same cycles
+            // "blocked" nodes avoid finding permutations of the same cycles
             let mut blocked: HashSet<_> =
                 HashSet::with_capacity_and_hasher(subgraph.node_count(), Default::default());
-            // connects nodes along path segments that can't be part of a cycle (given current root)
-            // those nodes can be unblocked at the same time
+            // nodes along path segments that can't be part of a cycle (given current root) unblock together
             let mut unblock_together: HashMap<N, HashSet<N>> =
                 HashMap::with_capacity_and_hasher(subgraph.node_count(), Default::default());
-            // stack for unblocking nodes
             let mut unblock_stack = Vec::with_capacity(subgraph.node_count());
             // nodes can be involved in multiple cycles
             let mut maybe_in_more_cycles: HashSet<N> =
                 HashSet::with_capacity_and_hasher(subgraph.node_count(), Default::default());
-            // stack for DFS
             let mut stack = Vec::with_capacity(subgraph.node_count());
 
-            // we're going to look for all cycles that begin and end at this node
+            // look for all cycles that begin and end at this node
             let root = scc.pop().unwrap();
-            // start a path at the root
             path.clear();
             path.push(root);
-            // mark this node as blocked
             blocked.insert(root);
 
-            // DFS
             stack.clear();
             stack.push((root, subgraph.neighbors(root)));
             while !stack.is_empty() {
-                let &mut (ref node, ref mut successors) = stack.last_mut().unwrap();
+                let (node, successors) = stack.last_mut().unwrap();
                 if let Some(next) = successors.next() {
                     if next == root {
-                        // found a cycle
                         maybe_in_more_cycles.extend(path.iter());
                         cycles.push(path.clone());
                     } else if !blocked.contains(&next) {
-                        // first time seeing `next` on this path
                         maybe_in_more_cycles.remove(&next);
                         path.push(next);
                         blocked.insert(next);
                         stack.push((next, subgraph.neighbors(next)));
                         continue;
-                    } else {
-                        // not first time seeing `next` on this path
                     }
                 }
 
@@ -481,7 +333,6 @@ impl<N: GraphNodeId, S: BuildHasher> DiGraph<N, S> {
                         }
                     }
 
-                    // remove node from path and DFS stack
                     path.pop();
                     stack.pop();
                 }
@@ -489,7 +340,6 @@ impl<N: GraphNodeId, S: BuildHasher> DiGraph<N, S> {
 
             drop(stack);
 
-            // remove node from subgraph
             subgraph.remove_node(root);
 
             // divide remainder into smaller SCCs
@@ -499,7 +349,7 @@ impl<N: GraphNodeId, S: BuildHasher> DiGraph<N, S> {
         cycles
     }
 
-    /// Iterate over all *Strongly Connected Components* in this graph.
+    /// All *strongly connected components*, in reverse topological order.
     pub(crate) fn iter_sccs(&self) -> impl Iterator<Item = SmallVec<[N; 4]>> + '_ {
         super::tarjan_scc::new_tarjan_scc(self)
     }
@@ -520,14 +370,14 @@ pub enum DiGraphToposortError<N: GraphNodeId> {
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Ord, Eq, Hash)]
 #[repr(u8)]
 pub enum Direction {
-    /// An `Outgoing` edge is an outward edge *from* the current node.
+    /// An outward edge *from* the current node.
     Outgoing = 0,
-    /// An `Incoming` edge is an inbound edge *to* the current node.
+    /// An inbound edge *to* the current node.
     Incoming = 1,
 }
 
 impl Direction {
-    /// Return the opposite `Direction`.
+    /// The other direction.
     #[inline]
     pub fn opposite(self) -> Self {
         match self {

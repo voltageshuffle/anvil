@@ -59,7 +59,17 @@ pub struct OutputDevice {
 /// A running output stream. Dropping it stops the stream and joins its thread; the callback is never called
 /// again afterwards.
 pub struct Output {
-    _stream: Box<dyn Send>,
+    _stream: Stream,
+}
+
+#[allow(dead_code, reason = "each variant is held only for its Drop")]
+enum Stream {
+    #[cfg(all(target_os = "linux", feature = "pipewire"))]
+    PipeWire(pipewire::Stream),
+    #[cfg(all(target_os = "linux", feature = "alsa"))]
+    Alsa(alsa::Stream),
+    #[cfg(all(windows, feature = "wasapi"))]
+    Wasapi(wasapi::Stream),
 }
 
 /// The output devices, sorted by name. Empty when the platform backend cannot list them (ALSA lists only its
@@ -81,28 +91,36 @@ pub fn devices() -> Vec<OutputDevice> {
 /// Opens the stream on the device `id` of [`devices`], or on the system default for `None`, and starts calling
 /// `fill`. An id that no longer exists plays on the default device (WASAPI) or is left to the session manager's
 /// routing (PipeWire). `None` when no backend could be opened (or none is compiled in).
-// Only some backends read `device`.
-#[allow(unused_variables)]
 pub fn open(app_name: &CStr, device: Option<&str>, fill: Fill) -> Option<Output> {
-    #[cfg(all(target_os = "linux", feature = "pipewire", feature = "alsa"))]
-    let stream: Box<dyn Send> = match pipewire::open(app_name, device, fill) {
-        Ok(s) => Box::new(s),
-        Err(fill) => Box::new(alsa::open(fill)?),
+    // Only some backends read these.
+    let _ = (app_name, device);
+    #[cfg(all(target_os = "linux", feature = "pipewire"))]
+    let fill = match pipewire::open(app_name, device, fill) {
+        Ok(s) => {
+            return Some(Output {
+                _stream: Stream::PipeWire(s),
+            });
+        }
+        Err(fill) => fill,
     };
-    #[cfg(all(target_os = "linux", feature = "pipewire", not(feature = "alsa")))]
-    let stream: Box<dyn Send> = match pipewire::open(app_name, device, fill) {
-        Ok(s) => Box::new(s),
-        Err(_) => return None,
-    };
-    #[cfg(all(target_os = "linux", feature = "alsa", not(feature = "pipewire")))]
-    let stream: Box<dyn Send> = Box::new(alsa::open(fill)?);
+    #[cfg(all(target_os = "linux", feature = "alsa"))]
+    {
+        alsa::open(fill).map(|s| Output {
+            _stream: Stream::Alsa(s),
+        })
+    }
     #[cfg(all(windows, feature = "wasapi"))]
-    let stream: Box<dyn Send> = Box::new(wasapi::open(device, fill)?);
+    {
+        wasapi::open(device, fill).map(|s| Output {
+            _stream: Stream::Wasapi(s),
+        })
+    }
     #[cfg(not(any(
-        all(target_os = "linux", any(feature = "pipewire", feature = "alsa")),
+        all(target_os = "linux", feature = "alsa"),
         all(windows, feature = "wasapi")
     )))]
-    let stream: Box<dyn Send> = return None;
-    #[allow(unreachable_code)]
-    Some(Output { _stream: stream })
+    {
+        let _ = fill;
+        None
+    }
 }

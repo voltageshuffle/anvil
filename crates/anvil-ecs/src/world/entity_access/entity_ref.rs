@@ -1,13 +1,9 @@
 use crate::{
     archetype::Archetype,
-    change_detection::{ComponentTicks, MaybeLocation},
+    change_detection::ComponentTicks,
     component::{Component, ComponentId},
     entity::{ContainsEntity, Entity, EntityEquivalent, EntityLocation},
-    query::{QueryAccessError, ReadOnlyQueryData, ReleaseStateQueryData, SingleEntityQueryData},
-    world::{
-        DynamicComponentFetch, Ref, error::EntityComponentError,
-        unsafe_world_cell::UnsafeEntityCell,
-    },
+    world::{Ref, unsafe_world_cell::UnsafeEntityCell},
 };
 
 use core::{
@@ -17,10 +13,6 @@ use core::{
 };
 
 /// A read-only reference to a particular [`Entity`] and all of its components.
-///
-/// # Examples
-///
-/// Read-only access disjoint with mutable access.
 #[derive(Copy, Clone)]
 pub struct EntityRef<'w> {
     cell: UnsafeEntityCell<'w>,
@@ -56,37 +48,18 @@ impl<'w> EntityRef<'w> {
     }
 
     /// Returns `true` if the current entity has a component of type `T`.
-    /// Otherwise, this returns `false`.
-    ///
-    /// ## Notes
-    ///
-    /// If you do not know the concrete type of a component, consider using
-    /// [`Self::contains_id`] or [`Self::contains_type_id`].
     #[inline]
     pub fn contains<T: Component>(&self) -> bool {
         self.contains_type_id(TypeId::of::<T>())
     }
 
-    /// Returns `true` if the current entity has a component identified by `component_id`.
-    /// Otherwise, this returns false.
-    ///
-    /// ## Notes
-    ///
-    /// - If you know the concrete type of the component, you should prefer [`Self::contains`].
-    /// - If you know the component's [`TypeId`] but not its [`ComponentId`], consider using
-    ///   [`Self::contains_type_id`].
+    /// Returns `true` if the current entity has the component `component_id`.
     #[inline]
     pub fn contains_id(&self, component_id: ComponentId) -> bool {
         self.cell.contains_id(component_id)
     }
 
-    /// Returns `true` if the current entity has a component with the type identified by `type_id`.
-    /// Otherwise, this returns false.
-    ///
-    /// ## Notes
-    ///
-    /// - If you know the concrete type of the component, you should prefer [`Self::contains`].
-    /// - If you have a [`ComponentId`] instead of a [`TypeId`], consider using [`Self::contains_id`].
+    /// Returns `true` if the current entity has a component with the type `type_id`.
     #[inline]
     pub fn contains_type_id(&self, type_id: TypeId) -> bool {
         self.cell.contains_type_id(type_id)
@@ -110,89 +83,11 @@ impl<'w> EntityRef<'w> {
         unsafe { self.cell.get_ref::<T>() }
     }
 
-    /// Retrieves the change ticks for the given component. This can be useful for implementing change
-    /// detection in custom runtimes.
+    /// Retrieves the change ticks for the given component.
     #[inline]
     pub fn get_change_ticks<T: Component>(&self) -> Option<ComponentTicks> {
         // SAFETY: We have read-only access to all components of this entity.
         unsafe { self.cell.get_change_ticks::<T>() }
-    }
-
-    /// Get the [`MaybeLocation`] from where the given [`Component`] was last changed from.
-    /// This contains information regarding the last place (in code) that changed this component and can be useful for debugging.
-    /// For more information, see [`Location`](https://doc.rust-lang.org/nightly/core/panic/struct.Location.html).
-    pub fn get_changed_by<T: Component>(&self) -> Option<MaybeLocation> {
-        // SAFETY: We have read-only access to all components of this entity.
-        unsafe { self.cell.get_changed_by::<T>() }
-    }
-
-    /// Retrieves the change ticks for the given [`ComponentId`]. This can be useful for implementing change
-    /// detection in custom runtimes.
-    ///
-    /// **You should prefer to use the typed API [`EntityRef::get_change_ticks`] where possible and only
-    /// use this in cases where the actual component types are not known at
-    /// compile time.**
-    #[inline]
-    pub fn get_change_ticks_by_id(&self, component_id: ComponentId) -> Option<ComponentTicks> {
-        // SAFETY: We have read-only access to all components of this entity.
-        unsafe { self.cell.get_change_ticks_by_id(component_id) }
-    }
-
-    /// Returns untyped read-only reference(s) to component(s) for the
-    /// current entity, based on the given [`ComponentId`]s.
-    ///
-    /// **You should prefer to use the typed API [`EntityRef::get`] where
-    /// possible and only use this in cases where the actual component types
-    /// are not known at compile time.**
-    ///
-    /// Unlike [`EntityRef::get`], this returns untyped reference(s) to
-    /// component(s), and it's the job of the caller to ensure the correct
-    /// type(s) are dereferenced (if necessary).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`EntityComponentError::MissingComponent`] if the entity does
-    /// not have a component.
-    ///
-    /// # Examples
-    ///
-    /// ## Single [`ComponentId`]
-    ///
-    /// ## Array of [`ComponentId`]s
-    ///
-    /// ## Slice of [`ComponentId`]s
-    ///
-    /// ## `HashSet` of [`ComponentId`]s
-    #[inline]
-    pub fn get_by_id<F: DynamicComponentFetch>(
-        &self,
-        component_ids: F,
-    ) -> Result<F::Ref<'w>, EntityComponentError> {
-        // SAFETY: We have read-only access to all components of this entity.
-        unsafe { component_ids.fetch_ref(self.cell) }
-    }
-
-    /// Returns read-only components for the current entity that match the query `Q`.
-    ///
-    /// # Panics
-    ///
-    /// If the entity does not have the components required by the query `Q`.
-    pub fn components<Q: ReadOnlyQueryData + ReleaseStateQueryData + SingleEntityQueryData>(
-        &self,
-    ) -> Q::Item<'w, 'static> {
-        self.get_components::<Q>()
-            .expect("Query does not match the current entity")
-    }
-
-    /// Returns read-only components for the current entity that match the query `Q`,
-    /// or `None` if the entity does not have the components required by the query `Q`.
-    pub fn get_components<Q: ReadOnlyQueryData + ReleaseStateQueryData + SingleEntityQueryData>(
-        &self,
-    ) -> Result<Q::Item<'w, 'static>, QueryAccessError> {
-        // SAFETY:
-        // - We have read-only access to all components of this entity.
-        // - The query is read-only, and read-only references cannot have conflicts.
-        unsafe { self.cell.get_components::<Q>() }
     }
 }
 

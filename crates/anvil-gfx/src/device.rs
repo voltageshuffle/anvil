@@ -8,8 +8,6 @@ use anvil_window::RawWindow;
 
 use super::gpu;
 
-pub type GfxInitError = gpu::InitError;
-
 pub struct GfxDevice {
     pub device: gpu::Device,
 }
@@ -21,28 +19,9 @@ impl GfxDevice {
         adapter_name: Option<&str>,
         window: RawWindow,
         validation: bool,
-    ) -> Result<(Self, GfxSurface), GfxInitError> {
+    ) -> Result<(Self, GfxSurface), gpu::InitError> {
         let (device, surface) = gpu::create(adapter_name, window, validation)?;
         Ok((Self { device }, GfxSurface { surface }))
-    }
-
-    /// [`gpu::Device::write_buffer`].
-    pub fn write_buffer(&self, dst: &gpu::Buffer, offset: gpu::BufferAddress, data: &[u8]) {
-        self.device.write_buffer(dst, offset, data);
-    }
-
-    /// [`gpu::Device::write_texture`].
-    pub fn write_texture(
-        &self,
-        texture: &gpu::Texture,
-        mip_level: u32,
-        layer: u32,
-        data: &[u8],
-        row_bytes: u32,
-        extent: gpu::Extent3d,
-    ) {
-        self.device
-            .write_texture(texture, mip_level, layer, data, row_bytes, extent);
     }
 }
 

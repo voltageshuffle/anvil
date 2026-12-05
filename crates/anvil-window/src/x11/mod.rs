@@ -157,7 +157,7 @@ impl Window {
     pub fn raw(&self) -> RawWindow {
         self.0.raw()
     }
-    pub fn pump(&mut self, timeout: Option<Duration>, sink: &mut dyn FnMut(Event)) {
+    pub fn pump(&mut self, timeout: Option<Duration>, sink: &mut impl FnMut(Event)) {
         self.0.pump(timeout, sink);
     }
     pub fn inner_size(&self) -> (u32, u32) {
@@ -999,7 +999,7 @@ impl Inner {
         unsafe { libc::poll(&mut pfd, 1, ms) };
     }
 
-    pub fn pump(&mut self, timeout: Option<Duration>, sink: &mut dyn FnMut(Event)) {
+    pub fn pump(&mut self, timeout: Option<Duration>, sink: &mut impl FnMut(Event)) {
         if self.dead {
             return;
         }
@@ -1011,7 +1011,7 @@ impl Inner {
         self.drain(sink);
     }
 
-    fn drain(&mut self, sink: &mut dyn FnMut(Event)) -> bool {
+    fn drain(&mut self, sink: &mut impl FnMut(Event)) -> bool {
         let mut any = false;
         loop {
             let p = xc!(self, xcb_poll_for_event());
@@ -1037,13 +1037,13 @@ impl Inner {
         any
     }
 
-    fn refresh_keymap(&mut self, sink: &mut dyn FnMut(Event)) {
+    fn refresh_keymap(&mut self, sink: &mut impl FnMut(Event)) {
         self.keymap_dirty = false;
         self.load_keymap();
         self.emit_modifiers(sink);
     }
 
-    fn emit_modifiers(&mut self, sink: &mut dyn FnMut(Event)) {
+    fn emit_modifiers(&mut self, sink: &mut impl FnMut(Event)) {
         let Some(state) = &self.state else { return };
         let mods = self.xkb.modifiers(state);
         if mods != self.mods {
@@ -1057,7 +1057,7 @@ impl Inner {
         }
     }
 
-    fn handle(&mut self, ev: &Blob, sink: &mut dyn FnMut(Event)) {
+    fn handle(&mut self, ev: &Blob, sink: &mut impl FnMut(Event)) {
         let kind = ev.u8(0) & 0x7f;
         match kind {
             EV_KEY_PRESS | EV_KEY_RELEASE => self.handle_key(ev.u8(1), kind == EV_KEY_PRESS, sink),
@@ -1186,7 +1186,7 @@ impl Inner {
         }
     }
 
-    fn handle_key(&mut self, detail: u8, pressed: bool, sink: &mut dyn FnMut(Event)) {
+    fn handle_key(&mut self, detail: u8, pressed: bool, sink: &mut impl FnMut(Event)) {
         if u32::from(detail) < EVDEV_OFFSET {
             return;
         }

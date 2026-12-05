@@ -4,87 +4,54 @@ use crate::{
     relationship::{Relationship, RelationshipTarget},
     system::Query,
 };
-use alloc::collections::VecDeque;
 
 impl<'w, 's, D: QueryData, F: QueryFilter> Query<'w, 's, D, F> {
-    /// Recursively walks up the tree defined by the given `R` [`Relationship`] until
-    /// there are no more related entities, returning the "root entity" of the relationship hierarchy.
-    ///
-    /// # Warning
-    ///
-    /// For relationship graphs that contain loops, this could loop infinitely.
-    /// If your relationship is not a tree (like the engine's hierarchy), be sure to stop if you encounter a duplicate entity.
-    pub fn root_ancestor<R: Relationship>(&'w self, entity: Entity) -> Entity
+    /// Walks up the `R` relationship until there is no related entity and returns that root.
+    /// Loops forever on a cyclic relationship.
+    pub fn root_ancestor<R: Relationship>(&self, entity: Entity) -> Entity
     where
-        <D as QueryData>::ReadOnly: QueryData<Item<'w, 's> = &'w R>,
+        for<'a> D::ReadOnly: QueryData<Item<'a> = &'a R>,
     {
-        // Recursively search up the tree until we're out of parents
-        match self.get(entity) {
-            Ok(parent) => self.root_ancestor(parent.get()),
-            Err(_) => entity,
+        let mut entity = entity;
+        while let Ok(parent) = self.get(entity) {
+            entity = parent.get();
         }
+        entity
     }
 
-    /// Iterates all descendant entities as defined by the given `entity`'s [`RelationshipTarget`] and their recursive
-    /// [`RelationshipTarget`].
-    ///
-    /// # Warning
-    ///
-    /// For relationship graphs that contain loops, this could loop infinitely.
-    /// If your relationship is not a tree (like the engine's hierarchy), be sure to stop if you encounter a duplicate entity.
-    pub fn iter_descendants<S: RelationshipTarget>(
-        &'w self,
+    /// Calls `f` on every descendant of `entity` through the `S` relationship target, depth-first,
+    /// parents before their children, `entity` itself excluded. Allocation-free (recurses on the call
+    /// stack). Loops forever on a cyclic relationship.
+    #[inline]
+    pub fn for_each_descendant<S: RelationshipTarget>(
+        &self,
         entity: Entity,
-    ) -> DescendantIter<'w, 's, D, F, S>
-    where
-        D::ReadOnly: QueryData<Item<'w, 's> = &'w S>,
+        mut f: impl FnMut(Entity),
+    ) where
+        for<'a> D::ReadOnly: QueryData<Item<'a> = &'a S>,
     {
-        DescendantIter::new(self, entity)
+        self.walk_descendants(entity, &mut f);
     }
-}
 
-/// An [`Iterator`] of [`Entity`]s over the descendants of an [`Entity`].
-///
-/// Traverses the hierarchy breadth-first.
-pub struct DescendantIter<'w, 's, D: QueryData, F: QueryFilter, S: RelationshipTarget>
-where
-    D::ReadOnly: QueryData<Item<'w, 's> = &'w S>,
-{
-    children_query: &'w Query<'w, 's, D, F>,
-    vecdeque: VecDeque<Entity>,
-}
-
-impl<'w, 's, D: QueryData, F: QueryFilter, S: RelationshipTarget> DescendantIter<'w, 's, D, F, S>
-where
-    D::ReadOnly: QueryData<Item<'w, 's> = &'w S>,
-{
-    /// Returns a new [`DescendantIter`].
-    pub fn new(children_query: &'w Query<'w, 's, D, F>, entity: Entity) -> Self {
-        DescendantIter {
-            children_query,
-            vecdeque: children_query
-                .get(entity)
-                .into_iter()
-                .flat_map(RelationshipTarget::iter)
-                .collect(),
-        }
+    /// [`for_each_descendant`](Self::for_each_descendant) that visits `entity` first.
+    #[inline]
+    pub fn for_each_in_tree<S: RelationshipTarget>(&self, entity: Entity, mut f: impl FnMut(Entity))
+    where
+        for<'a> D::ReadOnly: QueryData<Item<'a> = &'a S>,
+    {
+        f(entity);
+        self.walk_descendants(entity, &mut f);
     }
-}
 
-impl<'w, 's, D: QueryData, F: QueryFilter, S: RelationshipTarget> Iterator
-    for DescendantIter<'w, 's, D, F, S>
-where
-    D::ReadOnly: QueryData<Item<'w, 's> = &'w S>,
-{
-    type Item = Entity;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let entity = self.vecdeque.pop_front()?;
-
-        if let Ok(children) = self.children_query.get(entity) {
-            self.vecdeque.extend(children.iter());
+    fn walk_descendants<S: RelationshipTarget>(&self, entity: Entity, f: &mut impl FnMut(Entity))
+    where
+        for<'a> D::ReadOnly: QueryData<Item<'a> = &'a S>,
+    {
+        if let Ok(children) = self.get(entity) {
+            for child in children.iter() {
+                f(child);
+                self.walk_descendants(child, f);
+            }
         }
-
-        Some(entity)
     }
 }

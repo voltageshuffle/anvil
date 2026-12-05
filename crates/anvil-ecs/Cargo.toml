@@ -1,3 +1,5 @@
+lints.workspace = true
+
 # ANVIL-PATCH: forked from the upstream ECS 0.20.1; see src/lib.rs for what changed.
 
 [package]
@@ -15,7 +17,7 @@ description = "Entity component system of the engine"
 license = "MIT OR Apache-2.0"
 
 [features]
-debug = ["anvil-utils/debug", "dep:rand"]
+debug = ["anvil-utils/debug"]
 
 [lib]
 name = "anvil_ecs"
@@ -47,9 +49,6 @@ path = "../anvil-utils"
 version = "2.3"
 default-features = false
 
-[dependencies.bumpalo]
-version = "3"
-
 [dependencies.concurrent-queue]
 version = "2.5.0"
 default-features = false
@@ -60,7 +59,6 @@ features = [
     "from",
     "display",
     "into",
-    "as_ref",
     "deref",
     "deref_mut",
 ]
@@ -82,11 +80,6 @@ default-features = false
 version = "0.5.4"
 default-features = false
 
-[dependencies.rand]
-version = "0.10"
-optional = true
-default-features = false
-
 [dependencies.slotmap]
 version = "1.0.7"
 default-features = false
@@ -106,35 +99,3 @@ default-features = false
 [dependencies.variadics_please]
 version = "2.0"
 default-features = false
-
-[lints.clippy]
-alloc_instead_of_core = "warn"
-allow_attributes = "warn"
-allow_attributes_without_reason = "warn"
-doc_markdown = "warn"
-manual_let_else = "warn"
-match_same_arms = "warn"
-needless_lifetimes = "allow"
-nonstandard_macro_braces = "warn"
-print_stderr = "warn"
-print_stdout = "warn"
-ptr_as_ptr = "warn"
-ptr_cast_constness = "warn"
-redundant_closure_for_method_calls = "warn"
-redundant_else = "warn"
-ref_as_ptr = "warn"
-semicolon_if_nothing_returned = "warn"
-std_instead_of_alloc = "warn"
-std_instead_of_core = "allow"
-too_long_first_doc_paragraph = "allow"
-too_many_arguments = "allow"
-type_complexity = "allow"
-undocumented_unsafe_blocks = "warn"
-unwrap_or_default = "warn"
-
-[lints.rust]
-missing_docs = "warn"
-unsafe_code = "deny"
-unsafe_op_in_unsafe_fn = "warn"
-unused_qualifications = "warn"
-

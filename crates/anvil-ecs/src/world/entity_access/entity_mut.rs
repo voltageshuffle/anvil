@@ -3,11 +3,7 @@ use crate::{
     change_detection::ComponentTicks,
     component::{Component, ComponentId, Mutable},
     entity::{ContainsEntity, Entity, EntityEquivalent, EntityLocation},
-    query::{QueryAccessError, ReadOnlyQueryData, ReleaseStateQueryData, SingleEntityQueryData},
-    world::{
-        DynamicComponentFetch, EntityRef, Mut, Ref, error::EntityComponentError,
-        unsafe_world_cell::UnsafeEntityCell,
-    },
+    world::{EntityRef, Mut, Ref, unsafe_world_cell::UnsafeEntityCell},
 };
 
 use core::{
@@ -18,15 +14,8 @@ use core::{
 
 /// Provides mutable access to a single entity and all of its components.
 ///
-/// Contrast with [`EntityWorldMut`], which allows adding and removing components,
-/// despawning the entity, and provides mutable access to the entire world.
-/// Because of this, `EntityWorldMut` cannot coexist with any other world accesses.
-///
-/// # Examples
-///
-/// Disjoint mutable access.
-///
-/// [`EntityWorldMut`]: crate::world::EntityWorldMut
+/// Unlike [`EntityWorldMut`](crate::world::EntityWorldMut) it cannot add or remove components or
+/// despawn, so it can coexist with other world accesses.
 pub struct EntityMut<'w> {
     cell: UnsafeEntityCell<'w>,
 }
@@ -90,37 +79,18 @@ impl<'w> EntityMut<'w> {
     }
 
     /// Returns `true` if the current entity has a component of type `T`.
-    /// Otherwise, this returns `false`.
-    ///
-    /// ## Notes
-    ///
-    /// If you do not know the concrete type of a component, consider using
-    /// [`Self::contains_id`] or [`Self::contains_type_id`].
     #[inline]
     pub fn contains<T: Component>(&self) -> bool {
         self.contains_type_id(TypeId::of::<T>())
     }
 
-    /// Returns `true` if the current entity has a component identified by `component_id`.
-    /// Otherwise, this returns false.
-    ///
-    /// ## Notes
-    ///
-    /// - If you know the concrete type of the component, you should prefer [`Self::contains`].
-    /// - If you know the component's [`TypeId`] but not its [`ComponentId`], consider using
-    ///   [`Self::contains_type_id`].
+    /// Returns `true` if the current entity has the component `component_id`.
     #[inline]
     pub fn contains_id(&self, component_id: ComponentId) -> bool {
         self.cell.contains_id(component_id)
     }
 
-    /// Returns `true` if the current entity has a component with the type identified by `type_id`.
-    /// Otherwise, this returns false.
-    ///
-    /// ## Notes
-    ///
-    /// - If you know the concrete type of the component, you should prefer [`Self::contains`].
-    /// - If you have a [`ComponentId`] instead of a [`TypeId`], consider using [`Self::contains_id`].
+    /// Returns `true` if the current entity has a component with the type `type_id`.
     #[inline]
     pub fn contains_type_id(&self, type_id: TypeId) -> bool {
         self.cell.contains_type_id(type_id)
@@ -131,25 +101,6 @@ impl<'w> EntityMut<'w> {
     #[inline]
     pub fn get<T: Component>(&self) -> Option<&'_ T> {
         self.as_readonly().get()
-    }
-
-    /// Returns read-only components for the current entity that match the query `Q`.
-    ///
-    /// # Panics
-    ///
-    /// If the entity does not have the components required by the query `Q`.
-    pub fn components<Q: ReadOnlyQueryData + ReleaseStateQueryData + SingleEntityQueryData>(
-        &self,
-    ) -> Q::Item<'_, 'static> {
-        self.as_readonly().components::<Q>()
-    }
-
-    /// Returns read-only components for the current entity that match the query `Q`,
-    /// or [`QueryAccessError`] if the entity does not have the components required by the query `Q`.
-    pub fn get_components<Q: ReadOnlyQueryData + ReleaseStateQueryData + SingleEntityQueryData>(
-        &self,
-    ) -> Result<Q::Item<'_, 'static>, QueryAccessError> {
-        self.as_readonly().get_components::<Q>()
     }
 
     /// Gets access to the component of type `T` for the current entity,
@@ -178,151 +129,10 @@ impl<'w> EntityMut<'w> {
         unsafe { self.cell.get_mut() }
     }
 
-    /// Retrieves the change ticks for the given component. This can be useful for implementing change
-    /// detection in custom runtimes.
+    /// Retrieves the change ticks for the given component.
     #[inline]
     pub fn get_change_ticks<T: Component>(&self) -> Option<ComponentTicks> {
         self.as_readonly().get_change_ticks::<T>()
-    }
-
-    /// Retrieves the change ticks for the given [`ComponentId`]. This can be useful for implementing change
-    /// detection in custom runtimes.
-    ///
-    /// **You should prefer to use the typed API [`EntityWorldMut::get_change_ticks`] where possible and only
-    /// use this in cases where the actual component types are not known at
-    /// compile time.**
-    ///
-    /// [`EntityWorldMut::get_change_ticks`]: crate::world::EntityWorldMut::get_change_ticks
-    #[inline]
-    pub fn get_change_ticks_by_id(&self, component_id: ComponentId) -> Option<ComponentTicks> {
-        self.as_readonly().get_change_ticks_by_id(component_id)
-    }
-
-    /// Returns untyped read-only reference(s) to component(s) for the
-    /// current entity, based on the given [`ComponentId`]s.
-    ///
-    /// **You should prefer to use the typed API [`EntityMut::get`] where
-    /// possible and only use this in cases where the actual component types
-    /// are not known at compile time.**
-    ///
-    /// Unlike [`EntityMut::get`], this returns untyped reference(s) to
-    /// component(s), and it's the job of the caller to ensure the correct
-    /// type(s) are dereferenced (if necessary).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`EntityComponentError::MissingComponent`] if the entity does
-    /// not have a component.
-    ///
-    /// # Examples
-    ///
-    /// For examples on how to use this method, see [`EntityRef::get_by_id`].
-    #[inline]
-    pub fn get_by_id<F: DynamicComponentFetch>(
-        &self,
-        component_ids: F,
-    ) -> Result<F::Ref<'_>, EntityComponentError> {
-        self.as_readonly().get_by_id(component_ids)
-    }
-
-    /// Returns untyped mutable reference(s) to component(s) for
-    /// the current entity, based on the given [`ComponentId`]s.
-    /// Assumes the given [`ComponentId`]s refer to mutable components.
-    ///
-    /// **You should prefer to use the typed API [`EntityMut::get_mut`] where
-    /// possible and only use this in cases where the actual component types
-    /// are not known at compile time.**
-    ///
-    /// Unlike [`EntityMut::get_mut`], this returns untyped reference(s) to
-    /// component(s), and it's the job of the caller to ensure the correct
-    /// type(s) are dereferenced (if necessary).
-    ///
-    /// # Errors
-    ///
-    /// - Returns [`EntityComponentError::MissingComponent`] if the entity does
-    ///   not have a component.
-    /// - Returns [`EntityComponentError::AliasedMutability`] if a component
-    ///   is requested multiple times.
-    ///
-    /// # Safety
-    /// It is the callers responsibility to ensure that
-    /// - the provided [`ComponentId`]s must refer to mutable components.
-    #[inline]
-    pub unsafe fn get_mut_assume_mutable_by_id<F: DynamicComponentFetch>(
-        &mut self,
-        component_ids: F,
-    ) -> Result<F::Mut<'_>, EntityComponentError> {
-        // SAFETY:
-        // - `&mut self` ensures that no references exist to this entity's components.
-        // - We have exclusive access to all components of this entity.
-        unsafe { component_ids.fetch_mut_assume_mutable(self.cell) }
-    }
-
-    /// Consumes `self` and returns untyped mutable reference(s)
-    /// to component(s) with lifetime `'w` for the current entity, based on the
-    /// given [`ComponentId`]s.
-    ///
-    /// **You should prefer to use the typed API [`EntityMut::into_mut`] where
-    /// possible and only use this in cases where the actual component types
-    /// are not known at compile time.**
-    ///
-    /// Unlike [`EntityMut::into_mut`], this returns untyped reference(s) to
-    /// component(s), and it's the job of the caller to ensure the correct
-    /// type(s) are dereferenced (if necessary).
-    ///
-    /// # Errors
-    ///
-    /// - Returns [`EntityComponentError::MissingComponent`] if the entity does
-    ///   not have a component.
-    /// - Returns [`EntityComponentError::AliasedMutability`] if a component
-    ///   is requested multiple times.
-    ///
-    /// # Examples
-    ///
-    /// For examples on how to use this method, see [`EntityMut::into_mut_by_id`].
-    #[inline]
-    pub fn into_mut_by_id<F: DynamicComponentFetch>(
-        self,
-        component_ids: F,
-    ) -> Result<F::Mut<'w>, EntityComponentError> {
-        // SAFETY:
-        // - consuming `self` ensures that no references exist to this entity's components.
-        // - We have exclusive access to all components of this entity.
-        unsafe { component_ids.fetch_mut(self.cell) }
-    }
-
-    /// Consumes `self` and returns untyped mutable reference(s)
-    /// to component(s) with lifetime `'w` for the current entity, based on the
-    /// given [`ComponentId`]s.
-    /// Assumes the given [`ComponentId`]s refer to mutable components.
-    ///
-    /// **You should prefer to use the typed API [`EntityMut::into_mut`] where
-    /// possible and only use this in cases where the actual component types
-    /// are not known at compile time.**
-    ///
-    /// Unlike [`EntityMut::into_mut`], this returns untyped reference(s) to
-    /// component(s), and it's the job of the caller to ensure the correct
-    /// type(s) are dereferenced (if necessary).
-    ///
-    /// # Errors
-    ///
-    /// - Returns [`EntityComponentError::MissingComponent`] if the entity does
-    ///   not have a component.
-    /// - Returns [`EntityComponentError::AliasedMutability`] if a component
-    ///   is requested multiple times.
-    ///
-    /// # Safety
-    /// It is the callers responsibility to ensure that
-    /// - the provided [`ComponentId`]s must refer to mutable components.
-    #[inline]
-    pub unsafe fn into_mut_assume_mutable_by_id<F: DynamicComponentFetch>(
-        self,
-        component_ids: F,
-    ) -> Result<F::Mut<'w>, EntityComponentError> {
-        // SAFETY:
-        // - consuming `self` ensures that no references exist to this entity's components.
-        // - We have exclusive access to all components of this entity.
-        unsafe { component_ids.fetch_mut_assume_mutable(self.cell) }
     }
 }
 

@@ -174,12 +174,6 @@ pub enum ButtonState {
     Released,
 }
 
-impl ButtonState {
-    pub fn is_pressed(self) -> bool {
-        self == Self::Pressed
-    }
-}
-
 #[derive(Clone, PartialEq, Eq)]
 pub enum Key {
     Character(String),
@@ -265,7 +259,6 @@ impl Plugin for InputPlugin {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn fold_input(
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut buttons: ResMut<ButtonInput<MouseButton>>,

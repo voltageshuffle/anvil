@@ -1,11 +1,11 @@
 use crate::{
-    change_detection::{CheckChangeTicks, ComponentTickCells, ComponentTicks, MaybeLocation, Tick},
+    change_detection::{CheckChangeTicks, ComponentTickCells, Tick},
     component::{ComponentId, Components},
     storage::{SparseSet, blob_array::BlobArray},
 };
 use anvil_ptr::{OwningPtr, Ptr, UnsafeCellDeref};
 use anvil_utils::prelude::DebugName;
-use core::{cell::UnsafeCell, panic::Location};
+use core::cell::UnsafeCell;
 
 // ANVIL-PATCH: thread ids from anvil_platform, so the non-send drop check works without std.
 use anvil_platform::thread::ThreadId;
@@ -13,8 +13,6 @@ use anvil_platform::thread::ThreadId;
 /// The type-erased backing storage and metadata for one instance of non send data within a [`World`].
 ///
 /// Values of this type will panic if dropped from a different thread.
-///
-/// [`World`]: crate::world::World
 pub struct NonSendData {
     /// Capacity is 1, length is 1 if `is_present` and 0 otherwise.
     data: BlobArray,
@@ -23,7 +21,6 @@ pub struct NonSendData {
     changed_ticks: UnsafeCell<Tick>,
     type_name: DebugName,
     origin_thread_id: Option<ThreadId>,
-    changed_by: MaybeLocation<UnsafeCell<&'static Location<'static>>>,
 }
 
 impl Drop for NonSendData {
@@ -58,9 +55,6 @@ impl NonSendData {
     const ROW: usize = 0;
 
     /// Validates that the access to `NonSendData` is only done on the thread they were created from.
-    ///
-    /// # Panics
-    /// This will panic if called from a different thread than the one it was inserted from.
     #[inline]
     fn validate_access(&self) {
         if self.origin_thread_id != Some(anvil_platform::thread::current_id()) {
@@ -80,36 +74,7 @@ impl NonSendData {
         self.is_present
     }
 
-    /// Returns a reference to the data, if it exists.
-    ///
-    /// # Panics
-    /// This will panic if a value is present and is not accessed from the original thread it was inserted from.
-    #[inline]
-    pub fn get_data(&self) -> Option<Ptr<'_>> {
-        self.is_present().then(|| {
-            self.validate_access();
-            // SAFETY: We've already checked if a value is present, and there should only be one.
-            unsafe { self.data.get_unchecked(Self::ROW) }
-        })
-    }
-
-    /// Returns a reference to the data's change ticks, if it exists.
-    #[inline]
-    pub fn get_ticks(&self) -> Option<ComponentTicks> {
-        // SAFETY: This is being fetched through a read-only reference to Self, so no other mutable references
-        // to the ticks can exist.
-        unsafe {
-            self.is_present().then(|| ComponentTicks {
-                added: self.added_ticks.read(),
-                changed: self.changed_ticks.read(),
-            })
-        }
-    }
-
     /// Returns references to the data and its change ticks, if it exists.
-    ///
-    /// # Panics
-    /// This will panic if a value is present and is not accessed from the original thread it was inserted in.
     #[inline]
     pub(crate) fn get_with_ticks(&self) -> Option<(Ptr<'_>, ComponentTickCells<'_>)> {
         self.is_present().then(|| {
@@ -120,7 +85,6 @@ impl NonSendData {
                 ComponentTickCells {
                     added: &self.added_ticks,
                     changed: &self.changed_ticks,
-                    changed_by: self.changed_by.as_ref(),
                     summary_tick: None,
                 },
             )
@@ -130,18 +94,10 @@ impl NonSendData {
     /// Inserts a value into the non-send data. If a value is already present
     /// it will be replaced.
     ///
-    /// # Panics
-    /// This will panic if a value is present and is not replaced from the original thread it was inserted in.
-    ///
     /// # Safety
     /// - `value` must be valid for the underlying type for the data.
     #[inline]
-    pub(crate) unsafe fn insert(
-        &mut self,
-        value: OwningPtr<'_>,
-        change_tick: Tick,
-        caller: MaybeLocation,
-    ) {
+    pub(crate) unsafe fn insert(&mut self, value: OwningPtr<'_>, change_tick: Tick) {
         if self.is_present() {
             self.validate_access();
             // SAFETY: The caller ensures that the provided value is valid for the underlying type and
@@ -162,51 +118,18 @@ impl NonSendData {
             self.is_present = true;
         }
         *self.changed_ticks.deref_mut() = change_tick;
-
-        self.changed_by
-            .as_ref()
-            .map(|changed_by| changed_by.deref_mut())
-            .assign(caller);
     }
 
-    /// Removes a value from the data, if present.
-    ///
-    /// # Panics
-    /// This will panic if a value is present and is not removed from the original thread it was inserted from.
+    /// Takes the value out, if present; the caller owns and must drop it.
     #[inline]
-    #[must_use = "The returned pointer to the removed component should be used or dropped"]
-    pub(crate) fn remove(&mut self) -> Option<(OwningPtr<'_>, ComponentTicks, MaybeLocation)> {
+    pub(crate) fn remove(&mut self) -> Option<OwningPtr<'_>> {
         if !self.is_present() {
             return None;
         }
         self.validate_access();
-
         self.is_present = false;
-
-        // SAFETY:
-        // - There is always only one row in the `BlobArray` created during initialization.
-        // - This function has validated that the row is present with the check of `self.is_present`.
-        // - The caller is to take ownership of the value, returned as a `OwningPtr`.
-        let res = unsafe { self.data.get_unchecked_mut(Self::ROW).promote() };
-
-        let caller = self
-            .changed_by
-            .as_ref()
-            // SAFETY: This function is being called through an exclusive mutable reference to Self
-            .map(|changed_by| unsafe { *changed_by.deref_mut() });
-
-        // SAFETY: This function is being called through an exclusive mutable reference to Self, which
-        // makes it sound to read these ticks.
-        unsafe {
-            Some((
-                res,
-                ComponentTicks {
-                    added: self.added_ticks.read(),
-                    changed: self.changed_ticks.read(),
-                },
-                caller,
-            ))
-        }
+        // SAFETY: the single row is initialized (`is_present` was set); the caller takes ownership.
+        Some(unsafe { self.data.get_unchecked_mut(Self::ROW).promote() })
     }
 
     pub(crate) fn check_change_ticks(&mut self, check: CheckChangeTicks) {
@@ -216,31 +139,14 @@ impl NonSendData {
 }
 
 /// The backing store for all non send data stored in the [`World`].
-///
-/// [`World`]: crate::world::World
 #[derive(Default)]
 pub struct NonSends {
     non_sends: SparseSet<ComponentId, NonSendData>,
 }
 
 impl NonSends {
-    /// The total amount of `!Send` data stored in the [`World`]
-    ///
-    /// [`World`]: crate::world::World
-    #[inline]
-    pub fn len(&self) -> usize {
-        self.non_sends.len()
-    }
-
-    /// Iterate over all non send data that have been initialized, i.e. given a [`ComponentId`]
-    pub fn iter(&self) -> impl Iterator<Item = (ComponentId, &NonSendData)> {
-        self.non_sends.iter().map(|(id, data)| (*id, data))
-    }
-
     /// Returns true if there is no `!Send` data stored in the [`World`],
     /// false otherwise.
-    ///
-    /// [`World`]: crate::world::World
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.non_sends.is_empty()
@@ -252,22 +158,19 @@ impl NonSends {
         self.non_sends.get(component_id)
     }
 
+    /// Gets mutable access to some `!Send` data, if it exists.
+    #[inline]
+    pub(crate) fn get_mut(&mut self, component_id: ComponentId) -> Option<&mut NonSendData> {
+        self.non_sends.get_mut(component_id)
+    }
+
     /// Clears all non send data.
     #[inline]
     pub fn clear(&mut self) {
         self.non_sends.clear();
     }
 
-    /// Gets mutable access to `!Send` data, if it exists.
-    #[inline]
-    pub(crate) fn get_mut(&mut self, component_id: ComponentId) -> Option<&mut NonSendData> {
-        self.non_sends.get_mut(component_id)
-    }
-
     /// Fetches or initializes new `!Send` data and returns back its underlying column.
-    ///
-    /// # Panics
-    /// Will panic if `component_id` is not valid for the provided `components`
     pub(crate) fn initialize_with(
         &mut self,
         component_id: ComponentId,
@@ -288,7 +191,6 @@ impl NonSends {
                 changed_ticks: UnsafeCell::new(Tick::new(0)),
                 type_name: component_info.name(),
                 origin_thread_id: None,
-                changed_by: MaybeLocation::caller().map(UnsafeCell::new),
             }
         })
     }

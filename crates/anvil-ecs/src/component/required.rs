@@ -1,5 +1,5 @@
 use alloc::{format, vec::Vec};
-use anvil_base::{hash::FixedHasher, sync::Arc};
+use anvil_base::hash::FixedHasher;
 use anvil_ptr::OwningPtr;
 use core::fmt::Debug;
 use indexmap::{IndexMap, IndexSet};
@@ -7,7 +7,7 @@ use thiserror::Error;
 
 use crate::{
     bundle::BundleInfo,
-    change_detection::{MaybeLocation, Tick},
+    change_detection::Tick,
     component::{Component, ComponentId, Components, ComponentsRegistrator},
     entity::Entity,
     query::DebugCheckedUnwrap as _,
@@ -15,18 +15,92 @@ use crate::{
 };
 
 /// Metadata associated with a required component. See [`Component`] for details.
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub struct RequiredComponent {
     /// The constructor used for the required component.
     pub constructor: RequiredComponentConstructor,
 }
 
 /// A Required Component constructor. See [`Component`] for details.
-#[derive(Clone)]
-pub struct RequiredComponentConstructor(
+///
+/// Plain data: a monomorphised initializer plus the type-erased `fn` pointer it calls, so copying it is free.
+#[derive(Clone, Copy)]
+pub struct RequiredComponentConstructor {
     // Note: this function makes `unsafe` assumptions, so it cannot be public.
-    Arc<dyn Fn(&mut Table, &mut SparseSets, Tick, TableRow, Entity, MaybeLocation)>,
-);
+    init: unsafe fn(&Self, &mut Table, &mut SparseSets, Tick, TableRow, Entity),
+    /// A `fn() -> C` or `fn(ComponentId) -> C` (matching `init`), erased; `init` restores the type.
+    make: fn(),
+    component_id: ComponentId,
+    /// The argument passed to `make` by `init_with`; unused by `init_plain`.
+    arg: ComponentId,
+}
+
+/// Writes `make()` as the required component `C` of the entity.
+///
+/// # Safety
+///
+/// `this.make` must be a `fn() -> C` and `this.component_id` the ID of `C`; the rest as [`RequiredComponentConstructor::initialize`].
+unsafe fn init_plain<C: Component>(
+    this: &RequiredComponentConstructor,
+    table: &mut Table,
+    sparse_sets: &mut SparseSets,
+    change_tick: Tick,
+    table_row: TableRow,
+    entity: Entity,
+) {
+    // SAFETY: `make` was erased from a `fn() -> C` in `RequiredComponentConstructor::new::<C>`.
+    let make = unsafe { core::mem::transmute::<fn(), fn() -> C>(this.make) };
+    OwningPtr::make(make(), |ptr| {
+        // SAFETY: This will only be called in the context of `BundleInfo::write_components`, which will
+        // pass in a valid table_row and entity requiring a C constructor
+        // C::STORAGE_TYPE is the storage type associated with `component_id` / `C`
+        // `ptr` points to valid `C` data, which matches the type associated with `component_id`
+        unsafe {
+            BundleInfo::initialize_required_component(
+                table,
+                sparse_sets,
+                change_tick,
+                table_row,
+                entity,
+                this.component_id,
+                C::STORAGE_TYPE,
+                ptr,
+            );
+        }
+    });
+}
+
+/// Like [`init_plain`], but `this.make` is a `fn(ComponentId) -> C` called with `this.arg`.
+///
+/// # Safety
+///
+/// As [`init_plain`], with `this.make` a `fn(ComponentId) -> C`.
+unsafe fn init_with<C: Component>(
+    this: &RequiredComponentConstructor,
+    table: &mut Table,
+    sparse_sets: &mut SparseSets,
+    change_tick: Tick,
+    table_row: TableRow,
+    entity: Entity,
+) {
+    // SAFETY: `make` was erased from a `fn(ComponentId) -> C` in `RequiredComponentConstructor::new_with::<C>`.
+    let make = unsafe { core::mem::transmute::<fn(), fn(ComponentId) -> C>(this.make) };
+    OwningPtr::make(make(this.arg), |ptr| {
+        // SAFETY: as in `init_plain`.
+        unsafe {
+            BundleInfo::initialize_required_component(
+                table,
+                sparse_sets,
+                change_tick,
+                table_row,
+                entity,
+                this.component_id,
+                C::STORAGE_TYPE,
+                ptr,
+            );
+        }
+    });
+}
 
 impl RequiredComponentConstructor {
     /// Creates a new instance of `RequiredComponentConstructor` for the given type
@@ -34,46 +108,34 @@ impl RequiredComponentConstructor {
     /// # Safety
     ///
     /// - `component_id` must be a valid component for type `C`.
-    pub unsafe fn new<C: Component>(
+    pub unsafe fn new<C: Component>(component_id: ComponentId, constructor: fn() -> C) -> Self {
+        Self {
+            init: init_plain::<C>,
+            // SAFETY: `fn() -> C` and `fn()` are both plain function pointers; `init_plain::<C>` restores the type.
+            make: unsafe { core::mem::transmute::<fn() -> C, fn()>(constructor) },
+            component_id,
+            arg: component_id,
+        }
+    }
+
+    /// Creates a new instance of `RequiredComponentConstructor` for the given type, whose constructor is
+    /// called with `arg`.
+    ///
+    /// # Safety
+    ///
+    /// - `component_id` must be a valid component for type `C`.
+    pub unsafe fn new_with<C: Component>(
         component_id: ComponentId,
-        constructor: impl Fn() -> C + 'static,
+        constructor: fn(ComponentId) -> C,
+        arg: ComponentId,
     ) -> Self {
-        RequiredComponentConstructor({
-            type Constructor = dyn for<'a, 'b> Fn(
-                &'a mut Table,
-                &'b mut SparseSets,
-                Tick,
-                TableRow,
-                Entity,
-                MaybeLocation,
-            );
-
-            let boxed: Arc<Constructor> = Arc::new(
-                move |table, sparse_sets, change_tick, table_row, entity, caller| {
-                    OwningPtr::make(constructor(), |ptr| {
-                        // SAFETY: This will only be called in the context of `BundleInfo::write_components`, which will
-                        // pass in a valid table_row and entity requiring a C constructor
-                        // C::STORAGE_TYPE is the storage type associated with `component_id` / `C`
-                        // `ptr` points to valid `C` data, which matches the type associated with `component_id`
-                        unsafe {
-                            BundleInfo::initialize_required_component(
-                                table,
-                                sparse_sets,
-                                change_tick,
-                                table_row,
-                                entity,
-                                component_id,
-                                C::STORAGE_TYPE,
-                                ptr,
-                                caller,
-                            );
-                        }
-                    });
-                },
-            );
-
-            Arc::from(boxed)
-        })
+        Self {
+            init: init_with::<C>,
+            // SAFETY: `fn(ComponentId) -> C` and `fn()` are both plain function pointers; `init_with::<C>` restores the type.
+            make: unsafe { core::mem::transmute::<fn(ComponentId) -> C, fn()>(constructor) },
+            component_id,
+            arg,
+        }
     }
 
     /// # Safety
@@ -85,6 +147,7 @@ impl RequiredComponentConstructor {
     /// `table` and `sparse_sets` must correspond to storages on a world where `entity` needs this required component initialized.
     ///
     /// Again, don't call this anywhere but [`BundleInfo::write_components`].
+    #[inline]
     pub(crate) unsafe fn initialize(
         &self,
         table: &mut Table,
@@ -92,9 +155,9 @@ impl RequiredComponentConstructor {
         change_tick: Tick,
         table_row: TableRow,
         entity: Entity,
-        caller: MaybeLocation,
     ) {
-        (self.0)(table, sparse_sets, change_tick, table_row, entity, caller);
+        // SAFETY: `init` was built together with `make`; the caller upholds the rest.
+        unsafe { (self.init)(self, table, sparse_sets, change_tick, table_row, entity) };
     }
 }
 
@@ -136,76 +199,31 @@ impl RequiredComponents {
     ///
     /// # Safety
     ///
-    /// - all other components in this [`RequiredComponents`] instance must have been registered in `components`.
+    /// - all other components in this [`RequiredComponents`] instance must have been registered in `components`;
+    /// - `constructor` must return a constructor valid for `C` given the ID of `C` in `components`.
     unsafe fn register<C: Component>(
         &mut self,
         components: &mut ComponentsRegistrator<'_>,
-        constructor: impl Fn() -> C + 'static,
+        constructor: impl FnOnce(ComponentId) -> RequiredComponentConstructor,
     ) {
         let id = components.register_component::<C>();
         // SAFETY:
         // - `id` was just registered in `components`;
-        // - the caller guarantees all other components were registered in `components`.
-        unsafe { self.register_by_id::<C>(id, components, constructor) };
-    }
-
-    /// Registers the [`Component`] with the given `component_id` ID as an explicitly required component.
-    ///
-    /// If the component was not already registered as an explicit required component then it is added
-    /// as one, potentially overriding the constructor of an inherited required component, otherwise panics.
-    ///
-    /// # Safety
-    ///
-    /// - `component_id` must be a valid component in `components` for the type `C`;
-    /// - all other components in this [`RequiredComponents`] instance must have been registered in `components`.
-    unsafe fn register_by_id<C: Component>(
-        &mut self,
-        component_id: ComponentId,
-        components: &Components,
-        constructor: impl Fn() -> C + 'static,
-    ) {
-        // SAFETY: the caller guarantees that `component_id` is valid for the type `C`.
-        let constructor =
-            || unsafe { RequiredComponentConstructor::new(component_id, constructor) };
-
-        // SAFETY:
-        // - the caller guarantees that `component_id` is valid in `components`
         // - the caller guarantees all other components were registered in `components`;
-        // - constructor is guaranteed to create a valid constructor for the component with id `component_id`.
-        unsafe { self.register_dynamic_with(component_id, components, constructor) };
+        // - the caller guarantees the constructor is valid for `C`.
+        unsafe { self.register_constructed(id, components, constructor(id)) };
     }
 
     /// Registers the [`Component`] with the given `component_id` ID as an explicitly required component.
     ///
     /// If the component was not already registered as an explicit required component then it is added
     /// as one, potentially overriding the constructor of an inherited required component, otherwise panics.
-    ///
-    /// # Safety
-    ///
-    /// - `component_id` must be a valid component in `components`;
-    /// - all other components in `self` must have been registered in `components`;
-    /// - `constructor` must return a [`RequiredComponentConstructor`] that constructs a valid instance for the
-    ///   component with ID `component_id`.
-    unsafe fn register_dynamic_with(
-        &mut self,
-        component_id: ComponentId,
-        components: &Components,
-        constructor: impl FnOnce() -> RequiredComponentConstructor,
-    ) {
-        // ANVIL-PATCH: the generic part only builds the constructor; the registration is shared by every caller.
-        // SAFETY: forwarded from this function's own contract (same `component_id`, `components`, constructor).
-        unsafe { self.register_constructed(component_id, components, constructor()) };
-    }
-
-    /// The body of [`Self::register_dynamic_with`] once the constructor exists.
     ///
     /// # Safety
     ///
     /// - `component_id` must be a valid component in `components`;
     /// - all other components in `self` must have been registered in `components`;
     /// - `constructor` must construct a valid instance for the component with ID `component_id`.
-    // ANVIL-PATCH: the body of register_dynamic_with, one copy instead of one per constructor closure.
-    #[inline(never)]
     unsafe fn register_constructed(
         &mut self,
         component_id: ComponentId,
@@ -222,7 +240,7 @@ impl RequiredComponents {
 
         // Insert into `direct`.
         let required_component = RequiredComponent { constructor };
-        entry.insert(required_component.clone());
+        entry.insert(required_component);
 
         // Register inherited required components.
         // SAFETY:
@@ -257,7 +275,7 @@ impl RequiredComponents {
                 Self::register_inherited_required_components_unchecked(
                     &mut self.all,
                     required_id,
-                    required_component.clone(),
+                    *required_component,
                     components,
                 );
             }
@@ -294,7 +312,7 @@ impl RequiredComponents {
                 // SAFETY:
                 // `inherited_required` was associated to `inherited_id`, so it must have been valid for its component.
                 all.entry(inherited_id)
-                    .or_insert_with(|| inherited_required.clone());
+                    .or_insert_with(|| *inherited_required);
             }
         }
 
@@ -338,26 +356,15 @@ impl Components {
     /// When `T` is added to an entity, `R` will also be added if it was not already provided.
     /// The given `constructor` will be used for the creation of `R`.
     ///
-    /// [required components]: Component#required-components
-    ///
     /// # Safety
     ///
     /// - the given component IDs `required` and `requiree` must be valid in `self`;
     /// - the given component ID `required` must be valid for the component type `R`.
-    ///
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`RequiredComponentsError`] if either of these are true:
-    /// - the `required` component is already a *directly* required component for the `requiree`; indirect
-    ///   requirements through other components are allowed. In those cases, the more specific
-    ///   registration will be used.
-    /// - the `requiree` component is already a (possibly indirect) required component for the `required` component.
     pub(crate) unsafe fn register_required_components<R: Component>(
         &mut self,
         requiree: ComponentId,
         required: ComponentId,
-        constructor: impl Fn() -> R + 'static,
+        constructor: fn() -> R,
     ) -> Result<(), RequiredComponentsError> {
         // First step: validate inputs and return errors.
 
@@ -395,8 +402,14 @@ impl Components {
         // SAFETY: the caller guarantees that `requiree` is valid in `self`.
         unsafe {
             self.required_components_scope(requiree, |this, required_components| {
-                // SAFETY: the caller guarantees that `required` is valid for type `R` in `self`
-                required_components.register_by_id(required, this, constructor);
+                // SAFETY:
+                // - the caller guarantees that `required` is valid for type `R` in `self`;
+                // - all other components in `required_components` are registered in `this`.
+                required_components.register_constructed(
+                    required,
+                    this,
+                    RequiredComponentConstructor::new::<R>(required, constructor),
+                );
             });
         }
         // Third step: update the required components and required_by of all the indirect requirements/requirees.
@@ -590,12 +603,33 @@ impl<'a, 'w> RequiredComponentsRegistrator<'a, 'w> {
     ///
     /// If the component was not already registered as an explicit required component then it is added
     /// as one, potentially overriding the constructor of an inherited required component, otherwise panics.
-    pub fn register_required<C: Component>(&mut self, constructor: impl Fn() -> C + 'static) {
+    pub fn register_required<C: Component>(&mut self, constructor: fn() -> C) {
         // SAFETY: we internally guarantee that all components in `required_components`
         // are registered in `components`
         unsafe {
             self.required_components
-                .register(self.components, constructor);
+                .register::<C>(self.components, |id| {
+                    // SAFETY: `id` is the ID of `C` in `components`.
+                    RequiredComponentConstructor::new(id, constructor)
+                });
+        }
+    }
+
+    /// Like [`Self::register_required`], but the constructor receives `arg`, a [`ComponentId`] captured at
+    /// registration (used by resources to name their resource component).
+    pub fn register_required_with<C: Component>(
+        &mut self,
+        constructor: fn(ComponentId) -> C,
+        arg: ComponentId,
+    ) {
+        // SAFETY: we internally guarantee that all components in `required_components`
+        // are registered in `components`
+        unsafe {
+            self.required_components
+                .register::<C>(self.components, |id| {
+                    // SAFETY: `id` is the ID of `C` in `components`.
+                    RequiredComponentConstructor::new_with(id, constructor, arg)
+                });
         }
     }
 }

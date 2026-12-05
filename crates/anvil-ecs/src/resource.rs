@@ -18,22 +18,6 @@ pub use anvil_ecs_macros::Resource;
 /// You can access resource data in systems using the [`Res`] and [`ResMut`] system parameters
 ///
 /// Only one resource of each type can be stored in a [`World`] at any given time.
-///
-/// # `!Sync` Resources
-/// A `!Sync` type cannot implement `Resource`. However, it is possible to wrap a `Send` but not `Sync`
-/// type in [`SyncCell`] or the currently unstable [`Exclusive`] to make it `Sync`. This forces only
-/// having mutable access (`&mut T` only, never `&T`), but makes it safe to reference across multiple
-/// threads.
-///
-/// This will fail to compile since `RefCell` is `!Sync`.
-///
-/// This will compile since the `RefCell` is wrapped with `SyncCell`.
-///
-/// [`Exclusive`]: https://doc.rust-lang.org/nightly/std/sync/struct.Exclusive.html
-/// [`World`]: crate::world::World
-/// [`Res`]: crate::system::Res
-/// [`ResMut`]: crate::system::ResMut
-/// [`SyncCell`]: anvil_base::cell::SyncCell
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a `Resource`",
     label = "invalid `Resource`",
@@ -46,15 +30,6 @@ pub trait Resource: Component {}
 pub struct ResourceEntities(SyncUnsafeCell<SparseArray<ComponentId, Entity>>);
 
 impl ResourceEntities {
-    /// Returns an iterator over all registered resource components and their corresponding entity.
-    ///
-    /// This must scan the entire array of components to find non-empty values,
-    /// which may be slow even if there are few resources.
-    #[inline]
-    pub fn iter(&self) -> impl Iterator<Item = (ComponentId, Entity)> {
-        self.deref().iter().map(|(id, entity)| (id, *entity))
-    }
-
     /// Returns the entity for the given resource component, or `None` if there is no entity.
     #[inline]
     pub fn get(&self, id: ComponentId) -> Option<Entity> {

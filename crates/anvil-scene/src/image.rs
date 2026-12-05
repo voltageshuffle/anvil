@@ -115,10 +115,6 @@ impl ImageSampler {
         repeat: true,
         anisotropy: 1,
     };
-
-    pub const fn with_anisotropy(self, anisotropy: u16) -> Self {
-        Self { anisotropy, ..self }
-    }
 }
 
 impl Default for ImageSampler {
@@ -181,11 +177,21 @@ impl Image {
         image
     }
 
-    /// Every texel of every layer set to `texel` (one texel's bytes in `format`); one level.
+    /// Every texel (block, for compressed formats) of every layer set to `texel` (one texel's or block's bytes in `format`); one level.
     pub fn fill(width: u32, height: u32, layers: u32, format: TextureFormat, texel: &[u8]) -> Self {
         let mut image = Self::base(width, height, layers, 1, format);
         assert_eq!(texel.len(), texel_bytes(format), "image texel size");
-        image.data = Some(texel.repeat(width as usize * height as usize * layers as usize));
+        let (block_w, block_h) = format.block_dimensions();
+        let blocks =
+            width.div_ceil(block_w) as usize * height.div_ceil(block_h) as usize * layers as usize;
+        // Zero (the common clear) is a calloc: no pass over the bytes, and untouched pages stay unmapped.
+        image.data = Some(if texel.iter().all(|&b| b == 0) {
+            alloc::vec![0; blocks * texel.len()]
+        } else if let &[byte] = texel {
+            alloc::vec![byte; blocks]
+        } else {
+            texel.repeat(blocks)
+        });
         image
     }
 
@@ -201,16 +207,6 @@ impl Image {
             | TextureUsages::TEXTURE_BINDING
             | TextureUsages::COPY_SRC;
         image
-    }
-
-    pub fn with_view(mut self, view: TextureViewDimension) -> Self {
-        self.view = view;
-        self
-    }
-
-    pub fn with_sampler(mut self, sampler: ImageSampler) -> Self {
-        self.sampler = sampler;
-        self
     }
 
     pub fn size(&self) -> UVec2 {

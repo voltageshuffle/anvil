@@ -1,14 +1,10 @@
 use crate::thread;
 use alloc::boxed::Box;
-use alloc::vec::Vec;
-use core::cell::{Cell, UnsafeCell};
+use core::cell::UnsafeCell;
 
 /// One slot per thread, each on its own cache line.
 #[repr(align(64))]
-struct Slot<T> {
-    value: UnsafeCell<Option<T>>,
-    busy: Cell<bool>,
-}
+struct Slot<T>(UnsafeCell<Option<T>>);
 
 /// A value per thread, filled in parallel without locks and drained single-threaded afterwards. A thread's slot
 /// is its [`thread::index`], so the slot array holds [`thread::MAX_THREADS`] entries.
@@ -29,29 +25,19 @@ impl<T: Send> Default for PerThread<T> {
 impl<T: Send> PerThread<T> {
     pub fn new() -> Self {
         let slots = (0..thread::MAX_THREADS)
-            .map(|_| Slot {
-                value: UnsafeCell::new(None),
-                busy: Cell::new(false),
-            })
+            .map(|_| Slot(UnsafeCell::new(None)))
             .collect();
         Self { slots }
     }
 
-    /// Runs `f` on the calling thread's value, created with `init` the first time. Not reentrant on one
-    /// `PerThread` (panics).
+    /// Runs `f` on the calling thread's value, created with `init` the first time. `f` must not call
+    /// `scope` / `scope_or` on the same `PerThread` (two live `&mut` to one slot).
     pub fn scope_or<R>(&self, init: impl FnOnce() -> T, f: impl FnOnce(&mut T) -> R) -> R {
-        let slot = &self.slots[thread::index()];
-        assert!(
-            !slot.busy.replace(true),
-            "PerThread::scope is not reentrant"
-        );
-        // SAFETY: only the owning thread reaches its slot, and `busy` rules out a second live `&mut`.
-        let value = unsafe { &mut *slot.value.get() }.get_or_insert_with(init);
-        let out = f(value);
-        slot.busy.set(false);
-        out
+        // SAFETY: only the owning thread reaches its slot, and `f` does not reenter.
+        f(unsafe { &mut *self.slots[thread::index()].0.get() }.get_or_insert_with(init))
     }
 
+    /// [`scope_or`](Self::scope_or) creating the value with `T::default()`.
     pub fn scope<R>(&self, f: impl FnOnce(&mut T) -> R) -> R
     where
         T: Default,
@@ -60,19 +46,9 @@ impl<T: Send> PerThread<T> {
     }
 
     pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut T> {
-        let used = thread::registered().min(self.slots.len());
+        let used = thread::registered();
         self.slots[..used]
             .iter_mut()
-            .filter_map(|s| s.value.get_mut().as_mut())
-    }
-
-    /// Moves every thread's items into `out`, leaving each slot empty but allocated.
-    pub fn drain_into<U>(&mut self, out: &mut Vec<U>)
-    where
-        T: IntoIterator<Item = U> + Default,
-    {
-        for v in self.iter_mut() {
-            out.extend(core::mem::take(v));
-        }
+            .filter_map(|s| s.0.get_mut().as_mut())
     }
 }

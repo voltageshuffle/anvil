@@ -30,10 +30,6 @@ include!(concat!(env!("OUT_DIR"), "/shaders.rs"));
 include!(concat!(env!("OUT_DIR"), "/shader_layouts.rs"));
 
 impl Shader {
-    pub fn module_name(&self) -> &'static str {
-        self.module
-    }
-
     pub fn has_entry(&self, entry: &str) -> bool {
         self.entries.contains(&entry)
     }

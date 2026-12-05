@@ -5,7 +5,7 @@ use anvil_ptr::{ConstNonNull, MovingPtr};
 use crate::{
     archetype::{ARCHETYPE_CREATED, Archetype, ArchetypeCreated, ArchetypeId, SpawnBundleStatus},
     bundle::{Bundle, BundleId, BundleInfo, DynamicBundle, InsertMode},
-    change_detection::{MaybeLocation, Tick},
+    change_detection::Tick,
     entity::{Entity, EntityLocation},
     event::{EntityComponentsTrigger, GlobalTrigger},
     lifecycle::{ADD, AddEvent, INSERT, InsertEvent},
@@ -80,7 +80,6 @@ impl<'w> BundleSpawner<'w> {
                     ARCHETYPE_CREATED,
                     &mut ArchetypeCreated(new_archetype_id),
                     &mut GlobalTrigger,
-                    MaybeLocation::caller(),
                 );
             }
         }
@@ -94,15 +93,11 @@ impl<'w> BundleSpawner<'w> {
     ///   after this function returns before returning to safe code.
     /// - The value pointed to by `bundle` must not be accessed for anything other than [`apply_effect`]
     ///   or dropped.
-    ///
-    /// [`apply_effect`]: crate::bundle::DynamicBundle::apply_effect
     #[inline]
-    #[track_caller]
     pub unsafe fn spawn_at<T: DynamicBundle>(
         &mut self,
         entity: Entity,
         bundle: MovingPtr<'_, T>,
-        caller: MaybeLocation,
     ) -> EntityLocation {
         // SAFETY: We do not make any structural changes to the archetype graph through self.world so these pointers always remain valid
         let bundle_info = unsafe { self.bundle_info.as_ref() };
@@ -136,13 +131,11 @@ impl<'w> BundleSpawner<'w> {
                     self.change_tick,
                     bundle,
                     InsertMode::Replace,
-                    caller,
                 );
             }
             // SAFETY: Entity was just spawned at this location
             unsafe {
                 entities.set_location(entity.index(), Some(location));
-                entities.mark_spawned_or_despawned(entity.index(), caller, self.change_tick);
             }
 
             location
@@ -159,7 +152,6 @@ impl<'w> BundleSpawner<'w> {
                 archetype,
                 entity,
                 bundle_info.iter_contributed_components(),
-                caller,
             );
             if archetype.has_add_observer() {
                 // SAFETY: the ADD event_key corresponds to the Add event's type
@@ -171,14 +163,12 @@ impl<'w> BundleSpawner<'w> {
                         old_archetype: None,
                         new_archetype: Some(archetype),
                     },
-                    caller,
                 );
             }
             deferred_world.trigger_on_insert(
                 archetype,
                 entity,
                 bundle_info.iter_contributed_components(),
-                caller,
                 RelationshipHookMode::Run,
             );
             if archetype.has_insert_observer() {
@@ -191,7 +181,6 @@ impl<'w> BundleSpawner<'w> {
                         old_archetype: None,
                         new_archetype: Some(archetype),
                     },
-                    caller,
                 );
             }
         };

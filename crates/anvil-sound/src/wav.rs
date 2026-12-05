@@ -1,32 +1,7 @@
-//! Sound file headers: what the engine needs of a sound before it plays it.
-//!
-//! `SoundManager::Load` (Engine.dll): a `.ogg` file is a stream
-//! (`SoundDescriptor::StartStream`: played at its own rate, no frequency
-//! set); anything else is a RIFF WAVE loaded whole into a sound buffer made
-//! from the file's own `fmt ` chunk (DS8Sound.dll virtual
-//! `DS8SoundSample::LoadWave`: `RIFFGetChunk` 'RIFF' / 'WAVE' / 'fmt ' / 'data',
-//! `nSamplesPerSec` copied), whose playback frequency is then set absolute
-//! (`DS8SoundSample::SetFrequency` → `IDirectSoundBuffer::SetFrequency`).
-//!
-//! Stock WAVs run 11.025–96 kHz (mostly 44.1 and 48 kHz) and are all integer PCM (8, 16 or 24 bit, one or two
-//! channels); OGGs 44.1 and 48 kHz. [`parse`] reads the PCM layout ([`Wav`]); anything else (compressed WAVs)
-//! is rejected.
+//! RIFF WAVE headers: the PCM layout of a file ([`parse`] -> [`Wav`]). Integer 8 / 16 / 24 / 32 bit and 32-bit
+//! float, plain or `WAVE_FORMAT_EXTENSIBLE`; compressed WAVs are rejected.
 
 use core::ops::Range;
-
-pub fn wav_rate(bytes: &[u8]) -> Option<u32> {
-    fmt_chunk(bytes)?
-        .get(4..8)
-        .map(|r| u32::from_le_bytes(r.try_into().unwrap()))
-}
-
-/// The channel count of a RIFF WAVE (`fmt ` chunk `nChannels`); `None` for
-/// anything else. A multi-channel file cannot be a 3D buffer.
-pub fn wav_channels(bytes: &[u8]) -> Option<u16> {
-    fmt_chunk(bytes)?
-        .get(2..4)
-        .map(|c| u16::from_le_bytes(c.try_into().unwrap()))
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Encoding {
@@ -61,6 +36,61 @@ impl Encoding {
             Encoding::F32 => f32::from_le_bytes([b[0], b[1], b[2], b[3]]),
         }
     }
+
+    /// `out.len()` samples out of `bytes` (little endian, `bytes.len() >= out.len() * width()`): the same values
+    /// as [`Encoding::sample`], as straight-line loops over the slices (the compiler vectorises them).
+    pub fn convert(self, bytes: &[u8], out: &mut [f32]) {
+        debug_assert!(bytes.len() >= out.len() * self.width());
+        match self {
+            Encoding::U8 => {
+                for (o, &b) in out.iter_mut().zip(bytes) {
+                    *o = (b as f32 - 128.0) * (1.0 / 128.0);
+                }
+            }
+            Encoding::I16 => {
+                for (o, b) in out.iter_mut().zip(bytes.as_chunks::<2>().0) {
+                    *o = i16::from_le_bytes(*b) as f32 * (1.0 / 32768.0);
+                }
+            }
+            Encoding::I24 => {
+                use core::arch::x86_64::*;
+                let n = out.len();
+                let mut i = 0;
+                // 8 samples per step: two 16-byte loads (bytes 0..12 and 12..24 of the 24 used) shuffled so each
+                // sample is the top three bytes of a lane, then an arithmetic shift down sign-extends it.
+                // SAFETY: the loads read bytes 3i..3i + 28 and the stores write out[i..i + 8], both checked by the
+                // loop condition; AVX2 is the build baseline.
+                unsafe {
+                    let m = _mm_setr_epi8(-1, 0, 1, 2, -1, 3, 4, 5, -1, 6, 7, 8, -1, 9, 10, 11);
+                    let k = _mm256_set1_ps(1.0 / 8_388_608.0);
+                    while i + 8 <= n && 3 * i + 28 <= bytes.len() {
+                        let p = bytes.as_ptr().add(3 * i);
+                        let v = _mm256_set_m128i(
+                            _mm_shuffle_epi8(_mm_loadu_si128(p.add(12) as *const __m128i), m),
+                            _mm_shuffle_epi8(_mm_loadu_si128(p as *const __m128i), m),
+                        );
+                        let f = _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_srai_epi32::<8>(v)), k);
+                        _mm256_storeu_ps(out.as_mut_ptr().add(i), f);
+                        i += 8;
+                    }
+                }
+                for (o, b) in out[i..].iter_mut().zip(bytes[3 * i..].as_chunks::<3>().0) {
+                    *o = (i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8) as f32
+                        * (1.0 / 8_388_608.0);
+                }
+            }
+            Encoding::I32 => {
+                for (o, b) in out.iter_mut().zip(bytes.as_chunks::<4>().0) {
+                    *o = i32::from_le_bytes(*b) as f32 * (1.0 / 2_147_483_648.0);
+                }
+            }
+            Encoding::F32 => {
+                for (o, b) in out.iter_mut().zip(bytes.as_chunks::<4>().0) {
+                    *o = f32::from_le_bytes(*b);
+                }
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -75,14 +105,15 @@ pub struct Wav {
 /// The PCM layout of a RIFF WAVE (integer 8 / 16 / 24 / 32 bit or 32-bit float, plain or `WAVE_FORMAT_EXTENSIBLE`);
 /// `None` for anything else, a file with no samples, or no `data` chunk.
 pub fn parse(bytes: &[u8]) -> Option<Wav> {
-    let fmt = fmt_chunk(bytes)?.get(..16)?;
+    let fmt_bytes = fmt_chunk(bytes)?;
+    let fmt = fmt_bytes.get(..16)?;
     let mut tag = u16::from_le_bytes([fmt[0], fmt[1]]);
     let channels = u16::from_le_bytes([fmt[2], fmt[3]]);
     let rate = u32::from_le_bytes([fmt[4], fmt[5], fmt[6], fmt[7]]);
     let bits = u16::from_le_bytes([fmt[14], fmt[15]]);
     if tag == 0xFFFE {
         // WAVE_FORMAT_EXTENSIBLE: the format tag opens the sub-format GUID at byte 24 of the chunk.
-        let sub = fmt_chunk(bytes)?.get(24..26)?;
+        let sub = fmt_bytes.get(24..26)?;
         tag = u16::from_le_bytes([sub[0], sub[1]]);
     }
     let encoding = match (tag, bits) {
@@ -109,8 +140,9 @@ pub fn parse(bytes: &[u8]) -> Option<Wav> {
 }
 
 fn fmt_chunk(bytes: &[u8]) -> Option<&[u8]> {
-    let (start, _) = chunk(bytes, b"fmt ")?;
-    bytes.get(start..)
+    let (start, size) = chunk(bytes, b"fmt ")?;
+    // Only the chunk's own bytes: a short chunk must not read into the next one.
+    bytes.get(start..start.saturating_add(size).min(bytes.len()))
 }
 
 fn chunk(bytes: &[u8], id: &[u8; 4]) -> Option<(usize, usize)> {
@@ -127,3 +159,6 @@ fn chunk(bytes: &[u8], id: &[u8; 4]) -> Option<(usize, usize)> {
     }
     None
 }
+
+#[cfg(test)]
+mod tests;

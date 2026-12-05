@@ -8,10 +8,6 @@ pub fn var(name: &CStr) -> Option<String> {
     sys::var(name)
 }
 
-pub fn vars() -> Vec<(String, String)> {
-    sys::vars()
-}
-
 pub fn args() -> Vec<String> {
     sys::args()
 }
@@ -24,15 +20,9 @@ pub fn current_dir() -> Option<String> {
     sys::current_dir()
 }
 
-/// `$TMPDIR` or `/tmp` (Linux); the user's temp directory (Windows).
-pub fn temp_dir() -> String {
-    sys::temp_dir()
-}
-
 #[cfg(target_os = "linux")]
 mod sys {
     use super::*;
-    use alloc::borrow::ToOwned;
 
     pub fn var(name: &CStr) -> Option<String> {
         // SAFETY: `name` is NUL-terminated; the returned pointer is read at once, before any other environment call.
@@ -42,29 +32,6 @@ mod sys {
         }
         // SAFETY: getenv returns a NUL-terminated string.
         Some(String::from_utf8_lossy(unsafe { CStr::from_ptr(p) }.to_bytes()).into_owned())
-    }
-
-    unsafe extern "C" {
-        static environ: *const *const libc::c_char;
-    }
-
-    pub fn vars() -> Vec<(String, String)> {
-        let mut out = Vec::new();
-        // SAFETY: `environ` is a NULL-terminated array of NUL-terminated strings; nothing mutates it meanwhile.
-        unsafe {
-            let mut p = environ;
-            while !p.is_null() && !(*p).is_null() {
-                let kv = CStr::from_ptr(*p).to_bytes();
-                if let Some(i) = kv.iter().position(|&b| b == b'=') {
-                    out.push((
-                        String::from_utf8_lossy(&kv[..i]).into_owned(),
-                        String::from_utf8_lossy(&kv[i + 1..]).into_owned(),
-                    ));
-                }
-                p = p.add(1);
-            }
-        }
-        out
     }
 
     pub fn args() -> Vec<String> {
@@ -117,10 +84,6 @@ mod sys {
             buf.resize(len, 0);
         }
     }
-
-    pub fn temp_dir() -> String {
-        var(c"TMPDIR").unwrap_or_else(|| "/tmp".to_owned())
-    }
 }
 
 #[cfg(windows)]
@@ -160,32 +123,6 @@ mod sys {
         wide_buf(|p, n| unsafe { GetEnvironmentVariableW(w.as_ptr(), p, n) })
     }
 
-    pub fn vars() -> Vec<(String, String)> {
-        let mut out = Vec::new();
-        // SAFETY: the block is a sequence of NUL-terminated strings ended by an empty one, freed after the walk.
-        unsafe {
-            let block = GetEnvironmentStringsW();
-            if block.is_null() {
-                return out;
-            }
-            let mut p = block;
-            while *p != 0 {
-                let mut n = 0;
-                while *p.add(n) != 0 {
-                    n += 1;
-                }
-                let kv = core::slice::from_raw_parts(p, n);
-                // Entries like `=C:=C:\` start with '=': the name begins after it.
-                if let Some(i) = kv.iter().skip(1).position(|&c| c == u16::from(b'=')) {
-                    out.push((from_wide(&kv[..=i]), from_wide(&kv[i + 2..])));
-                }
-                p = p.add(n + 1);
-            }
-            FreeEnvironmentStringsW(block);
-        }
-        out
-    }
-
     pub fn args() -> Vec<String> {
         let mut argc = 0i32;
         let mut out = Vec::new();
@@ -218,10 +155,5 @@ mod sys {
     pub fn current_dir() -> Option<String> {
         // SAFETY: the buffer is writable for the given length.
         wide_buf(|p, n| unsafe { GetCurrentDirectoryW(n, p) })
-    }
-
-    pub fn temp_dir() -> String {
-        // SAFETY: the buffer is writable for the given length.
-        wide_buf(|p, n| unsafe { GetTempPathW(n, p) }).unwrap_or_default()
     }
 }

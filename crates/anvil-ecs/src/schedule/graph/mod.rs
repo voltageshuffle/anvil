@@ -1,10 +1,4 @@
-use alloc::{boxed::Box, vec::Vec};
-use core::{
-    any::{Any, TypeId},
-    fmt::Debug,
-};
-
-use anvil_utils::TypeIdHashMap;
+use alloc::vec::Vec;
 
 use crate::schedule::InternedSystemSet;
 
@@ -13,36 +7,21 @@ mod graph_map;
 mod tarjan_scc;
 
 pub use dag::*;
-pub use graph_map::{DiGraph, DiGraphToposortError, Direction, GraphNodeId, UnGraph};
+pub use graph_map::{DiGraph, DiGraphToposortError, Direction, GraphNodeId};
 
-/// Specifies what kind of edge should be added to the dependency graph.
-#[derive(Debug, Clone, Copy, Eq, PartialEq, PartialOrd, Ord, Hash)]
+/// Which side of the edge the configured node is on.
+#[derive(Clone, Copy)]
 pub(crate) enum DependencyKind {
-    /// A node that should be preceded.
+    /// The node runs before the set.
     Before,
-    /// A node that should be succeeded.
+    /// The node runs after the set.
     After,
 }
 
-/// An edge to be added to the dependency graph.
+/// An ordering edge to be added to the dependency graph.
 pub(crate) struct Dependency {
     pub(crate) kind: DependencyKind,
     pub(crate) set: InternedSystemSet,
-    pub(crate) options: TypeIdHashMap<Box<dyn Any>>,
-}
-
-impl Dependency {
-    pub fn new(kind: DependencyKind, set: InternedSystemSet) -> Self {
-        Self {
-            kind,
-            set,
-            options: Default::default(),
-        }
-    }
-    pub fn add_config<T: 'static>(mut self, option: T) -> Self {
-        self.options.insert(TypeId::of::<T>(), Box::new(option));
-        self
-    }
 }
 
 /// Metadata about how the node fits in the schedule graph

@@ -5,13 +5,10 @@ use thiserror::Error;
 
 use crate::schedule::{
     NodeId, ScheduleGraph, SystemKey, SystemSetKey, SystemTypeSetAmbiguityError,
-    graph::{
-        DagCrossDependencyError, DagOverlappingGroupError, DagRedundancyError,
-        DiGraphToposortError, GraphNodeId,
-    },
+    graph::{DagCrossDependencyError, DagOverlappingGroupError, DiGraphToposortError, GraphNodeId},
 };
 
-/// Category of errors encountered during [`Schedule::initialize`](crate::schedule::Schedule::initialize).
+/// Why [`Schedule::initialize`](crate::schedule::Schedule::initialize) failed.
 #[non_exhaustive]
 #[derive(Error, Debug)]
 pub enum ScheduleBuildError {
@@ -36,46 +33,22 @@ pub enum ScheduleBuildError {
     /// Tried to run a schedule before all of its systems have been initialized.
     #[error("Tried to run a schedule before all of its systems have been initialized.")]
     Uninitialized,
-    /// A warning that was elevated to an error.
-    #[error(transparent)]
-    Elevated(#[from] ScheduleBuildWarning),
-}
-
-/// Category of warnings encountered during [`Schedule::initialize`](crate::schedule::Schedule::initialize).
-#[non_exhaustive]
-#[derive(Error, Debug)]
-pub enum ScheduleBuildWarning {
-    /// The hierarchy of system sets contains redundant edges.
-    ///
-    /// This warning is **enabled** by default, but can be disabled by setting
-    /// [`ScheduleBuildSettings::hierarchy_detection`] to [`LogLevel::Ignore`]
-    /// or upgraded to a [`ScheduleBuildError`] by setting it to [`LogLevel::Error`].
-    ///
-    /// [`ScheduleBuildSettings::hierarchy_detection`]: crate::schedule::ScheduleBuildSettings::hierarchy_detection
-    /// [`LogLevel::Ignore`]: crate::schedule::LogLevel::Ignore
-    /// [`LogLevel::Error`]: crate::schedule::LogLevel::Error
-    #[error("The hierarchy of system sets contains redundant edges: {0:?}")]
-    HierarchyRedundancy(#[from] DagRedundancyError<NodeId>),
 }
 
 impl ScheduleBuildError {
-    /// Renders the error as a human-readable string with node identifiers
-    /// replaced with their names.
-    ///
-    /// The given `graph` is used to resolve the names of the nodes
-    /// involved in the error. The same `graph`
-    /// should be used as the one used to [`initialize`] the [`Schedule`]. Failure
-    /// to do so will result in incorrect or incomplete error messages.
-    ///
-    /// [`initialize`]: crate::schedule::Schedule::initialize
-    /// [`Schedule`]: crate::schedule::Schedule
-    pub fn to_string(&self, graph: &ScheduleGraph) -> String {
+    /// Renders the error with node ids replaced by their names, resolved in `graph` (the one the
+    /// schedule was built from).
+    pub(crate) fn describe(&self, graph: &ScheduleGraph) -> String {
         match self {
             ScheduleBuildError::HierarchySort(DiGraphToposortError::Loop(node_id)) => {
-                Self::hierarchy_loop_to_string(node_id, graph)
+                format!(
+                    "{} `{}` contains itself",
+                    node_id.kind(),
+                    graph.get_node_name(node_id)
+                )
             }
             ScheduleBuildError::HierarchySort(DiGraphToposortError::Cycle(cycles)) => {
-                Self::hierarchy_cycle_to_string(cycles, graph)
+                Self::cycles_to_string(cycles, graph, "in_set", "contains itself", "contains")
             }
             ScheduleBuildError::DependencySort(DiGraphToposortError::Loop(node_id)) => {
                 Self::dependency_loop_to_string(node_id, graph)
@@ -89,65 +62,32 @@ impl ScheduleBuildError {
             ScheduleBuildError::FlatDependencySort(DiGraphToposortError::Cycle(cycles)) => {
                 Self::dependency_cycle_to_string(cycles, graph)
             }
-            ScheduleBuildError::CrossDependency(error) => {
-                Self::cross_dependency_to_string(error, graph)
-            }
+            ScheduleBuildError::CrossDependency(DagCrossDependencyError(a, b)) => format!(
+                "{} `{}` and {} `{}` have both `in_set` and `before`-`after` relationships (these might be transitive). \
+                This combination is unsolvable as a system cannot run before or after a set it belongs to.",
+                a.kind(),
+                graph.get_node_name(a),
+                b.kind(),
+                graph.get_node_name(b)
+            ),
             ScheduleBuildError::SetsHaveOrderButIntersect(DagOverlappingGroupError(a, b)) => {
-                Self::sets_have_order_but_intersect_to_string(a, b, graph)
+                format!(
+                    "`{}` and `{}` have a `before`-`after` relationship (which may be transitive) but share systems.",
+                    graph.get_node_name(&NodeId::Set(*a)),
+                    graph.get_node_name(&NodeId::Set(*b)),
+                )
             }
             ScheduleBuildError::SystemTypeSetAmbiguity(SystemTypeSetAmbiguityError(set)) => {
-                Self::system_type_set_ambiguity_to_string(set, graph)
+                let name = graph.get_node_name(&NodeId::Set(*set));
+                format!(
+                    "Tried to order against `{name}` in a schedule that has more than one `{name}` instance. `{name}` is a \
+                    `SystemTypeSet` and cannot be used for ordering if ambiguous. Use a different set without this restriction."
+                )
             }
-            ScheduleBuildError::Uninitialized => Self::uninitialized_to_string(),
-            ScheduleBuildError::Elevated(e) => e.to_string(graph),
+            ScheduleBuildError::Uninitialized => String::from(
+                "tried to run a schedule before all of its systems have been initialized",
+            ),
         }
-    }
-
-    fn hierarchy_loop_to_string(node_id: &NodeId, graph: &ScheduleGraph) -> String {
-        format!(
-            "{} `{}` contains itself",
-            node_id.kind(),
-            graph.get_node_name(node_id)
-        )
-    }
-
-    fn hierarchy_cycle_to_string(cycles: &[Vec<NodeId>], graph: &ScheduleGraph) -> String {
-        let mut message = format!("schedule has {} in_set cycle(s):\n", cycles.len());
-        for (i, cycle) in cycles.iter().enumerate() {
-            let mut names = cycle.iter().map(|id| (id.kind(), graph.get_node_name(id)));
-            let (first_kind, first_name) = names.next().unwrap();
-            writeln!(
-                message,
-                "cycle {}: {first_kind} `{first_name}` contains itself",
-                i + 1,
-            )
-            .unwrap();
-            writeln!(message, "{first_kind} `{first_name}`").unwrap();
-            for (kind, name) in names.chain(core::iter::once((first_kind, first_name))) {
-                writeln!(message, " ... which contains {kind} `{name}`").unwrap();
-            }
-            writeln!(message).unwrap();
-        }
-        message
-    }
-
-    fn hierarchy_redundancy_to_string(
-        transitive_edges: &[(NodeId, NodeId)],
-        graph: &ScheduleGraph,
-    ) -> String {
-        let mut message = String::from("hierarchy contains redundant edge(s)");
-        for (parent, child) in transitive_edges {
-            writeln!(
-                message,
-                " -- {} `{}` cannot be child of {} `{}`, longer path exists",
-                child.kind(),
-                graph.get_node_name(child),
-                parent.kind(),
-                graph.get_node_name(parent),
-            )
-            .unwrap();
-        }
-        message
     }
 
     fn dependency_loop_to_string(node_id: &NodeId, graph: &ScheduleGraph) -> String {
@@ -162,7 +102,23 @@ impl ScheduleBuildError {
         cycles: &[Vec<N>],
         graph: &ScheduleGraph,
     ) -> String {
-        let mut message = format!("schedule has {} before/after cycle(s):\n", cycles.len());
+        Self::cycles_to_string(
+            cycles,
+            graph,
+            "before/after",
+            "must run before itself",
+            "must run before",
+        )
+    }
+
+    fn cycles_to_string<N: GraphNodeId + Into<NodeId>>(
+        cycles: &[Vec<N>],
+        graph: &ScheduleGraph,
+        what: &str,
+        first_link: &str,
+        link: &str,
+    ) -> String {
+        let mut message = format!("schedule has {} {what} cycle(s):\n", cycles.len());
         for (i, cycle) in cycles.iter().enumerate() {
             let mut names = cycle
                 .iter()
@@ -170,92 +126,36 @@ impl ScheduleBuildError {
             let (first_kind, first_name) = names.next().unwrap();
             writeln!(
                 message,
-                "cycle {}: {first_kind} `{first_name}` must run before itself",
+                "cycle {}: {first_kind} `{first_name}` {first_link}",
                 i + 1,
             )
             .unwrap();
             writeln!(message, "{first_kind} `{first_name}`").unwrap();
             for (kind, name) in names.chain(core::iter::once((first_kind, first_name))) {
-                writeln!(message, " ... which must run before {kind} `{name}`").unwrap();
+                writeln!(message, " ... which {link} {kind} `{name}`").unwrap();
             }
             writeln!(message).unwrap();
         }
         message
     }
-
-    fn cross_dependency_to_string(
-        error: &DagCrossDependencyError<NodeId>,
-        graph: &ScheduleGraph,
-    ) -> String {
-        let DagCrossDependencyError(a, b) = error;
-        format!(
-            "{} `{}` and {} `{}` have both `in_set` and `before`-`after` relationships (these might be transitive). \
-            This combination is unsolvable as a system cannot run before or after a set it belongs to.",
-            a.kind(),
-            graph.get_node_name(a),
-            b.kind(),
-            graph.get_node_name(b)
-        )
-    }
-
-    fn sets_have_order_but_intersect_to_string(
-        a: &SystemSetKey,
-        b: &SystemSetKey,
-        graph: &ScheduleGraph,
-    ) -> String {
-        format!(
-            "`{}` and `{}` have a `before`-`after` relationship (which may be transitive) but share systems.",
-            graph.get_node_name(&NodeId::Set(*a)),
-            graph.get_node_name(&NodeId::Set(*b)),
-        )
-    }
-
-    fn system_type_set_ambiguity_to_string(set: &SystemSetKey, graph: &ScheduleGraph) -> String {
-        let name = graph.get_node_name(&NodeId::Set(*set));
-        format!(
-            "Tried to order against `{name}` in a schedule that has more than one `{name}` instance. `{name}` is a \
-            `SystemTypeSet` and cannot be used for ordering if ambiguous. Use a different set without this restriction."
-        )
-    }
-
-    fn uninitialized_to_string() -> String {
-        String::from("tried to run a schedule before all of its systems have been initialized")
-    }
 }
 
-impl ScheduleBuildWarning {
-    /// Renders the warning as a human-readable string with node identifiers
-    /// replaced with their names.
-    pub fn to_string(&self, graph: &ScheduleGraph) -> String {
-        match self {
-            ScheduleBuildWarning::HierarchyRedundancy(DagRedundancyError(transitive_edges)) => {
-                ScheduleBuildError::hierarchy_redundancy_to_string(transitive_edges, graph)
-            }
-        }
+/// Renders redundant `(parent, child)` hierarchy edges for the build warning.
+pub(crate) fn hierarchy_redundancy_to_string(
+    transitive_edges: &[(NodeId, NodeId)],
+    graph: &ScheduleGraph,
+) -> String {
+    let mut message = String::from("hierarchy contains redundant edge(s)");
+    for (parent, child) in transitive_edges {
+        writeln!(
+            message,
+            " -- {} `{}` cannot be child of {} `{}`, longer path exists",
+            child.kind(),
+            graph.get_node_name(child),
+            parent.kind(),
+            graph.get_node_name(parent),
+        )
+        .unwrap();
     }
-}
-
-/// Error returned from some `Schedule` methods
-#[derive(Error, Debug)]
-pub enum ScheduleError {
-    /// Operation cannot be completed because the schedule has changed and `Schedule::initialize` needs to be called
-    #[error(
-        "Operation cannot be completed because the schedule has changed and `Schedule::initialize` needs to be called"
-    )]
-    Uninitialized,
-    /// Method could not find set
-    #[error("Set not found")]
-    SetNotFound,
-    /// Schedule not found
-    #[error("Schedule not found.")]
-    ScheduleNotFound,
-    /// Error initializing schedule
-    #[error("{0}")]
-    ScheduleBuildError(ScheduleBuildError),
-}
-
-impl From<ScheduleBuildError> for ScheduleError {
-    fn from(value: ScheduleBuildError) -> Self {
-        Self::ScheduleBuildError(value)
-    }
+    message
 }

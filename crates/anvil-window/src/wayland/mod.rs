@@ -683,7 +683,7 @@ impl Window {
         }
     }
 
-    pub fn pump(&mut self, timeout: Option<Duration>, sink: &mut dyn FnMut(Event)) {
+    pub fn pump(&mut self, timeout: Option<Duration>, sink: &mut impl FnMut(Event)) {
         let p = self.p;
         // SAFETY: `p` is live. Between the dispatch calls only short-lived references are taken; during them the
         // listeners own `Inner` through their data pointer.

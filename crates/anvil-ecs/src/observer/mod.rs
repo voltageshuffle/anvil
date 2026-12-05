@@ -14,7 +14,6 @@ pub use runner::*;
 pub use system_param::*;
 
 use crate::{
-    change_detection::MaybeLocation,
     event::Event,
     prelude::*,
     world::{DeferredWorld, *},
@@ -25,10 +24,6 @@ impl World {
     /// Returns its [`Entity`] as a [`EntityWorldMut`].
     ///
     /// `system` can be any system whose first parameter is [`On`].
-    ///
-    /// # Panics
-    ///
-    /// Panics if the given system is an exclusive system.
     pub fn add_observer<M>(&mut self, observer: impl IntoObserver<M>) -> EntityWorldMut<'_> {
         self.spawn(observer.into_observer())
     }
@@ -36,25 +31,19 @@ impl World {
     /// Triggers the given [`Event`], which will run any [`Observer`]s watching for it.
     ///
     /// For a variant that borrows the `event` rather than consuming it, use `World::trigger_ref` instead.
-    #[track_caller]
     pub fn trigger<'a, E: Event<Trigger<'a>: Default>>(&mut self, mut event: E) {
-        self.trigger_ref_with_caller(
-            &mut event,
-            &mut <E::Trigger<'a> as Default>::default(),
-            MaybeLocation::caller(),
-        );
+        self.trigger_ref(&mut event, &mut <E::Trigger<'a> as Default>::default());
     }
 
-    pub(crate) fn trigger_ref_with_caller<'a, E: Event>(
+    pub(crate) fn trigger_ref<'a, E: Event>(
         &mut self,
         event: &mut E,
         trigger: &mut E::Trigger<'a>,
-        caller: MaybeLocation,
     ) {
         let event_key = self.register_event_key::<E>();
         // SAFETY: event_key was just registered and matches `event`
         unsafe {
-            DeferredWorld::from(self).trigger_raw(event_key, event, trigger, caller);
+            DeferredWorld::from(self).trigger_raw(event_key, event, trigger);
         }
     }
 
@@ -66,7 +55,10 @@ impl World {
             // Populate ObservedBy for each observed entity.
             for watched_entity in (*observer_state).descriptor.entities.iter().copied() {
                 let mut entity_mut = self.entity_mut(watched_entity);
-                let mut observed_by = entity_mut.entry::<ObservedBy>().or_default().into_mut();
+                if !entity_mut.contains::<ObservedBy>() {
+                    entity_mut.insert(ObservedBy::default());
+                }
+                let mut observed_by = entity_mut.get_mut::<ObservedBy>().unwrap();
                 observed_by.0.push(observer_entity);
             }
             (&*observer_state, &mut self.archetypes, &mut self.observers)
@@ -184,10 +176,8 @@ impl World {
                         && observers.entity_component_observers.is_empty()
                     {
                         cache.component_observers.remove(component);
-                        if let Some(flag) = Observers::is_archetype_cached(event_key)
-                            && let Some(by_component) = archetypes.by_component.get(component)
-                        {
-                            for archetype in by_component.keys() {
+                        if let Some(flag) = Observers::is_archetype_cached(event_key) {
+                            for archetype in archetypes.by_component.get(*component) {
                                 let archetype = &mut archetypes.archetypes[archetype.index()];
                                 if archetype.contains(*component) {
                                     let no_longer_observed = archetype

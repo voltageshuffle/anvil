@@ -4,7 +4,7 @@
 //! The view uniform is a scalar-layout struct (explicit padding, `bytemuck::Pod`) that `anvil_view.slang` declares again;
 //! `build.rs` checks the two agree.
 //!
-//! The world projection is reverse-Z perspective. The doll light rig rides in `color_grading`
+//! The world projection is reverse-Z perspective. An offscreen view's light rig rides in `color_grading`
 //! (gain = light colour, lift = sky, gamma = ground, contrast = direction to the light).
 
 use anvil_scene::math::{Mat4, Vec2, Vec3, Vec4};
@@ -50,7 +50,6 @@ impl Default for ColorGradingUniform {
 }
 
 impl ColorGradingUniform {
-    #[allow(clippy::too_many_arguments)]
     pub fn from_parts(
         saturation: Vec3,
         contrast: Vec3,
@@ -119,8 +118,9 @@ impl GfxView {
     ) -> Self {
         let view_from_world = world_from_view.inverse();
         let clip_from_world = clip_from_view * view_from_world;
-        let world_from_clip = clip_from_world.inverse();
+        // One inverse fewer than `clip_from_world.inverse()`; equal up to rounding (a few ulp).
         let view_from_clip = clip_from_view.inverse();
+        let world_from_clip = world_from_view * view_from_clip;
         let world_position = world_from_view.w_axis.truncate();
         let frustum = frustum_planes(clip_from_world);
         let uniform = ViewUniform {

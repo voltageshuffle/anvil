@@ -33,10 +33,6 @@
 //! - The device requires Vulkan 1.3 (dynamic rendering, synchronization2, `shaderDemoteToHelperInvocation`,
 //!   `samplerAnisotropy`, `textureCompressionBC`) and the 1.2 descriptor-indexing and buffer-device-address features;
 //!   see `device`.
-#![allow(
-    clippy::undocumented_unsafe_blocks,
-    clippy::multiple_unsafe_ops_per_block
-)]
 // FFI layer: each call's contract is the Vulkan spec, and the Vulkan structs are zeroed `Default`s (with `s_type` set)
 // that the code fills field by field, pointers included.
 #![allow(clippy::field_reassign_with_default)]

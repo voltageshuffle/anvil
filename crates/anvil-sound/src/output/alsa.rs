@@ -4,10 +4,6 @@
 //! resampling allowed, 50 ms of buffering) and fed from a thread that fills 256-frame blocks and writes them
 //! with `snd_pcm_writei`, recovering from underruns and suspends with `snd_pcm_recover`. ALSA lists no devices
 //! here: only the default one exists.
-#![allow(
-    clippy::undocumented_unsafe_blocks,
-    clippy::multiple_unsafe_ops_per_block
-)]
 
 use super::{Fill, OUT_HZ};
 use alloc::sync::Arc;

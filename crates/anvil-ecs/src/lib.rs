@@ -6,18 +6,6 @@
 //! set-up and the insert pre- / postlude) are shared `#[inline(never)]` functions instead of copies per type
 //! (binary size).
 #![doc = include_str!("../README.md")]
-#![expect(unsafe_code, reason = "Unsafe code is used to improve performance.")]
-#![allow(
-    unfulfilled_lint_expectations,
-    clippy::disallowed_types,
-    unused_braces,
-    clippy::empty_line_after_outer_attr,
-    clippy::needless_return,
-    clippy::needless_ifs,
-    clippy::redundant_else,
-    clippy::let_and_return,
-    reason = "forked upstream code: some expectations cover lints that only fire in the trimmed-out upstream code; std collections come from the fork"
-)]
 #![no_std]
 
 #[cfg(target_pointer_width = "16")]
@@ -52,6 +40,12 @@ pub mod storage;
 pub mod system;
 pub mod world;
 
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod invariants;
+
 pub use anvil_ptr as ptr;
 pub use anvil_utils as utils;
 
@@ -64,7 +58,7 @@ pub mod prelude {
         bundle::Bundle,
         change_detection::{DetectChanges, DetectChangesMut, Mut, Ref},
         component::Component,
-        entity::{ContainsEntity, Entity, EntityMapper},
+        entity::{ContainsEntity, Entity},
         error::{EngineError, Result, Severity},
         event::{EntityEvent, Event, EventPattern},
         hierarchy::{ChildOf, Children},
@@ -80,9 +74,9 @@ pub mod prelude {
             SystemCondition, SystemSet, common_conditions::*,
         },
         system::{
-            Command, Commands, Deferred, EntityCommand, EntityCommands, If, In, IntoSystem, Local,
-            NonSend, NonSendMut, ParamSet, Populated, Query, ReadOnlySystem, Res, ResMut, Single,
-            System, SystemIn, SystemInput, SystemParamFunction,
+            Command, Commands, Deferred, EntityCommand, EntityCommands, In, IntoSystem, Local,
+            NonSend, NonSendMut, ParamSet, Query, ReadOnlySystem, Res, ResMut, System, SystemIn,
+            SystemInput, SystemParamFunction,
         },
         world::{EntityMut, EntityRef, EntityWorldMut, FromWorld, World},
     };

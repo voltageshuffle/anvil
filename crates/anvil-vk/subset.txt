@@ -15,7 +15,6 @@ extension? VK_EXT_pageable_device_local_memory
 command vkCreateInstance
 command vkEnumerateInstanceExtensionProperties
 command vkEnumerateInstanceLayerProperties
-command vkEnumerateInstanceVersion
 
 # Instance
 command vkDestroyInstance
@@ -24,7 +23,6 @@ command vkGetPhysicalDeviceProperties2
 command vkGetPhysicalDeviceFeatures2
 command vkGetPhysicalDeviceQueueFamilyProperties
 command vkGetPhysicalDeviceMemoryProperties
-command vkGetPhysicalDeviceFormatProperties
 command vkEnumerateDeviceExtensionProperties
 command vkCreateDevice
 command vkGetDeviceProcAddr
@@ -44,13 +42,11 @@ command vkDestroyDevice
 command vkGetDeviceQueue
 command vkDeviceWaitIdle
 command vkQueueSubmit2
-command vkQueueWaitIdle
 
 # Device: memory
 command vkAllocateMemory
 command vkFreeMemory
 command vkMapMemory
-command vkUnmapMemory
 
 # Device: buffers and images
 command vkCreateBuffer
@@ -81,7 +77,6 @@ command vkDestroyDescriptorSetLayout
 command vkCreateDescriptorPool
 command vkDestroyDescriptorPool
 command vkAllocateDescriptorSets
-command vkFreeDescriptorSets
 command vkUpdateDescriptorSets
 
 # Device: command buffers

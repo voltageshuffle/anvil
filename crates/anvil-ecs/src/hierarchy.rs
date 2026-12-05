@@ -2,9 +2,6 @@
 //! the [`ChildOf`] [`Relationship`] and the [`Children`] [`RelationshipTarget`].
 //!
 //! See [`ChildOf`] for a full description of the relationship and how to use it.
-//!
-//! [`Relationship`]: crate::relationship::Relationship
-//! [`RelationshipTarget`]: crate::relationship::RelationshipTarget
 
 use crate::{
     component::Component,
@@ -40,15 +37,11 @@ use core::slice;
 ///
 /// When a parent is despawned, all children (and their descendants) will _also_ be despawned.
 ///
-/// You can create parent-child relationships in a variety of ways. The most direct way is to insert a [`ChildOf`] component:
-///
-/// However if you are spawning many children, you might want to use the `EntityWorldMut::with_children` helper instead:
-///
-/// [`Relationship`]: crate::relationship::Relationship
+/// The way to create a parent-child relationship is to insert a [`ChildOf`] component on the child, in its spawn
+/// bundle or later; `EntityCommands::add_child` does that for an existing child.
 #[derive(Component, Clone, PartialEq, Eq, Debug)]
 #[relationship(relationship_target = Children)]
-#[doc(alias = "IsChild", alias = "Parent")]
-pub struct ChildOf(#[entities] pub Entity);
+pub struct ChildOf(pub Entity);
 
 impl ChildOf {
     /// The parent entity of this child entity.
@@ -74,24 +67,9 @@ impl FromWorld for ChildOf {
 ///
 /// Together, these components form the "canonical parent-child hierarchy". See the [`ChildOf`] component for the full
 /// description of this relationship and instructions on how to use it.
-///
-/// # Usage
-///
-/// Like all [`RelationshipTarget`] components, this data should not be directly manipulated to avoid desynchronization.
-/// Instead, modify the [`ChildOf`] components on the "source" entities.
-///
-/// To access the children of an entity, you can iterate over the [`Children`] component,
-/// using the [`IntoIterator`] trait.
-/// For more complex access patterns, see the [`RelationshipTarget`] trait.
-///
-/// [`Relationship`]: crate::relationship::Relationship
-/// [`RelationshipTarget`]: crate::relationship::RelationshipTarget
 #[derive(Component, Default, Debug, PartialEq, Eq)]
 #[relationship_target(relationship = ChildOf, linked_spawn)]
-#[doc(alias = "IsParent")]
 pub struct Children(Vec<Entity>);
-
-impl Children {}
 
 impl<'a> IntoIterator for &'a Children {
     type Item = <Self::IntoIter as Iterator>::Item;
@@ -112,32 +90,14 @@ impl Deref for Children {
     }
 }
 
-impl<'w> EntityWorldMut<'w> {
-    /// Adds the given child to this entity.
-    /// See also [`add_related`](Self::add_related).
+impl EntityCommands<'_> {
+    /// Makes `child` a child of this entity.
     pub fn add_child(&mut self, child: Entity) -> &mut Self {
-        self.add_related::<ChildOf>(&[child])
+        self.queue(move |mut parent: EntityWorldMut| {
+            let id = parent.id();
+            parent.world_scope(|world| {
+                world.entity_mut(child).insert(ChildOf(id));
+            });
+        })
     }
-}
-
-impl<'a> EntityCommands<'a> {
-    /// Adds the given child to this entity.
-    pub fn add_child(&mut self, child: Entity) -> &mut Self {
-        self.add_related::<ChildOf>(&[child])
-    }
-}
-
-/// Returns a `SpawnRelatedBundle` that will insert the [`Children`] component, spawn a `SpawnableList` of entities with given bundles that
-/// relate to the [`Children`] entity via the [`ChildOf`] component, and reserve space in the [`Children`] for each spawned entity.
-///
-/// Any additional arguments will be interpreted as bundles to be spawned.
-///
-/// Also see `related` for a version of this that works with any [`RelationshipTarget`] type.
-///
-/// [`RelationshipTarget`]: crate::relationship::RelationshipTarget
-#[macro_export]
-macro_rules! children {
-    [$($child:expr),*$(,)?] => {
-        $crate::related!($crate::hierarchy::Children [$($child),*])
-    };
 }

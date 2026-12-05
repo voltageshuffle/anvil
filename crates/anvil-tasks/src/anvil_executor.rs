@@ -5,11 +5,6 @@
 //! - `Executor` keeps the global queue, per-runner local queues and stealing, but drop the
 //!   `spawn_many` batching, the `static` executors and the `Debug` introspection.
 
-#![expect(
-    unsafe_code,
-    reason = "async-executor's type-erased state pointer, unchecked task spawning and pin projection"
-)]
-
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt;

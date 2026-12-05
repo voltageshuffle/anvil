@@ -53,7 +53,7 @@ pub struct ExtData {
 macro_rules! table {
     ($(#[$meta:meta])* $name:ident, { $($field:ident => fn($($arg:ty),*) $(-> $ret:ty)?,)* }) => {
         $(#[$meta])*
-        #[allow(non_snake_case)]
+        #[allow(non_snake_case, reason = "C function names")]
         pub struct $name {
             $(pub $field: unsafe extern "C" fn($($arg),*) $(-> $ret)?,)*
             _lib: Library,
@@ -74,7 +74,7 @@ macro_rules! table {
             }
 
             /// The `xcb_extension_t` this library exports, for `xcb_get_extension_data`.
-            #[allow(dead_code)]
+            #[allow(dead_code, reason = "only some tables name an extension")]
             pub fn extension(&self, id: &CStr) -> Option<NonNull<c_void>> {
                 self._lib.symbol(id)
             }

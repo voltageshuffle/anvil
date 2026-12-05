@@ -1,23 +1,15 @@
 use alloc::vec::Vec;
-use core::{hash::BuildHasher, num::NonZeroUsize};
+use core::num::NonZeroUsize;
 
 use smallvec::SmallVec;
 
 use crate::schedule::graph::{DiGraph, GraphNodeId};
 
-/// Create an iterator over *strongly connected components* using Algorithm 3 in
-/// [A Space-Efficient Algorithm for Finding Strongly Connected Components][1] by David J. Pierce,
-/// which is a memory-efficient variation of [Tarjan's algorithm][2].
-///
-///
-/// [1]: https://homepages.ecs.vuw.ac.nz/~djp/files/P05.pdf
-/// [2]: https://en.wikipedia.org/wiki/Tarjan%27s_strongly_connected_components_algorithm
-///
-/// Returns each strongly connected component (scc).
-/// The order of node ids within each scc is arbitrary, but the order of
-/// the sccs is their postorder (reverse topological sort).
-pub(crate) fn new_tarjan_scc<N: GraphNodeId, S: BuildHasher>(
-    graph: &DiGraph<N, S>,
+/// Iterates the *strongly connected components* with Algorithm 3 of Pierce,
+/// [A Space-Efficient Algorithm for Finding Strongly Connected Components](https://homepages.ecs.vuw.ac.nz/~djp/files/P05.pdf)
+/// (a memory-efficient Tarjan). Components come in postorder (reverse topological), nodes within one in any order.
+pub(crate) fn new_tarjan_scc<N: GraphNodeId>(
+    graph: &DiGraph<N>,
 ) -> impl Iterator<Item = SmallVec<[N; 4]>> + '_ {
     // Create a list of all nodes we need to visit.
     let unchecked_nodes = graph.nodes();
@@ -53,22 +45,14 @@ struct NodeData<N: GraphNodeId, Neighbors: Iterator<Item = N>> {
     neighbors: Neighbors,
 }
 
-/// A state for computing the *strongly connected components* using [Tarjan's algorithm][1].
-///
-/// This is based on [`TarjanScc`] from [`petgraph`].
-///
-/// [1]: https://en.wikipedia.org/wiki/Tarjan%27s_strongly_connected_components_algorithm
-/// [`petgraph`]: https://docs.rs/petgraph/0.6.5/petgraph/
-/// [`TarjanScc`]: https://docs.rs/petgraph/0.6.5/petgraph/algo/struct.TarjanScc.html
-struct TarjanScc<'graph, N, Hasher, AllNodes, Neighbors>
+struct TarjanScc<'graph, N, AllNodes, Neighbors>
 where
     N: GraphNodeId,
-    Hasher: BuildHasher,
     AllNodes: Iterator<Item = N>,
     Neighbors: Iterator<Item = N>,
 {
     /// Source of truth [`DiGraph`]
-    graph: &'graph DiGraph<N, Hasher>,
+    graph: &'graph DiGraph<N>,
     /// An [`Iterator`] of [`GraphNodeId`]s from the `graph` which may not have been visited yet.
     unchecked_nodes: AllNodes,
     /// The index of the next SCC
@@ -88,20 +72,9 @@ where
     index_adjustment: Option<usize>,
 }
 
-impl<'graph, N: GraphNodeId, S: BuildHasher, A: Iterator<Item = N>, Neighbors: Iterator<Item = N>>
-    TarjanScc<'graph, N, S, A, Neighbors>
+impl<'graph, N: GraphNodeId, A: Iterator<Item = N>, Neighbors: Iterator<Item = N>>
+    TarjanScc<'graph, N, A, Neighbors>
 {
-    /// Compute the next *strongly connected component* using Algorithm 3 in
-    /// [A Space-Efficient Algorithm for Finding Strongly Connected Components][1] by David J. Pierce,
-    /// which is a memory-efficient variation of [Tarjan's algorithm][2].
-    ///
-    ///
-    /// [1]: https://homepages.ecs.vuw.ac.nz/~djp/files/P05.pdf
-    /// [2]: https://en.wikipedia.org/wiki/Tarjan%27s_strongly_connected_components_algorithm
-    ///
-    /// Returns `Some` for each strongly connected component (scc).
-    /// The order of node ids within each scc is arbitrary, but the order of
-    /// the sccs is their postorder (reverse topological sort).
     fn next_scc(&mut self) -> Option<&[N]> {
         // Cleanup from possible previous iteration
         if let (Some(start), Some(index_adjustment)) =
@@ -215,8 +188,8 @@ impl<'graph, N: GraphNodeId, S: BuildHasher, A: Iterator<Item = N>, Neighbors: I
     }
 }
 
-impl<'graph, N: GraphNodeId, S: BuildHasher, A: Iterator<Item = N>, Neighbors: Iterator<Item = N>>
-    Iterator for TarjanScc<'graph, N, S, A, Neighbors>
+impl<'graph, N: GraphNodeId, A: Iterator<Item = N>, Neighbors: Iterator<Item = N>> Iterator
+    for TarjanScc<'graph, N, A, Neighbors>
 {
     // It is expected that the `DiGraph` is sparse, and as such wont have many large SCCs.
     // Returning a `SmallVec` allows this iterator to skip allocation in cases where that

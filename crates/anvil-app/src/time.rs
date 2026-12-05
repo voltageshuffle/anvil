@@ -10,9 +10,9 @@
 //! (several frames at a high frame rate), and never while the game is paused. A message therefore stays readable
 //! across a few frames, and a paused game keeps the requests it was sent.
 use anvil_appcore::{App, First, Plugin, RunFixedMainLoop};
-use anvil_base::time::Instant;
 use anvil_ecs::message::{MessageRegistry, ShouldUpdateMessages};
 use anvil_ecs::prelude::*;
+use anvil_platform::time::Instant;
 use core::time::Duration;
 
 pub const MESSAGE_STEP: Duration = Duration::from_micros(15_625);
@@ -150,7 +150,7 @@ impl RealTime {
             Some(step) => self.last_update.unwrap_or_else(Instant::now) + step,
         };
         if let Some(last) = self.last_update {
-            self.delta = now.saturating_duration_since(last);
+            self.delta = now.duration_since(last);
             self.delta_secs = self.delta.as_secs_f32();
             self.elapsed += self.delta;
         }

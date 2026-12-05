@@ -5,7 +5,6 @@ use core::any::Any;
 use crate::{
     error::ErrorContext,
     event::{EventPattern, EventPatternTrigger},
-    observer::TriggerContext,
     prelude::*,
     query::DebugCheckedUnwrap,
     system::{ObserverSystem, RunSystemError},
@@ -20,22 +19,19 @@ use anvil_ptr::PtrMut;
 ///
 /// See `observer_system_runner` for safety considerations.
 pub type ObserverRunner =
-    unsafe fn(DeferredWorld, observer: Entity, &TriggerContext, event: PtrMut, trigger: PtrMut);
+    unsafe fn(DeferredWorld, observer: Entity, event: PtrMut, trigger: PtrMut);
 
 /// # Safety
 ///
 /// - `world` must be the [`DeferredWorld`] that the `entity` is defined in
 /// - `event_ptr` must match the `E` [`Event`] type.
 /// - `trigger_ptr` must match the [`Event::Trigger`] type for `E`.
-/// - `trigger_context`'s [`TriggerContext::event_key`] must match the `E` event type.
-///
 // NOTE: The way `Trigger` and `On` interact in this implementation is _subtle_ and _easily invalidated_
 // from a soundness perspective. Please read and understand the safety comments before making any changes,
 // either here or in `On`.
 pub(super) unsafe fn observer_system_runner<E: EventPattern, S: ObserverSystem<E>>(
     mut world: DeferredWorld,
     observer: Entity,
-    trigger_context: &TriggerContext,
     event_ptr: PtrMut,
     trigger_ptr: PtrMut,
 ) {
@@ -64,9 +60,7 @@ pub(super) unsafe fn observer_system_runner<E: EventPattern, S: ObserverSystem<E
     let on: On<E> = On::new(
         // SAFETY: Caller ensures `ptr` is castable to `&mut E`
         unsafe { event_ptr.deref_mut() },
-        observer,
         trigger,
-        trigger_context,
     );
 
     // SAFETY:
@@ -84,7 +78,7 @@ pub(super) unsafe fn observer_system_runner<E: EventPattern, S: ObserverSystem<E
     //   and is never exclusive
     // - system is the same type erased system from above
     unsafe {
-        if let Err(RunSystemError::Failed(err)) = (*system).run_unsafe(on, world) {
+        if let Err(RunSystemError(err)) = (*system).run_unsafe(on, world) {
             let handler = state
                 .error_handler
                 .unwrap_or_else(|| world.fallback_error_handler());

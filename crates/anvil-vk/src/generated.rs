@@ -1462,36 +1462,6 @@ impl FenceCreateFlags {
 flags_impl!(FenceCreateFlags, u32);
 #[repr(transparent)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
-pub struct FormatFeatureFlags(pub u32);
-impl FormatFeatureFlags {
-    pub const BLIT_DST: Self = Self(0x800);
-    pub const BLIT_SRC: Self = Self(0x400);
-    pub const COLOR_ATTACHMENT: Self = Self(0x80);
-    pub const COLOR_ATTACHMENT_BLEND: Self = Self(0x100);
-    pub const COSITED_CHROMA_SAMPLES: Self = Self(0x800000);
-    pub const DEPTH_STENCIL_ATTACHMENT: Self = Self(0x200);
-    pub const DISJOINT: Self = Self(0x400000);
-    pub const MIDPOINT_CHROMA_SAMPLES: Self = Self(0x20000);
-    pub const SAMPLED_IMAGE: Self = Self(0x1);
-    pub const SAMPLED_IMAGE_FILTER_LINEAR: Self = Self(0x1000);
-    pub const SAMPLED_IMAGE_FILTER_MINMAX: Self = Self(0x10000);
-    pub const SAMPLED_IMAGE_YCBCR_CONVERSION_CHROMA_RECONSTRUCTION_EXPLICIT: Self = Self(0x100000);
-    pub const SAMPLED_IMAGE_YCBCR_CONVERSION_CHROMA_RECONSTRUCTION_EXPLICIT_FORCEABLE: Self =
-        Self(0x200000);
-    pub const SAMPLED_IMAGE_YCBCR_CONVERSION_LINEAR_FILTER: Self = Self(0x40000);
-    pub const SAMPLED_IMAGE_YCBCR_CONVERSION_SEPARATE_RECONSTRUCTION_FILTER: Self = Self(0x80000);
-    pub const STORAGE_IMAGE: Self = Self(0x2);
-    pub const STORAGE_IMAGE_ATOMIC: Self = Self(0x4);
-    pub const STORAGE_TEXEL_BUFFER: Self = Self(0x10);
-    pub const STORAGE_TEXEL_BUFFER_ATOMIC: Self = Self(0x20);
-    pub const TRANSFER_DST: Self = Self(0x8000);
-    pub const TRANSFER_SRC: Self = Self(0x4000);
-    pub const UNIFORM_TEXEL_BUFFER: Self = Self(0x8);
-    pub const VERTEX_BUFFER: Self = Self(0x40);
-}
-flags_impl!(FormatFeatureFlags, u32);
-#[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
 pub struct ImageAspectFlags(pub u32);
 impl ImageAspectFlags {
     pub const COLOR: Self = Self(0x1);
@@ -2534,18 +2504,6 @@ impl Default for FenceCreateInfo {
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct FormatProperties {
-    pub linear_tiling_features: FormatFeatureFlags,
-    pub optimal_tiling_features: FormatFeatureFlags,
-    pub buffer_features: FormatFeatureFlags,
-}
-impl Default for FormatProperties {
-    fn default() -> Self {
-        unsafe { core::mem::zeroed() }
-    }
-}
-#[repr(C)]
-#[derive(Clone, Copy)]
 pub struct GraphicsPipelineCreateInfo {
     pub s_type: StructureType,
     pub p_next: *const c_void,
@@ -3173,31 +3131,6 @@ pub struct PhysicalDeviceSparseProperties {
 impl Default for PhysicalDeviceSparseProperties {
     fn default() -> Self {
         unsafe { core::mem::zeroed() }
-    }
-}
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct PhysicalDeviceVulkan11Features {
-    pub s_type: StructureType,
-    pub p_next: *mut c_void,
-    pub storage_buffer16_bit_access: Bool32,
-    pub uniform_and_storage_buffer16_bit_access: Bool32,
-    pub storage_push_constant16: Bool32,
-    pub storage_input_output16: Bool32,
-    pub multiview: Bool32,
-    pub multiview_geometry_shader: Bool32,
-    pub multiview_tessellation_shader: Bool32,
-    pub variable_pointers_storage_buffer: Bool32,
-    pub variable_pointers: Bool32,
-    pub protected_memory: Bool32,
-    pub sampler_ycbcr_conversion: Bool32,
-    pub shader_draw_parameters: Bool32,
-}
-impl Default for PhysicalDeviceVulkan11Features {
-    fn default() -> Self {
-        let mut s: Self = unsafe { core::mem::zeroed() };
-        s.s_type = StructureType::PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
-        s
     }
 }
 #[repr(C)]
@@ -4319,11 +4252,8 @@ pub type PFN_vkEnumerateInstanceExtensionProperties =
     unsafe extern "system" fn(*const c_char, *mut u32, *mut ExtensionProperties) -> VkResult;
 pub type PFN_vkEnumerateInstanceLayerProperties =
     unsafe extern "system" fn(*mut u32, *mut LayerProperties) -> VkResult;
-pub type PFN_vkEnumerateInstanceVersion = unsafe extern "system" fn(*mut u32) -> VkResult;
 pub type PFN_vkEnumeratePhysicalDevices =
     unsafe extern "system" fn(Instance, *mut u32, *mut PhysicalDevice) -> VkResult;
-pub type PFN_vkFreeDescriptorSets =
-    unsafe extern "system" fn(Device, DescriptorPool, u32, *const DescriptorSet) -> VkResult;
 pub type PFN_vkFreeMemory =
     unsafe extern "system" fn(Device, DeviceMemory, *const AllocationCallbacks);
 pub type PFN_vkGetBufferDeviceAddress =
@@ -4345,8 +4275,6 @@ pub type PFN_vkGetInstanceProcAddr =
     unsafe extern "system" fn(Instance, *const c_char) -> PFN_vkVoidFunction;
 pub type PFN_vkGetPhysicalDeviceFeatures2 =
     unsafe extern "system" fn(PhysicalDevice, *mut PhysicalDeviceFeatures2);
-pub type PFN_vkGetPhysicalDeviceFormatProperties =
-    unsafe extern "system" fn(PhysicalDevice, Format, *mut FormatProperties);
 pub type PFN_vkGetPhysicalDeviceMemoryProperties =
     unsafe extern "system" fn(PhysicalDevice, *mut PhysicalDeviceMemoryProperties);
 pub type PFN_vkGetPhysicalDeviceProperties2 =
@@ -4393,14 +4321,12 @@ pub type PFN_vkQueuePresentKHR =
     unsafe extern "system" fn(Queue, *const PresentInfoKHR) -> VkResult;
 pub type PFN_vkQueueSubmit2 =
     unsafe extern "system" fn(Queue, u32, *const SubmitInfo2, Fence) -> VkResult;
-pub type PFN_vkQueueWaitIdle = unsafe extern "system" fn(Queue) -> VkResult;
 pub type PFN_vkResetCommandPool =
     unsafe extern "system" fn(Device, CommandPool, CommandPoolResetFlags) -> VkResult;
 pub type PFN_vkResetFences = unsafe extern "system" fn(Device, u32, *const Fence) -> VkResult;
 pub type PFN_vkSetDebugUtilsObjectNameEXT =
     unsafe extern "system" fn(Device, *const DebugUtilsObjectNameInfoEXT) -> VkResult;
 pub type PFN_vkSetDeviceMemoryPriorityEXT = unsafe extern "system" fn(Device, DeviceMemory, f32);
-pub type PFN_vkUnmapMemory = unsafe extern "system" fn(Device, DeviceMemory);
 pub type PFN_vkUpdateDescriptorSets = unsafe extern "system" fn(
     Device,
     u32,
@@ -4416,7 +4342,6 @@ pub struct EntryFns {
     pub create_instance: PFN_vkCreateInstance,
     pub enumerate_instance_extension_properties: PFN_vkEnumerateInstanceExtensionProperties,
     pub enumerate_instance_layer_properties: PFN_vkEnumerateInstanceLayerProperties,
-    pub enumerate_instance_version: PFN_vkEnumerateInstanceVersion,
 }
 impl EntryFns {
     /// # Safety
@@ -4451,15 +4376,6 @@ impl EntryFns {
                 },
                 None => return Err(c"vkEnumerateInstanceLayerProperties"),
             },
-            enumerate_instance_version: match get(c"vkEnumerateInstanceVersion") {
-                Some(f) => unsafe {
-                    core::mem::transmute::<
-                        unsafe extern "system" fn(),
-                        PFN_vkEnumerateInstanceVersion,
-                    >(f)
-                },
-                None => return Err(c"vkEnumerateInstanceVersion"),
-            },
         })
     }
 }
@@ -4478,7 +4394,6 @@ pub struct InstanceFns {
     pub enumerate_physical_devices: PFN_vkEnumeratePhysicalDevices,
     pub get_device_proc_addr: PFN_vkGetDeviceProcAddr,
     pub get_physical_device_features2: PFN_vkGetPhysicalDeviceFeatures2,
-    pub get_physical_device_format_properties: PFN_vkGetPhysicalDeviceFormatProperties,
     pub get_physical_device_memory_properties: PFN_vkGetPhysicalDeviceMemoryProperties,
     pub get_physical_device_properties2: PFN_vkGetPhysicalDeviceProperties2,
     pub get_physical_device_queue_family_properties: PFN_vkGetPhysicalDeviceQueueFamilyProperties,
@@ -4574,16 +4489,6 @@ impl InstanceFns {
                     >(f)
                 },
                 None => return Err(c"vkGetPhysicalDeviceFeatures2"),
-            },
-            get_physical_device_format_properties: match get(c"vkGetPhysicalDeviceFormatProperties")
-            {
-                Some(f) => unsafe {
-                    core::mem::transmute::<
-                        unsafe extern "system" fn(),
-                        PFN_vkGetPhysicalDeviceFormatProperties,
-                    >(f)
-                },
-                None => return Err(c"vkGetPhysicalDeviceFormatProperties"),
             },
             get_physical_device_memory_properties: match get(c"vkGetPhysicalDeviceMemoryProperties")
             {
@@ -4723,7 +4628,6 @@ pub struct DeviceFns {
     pub destroy_swapchain_khr: PFN_vkDestroySwapchainKHR,
     pub device_wait_idle: PFN_vkDeviceWaitIdle,
     pub end_command_buffer: PFN_vkEndCommandBuffer,
-    pub free_descriptor_sets: PFN_vkFreeDescriptorSets,
     pub free_memory: PFN_vkFreeMemory,
     pub get_buffer_device_address: PFN_vkGetBufferDeviceAddress,
     pub get_buffer_memory_requirements2: PFN_vkGetBufferMemoryRequirements2,
@@ -4734,12 +4638,10 @@ pub struct DeviceFns {
     pub map_memory: PFN_vkMapMemory,
     pub queue_present_khr: PFN_vkQueuePresentKHR,
     pub queue_submit2: PFN_vkQueueSubmit2,
-    pub queue_wait_idle: PFN_vkQueueWaitIdle,
     pub reset_command_pool: PFN_vkResetCommandPool,
     pub reset_fences: PFN_vkResetFences,
     pub set_debug_utils_object_name_ext: Option<PFN_vkSetDebugUtilsObjectNameEXT>,
     pub set_device_memory_priority_ext: Option<PFN_vkSetDeviceMemoryPriorityEXT>,
-    pub unmap_memory: PFN_vkUnmapMemory,
     pub update_descriptor_sets: PFN_vkUpdateDescriptorSets,
     pub wait_for_fences: PFN_vkWaitForFences,
 }
@@ -5137,12 +5039,6 @@ impl DeviceFns {
                 },
                 None => return Err(c"vkEndCommandBuffer"),
             },
-            free_descriptor_sets: match get(c"vkFreeDescriptorSets") {
-                Some(f) => unsafe {
-                    core::mem::transmute::<unsafe extern "system" fn(), PFN_vkFreeDescriptorSets>(f)
-                },
-                None => return Err(c"vkFreeDescriptorSets"),
-            },
             free_memory: match get(c"vkFreeMemory") {
                 Some(f) => unsafe {
                     core::mem::transmute::<unsafe extern "system" fn(), PFN_vkFreeMemory>(f)
@@ -5215,12 +5111,6 @@ impl DeviceFns {
                 },
                 None => return Err(c"vkQueueSubmit2"),
             },
-            queue_wait_idle: match get(c"vkQueueWaitIdle") {
-                Some(f) => unsafe {
-                    core::mem::transmute::<unsafe extern "system" fn(), PFN_vkQueueWaitIdle>(f)
-                },
-                None => return Err(c"vkQueueWaitIdle"),
-            },
             reset_command_pool: match get(c"vkResetCommandPool") {
                 Some(f) => unsafe {
                     core::mem::transmute::<unsafe extern "system" fn(), PFN_vkResetCommandPool>(f)
@@ -5247,12 +5137,6 @@ impl DeviceFns {
                         PFN_vkSetDeviceMemoryPriorityEXT,
                     >(f)
                 }),
-            unmap_memory: match get(c"vkUnmapMemory") {
-                Some(f) => unsafe {
-                    core::mem::transmute::<unsafe extern "system" fn(), PFN_vkUnmapMemory>(f)
-                },
-                None => return Err(c"vkUnmapMemory"),
-            },
             update_descriptor_sets: match get(c"vkUpdateDescriptorSets") {
                 Some(f) => unsafe {
                     core::mem::transmute::<unsafe extern "system" fn(), PFN_vkUpdateDescriptorSets>(

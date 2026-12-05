@@ -2,23 +2,21 @@
 
 extern crate proc_macro;
 
+mod component;
 mod event;
+mod fq_std;
+mod label;
 mod message;
-mod query_data;
 mod resource;
-mod world_query;
 
-use crate::query_data::derive_query_data_impl;
-use anvil_ecs_macro_logic::component::{DeriveComponent, StorageTy};
-use anvil_macro_utils::{
-    derive_label, ensure_no_collision, fq_std::FQResult, get_path, get_struct_fields,
-};
+use crate::component::{DeriveComponent, StorageTy};
+use crate::fq_std::FQResult;
+use crate::label::derive_label;
 use proc_macro::TokenStream;
-use proc_macro2::Ident;
 use quote::{ToTokens, format_ident, quote};
 use syn::{
-    ConstParam, DeriveInput, GenericParam, TypeParam, parse_macro_input, parse_quote,
-    punctuated::Punctuated, token::Comma,
+    ConstParam, Data, DataStruct, DeriveInput, GenericParam, TypeParam, parse_macro_input,
+    parse_quote, punctuated::Punctuated, token::Comma,
 };
 
 /// Implement [`SystemParam`] to use a struct as a parameter in a system.
@@ -26,19 +24,21 @@ use syn::{
 /// [`SystemParam`]: trait.SystemParam.html#derive
 #[proc_macro_derive(SystemParam, attributes(system_param))]
 pub fn derive_system_param(input: TokenStream) -> TokenStream {
-    let token_stream = input.clone();
     let ast = parse_macro_input!(input as DeriveInput);
 
-    match derive_system_param_impl(token_stream, ast) {
-        Ok(t) => t,
+    match derive_system_param_impl(ast) {
+        Ok(t) => t.into(),
         Err(e) => e.into_compile_error().into(),
     }
 }
-fn derive_system_param_impl(
-    token_stream: TokenStream,
-    ast: DeriveInput,
-) -> syn::Result<TokenStream> {
-    let fields = get_struct_fields(&ast.data, "derive(SystemParam)")?;
+
+fn derive_system_param_impl(ast: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
+    let Data::Struct(DataStruct { fields, .. }) = &ast.data else {
+        return Err(syn::Error::new_spanned(
+            &ast.ident,
+            "#[derive(SystemParam)] only supports structs",
+        ));
+    };
     let path = ecs_path();
 
     let field_locals = fields
@@ -150,62 +150,13 @@ fn derive_system_param_impl(
             .push(syn::parse_quote!(#field_type: #path::system::ReadOnlySystemParam));
     }
 
-    let fields_alias =
-        ensure_no_collision(format_ident!("__StructFieldsAlias"), token_stream.clone());
+    let fields_alias = format_ident!("__AnvilStructFieldsAlias");
 
     let struct_name = &ast.ident;
     let state_struct_visibility = &ast.vis;
-    let state_struct_name = ensure_no_collision(format_ident!("FetchState"), token_stream);
+    let state_struct_name = format_ident!("__AnvilFetchState");
 
-    let mut builder_name = None;
-    for meta in ast
-        .attrs
-        .iter()
-        .filter(|a| a.path().is_ident("system_param"))
-    {
-        meta.parse_nested_meta(|nested| {
-            if nested.path.is_ident("builder") {
-                builder_name = Some(format_ident!("{struct_name}Builder"));
-                Ok(())
-            } else {
-                Err(nested.error("Unsupported attribute"))
-            }
-        })?;
-    }
-
-    let builder = builder_name.map(|builder_name| {
-        let builder_type_parameters: Vec<Ident> = field_members.iter().map(|m| format_ident!("B{}", m)).collect();
-        let builder_doc_comment = format!("A [`SystemParamBuilder`] for a [`{struct_name}`].");
-        let builder_struct = quote! {
-            #[doc = #builder_doc_comment]
-            struct #builder_name<#(#[allow(non_camel_case_types, reason = "generated from snake-case field name")] #builder_type_parameters,)*> {
-                #(#field_members: #builder_type_parameters,)*
-            }
-        };
-        let lifetimes: Vec<_> = generics.lifetimes().collect();
-        let generic_struct = quote!{ #struct_name <#(#lifetimes,)* #punctuated_generic_idents> };
-        let builder_impl = quote!{
-            // SAFETY: This delegates to the `SystemParamBuilder` for tuples.
-            unsafe impl<
-                #(#lifetimes,)*
-                #(#[allow(non_camel_case_types, reason = "generated from snake-case field name")] #builder_type_parameters: #path::system::SystemParamBuilder<#field_types>,)*
-                #punctuated_generics
-            > #path::system::SystemParamBuilder<#generic_struct> for #builder_name<#(#builder_type_parameters,)*>
-                #where_clause
-            {
-                fn build(self, world: &mut #path::world::World) -> <#generic_struct as #path::system::SystemParam>::State {
-                    let #builder_name { #(#field_members: #field_locals,)* } = self;
-                    #state_struct_name {
-                        state: #path::system::SystemParamBuilder::build((#(#tuple_patterns,)*), world)
-                    }
-                }
-            }
-        };
-        (builder_struct, builder_impl)
-    });
-    let (builder_struct, builder_impl) = builder.unzip();
-
-    Ok(TokenStream::from(quote! {
+    Ok(quote! {
         // We define the FetchState struct in an anonymous scope to avoid polluting the user namespace.
         // The struct can still be accessed via SystemParam::State, e.g. MessageReaderState can be accessed via
         // <MessageReader<'static, 'static, T> as SystemParam>::State
@@ -259,7 +210,7 @@ fn derive_system_param_impl(
                     #(
                         let #field_locals = unsafe {
                             <#field_types as #path::system::SystemParam>::get_param(#field_locals, system_meta, world, change_tick)
-                        }.map_err(|err| #path::system::SystemParamValidationError::new::<Self>(err.skipped, #field_validation_messages, #field_validation_names))?;
+                        }.map_err(|err| #path::system::SystemParamValidationError::new::<Self>(#field_validation_messages, #field_validation_names))?;
                     )*
                     #FQResult::Ok(#struct_name {
                         #(#field_members: #field_locals,)*
@@ -270,19 +221,8 @@ fn derive_system_param_impl(
             // Safety: Each field is `ReadOnlySystemParam`, so this can only read from the `World`
             unsafe impl<'w, 's, #punctuated_generics> #path::system::ReadOnlySystemParam for #struct_name #ty_generics #read_only_where_clause {}
 
-            #builder_impl
         };
-
-        #builder_struct
-    }))
-}
-
-/// Implement [`QueryData`] to use a struct as a data parameter in a query.
-///
-/// [`QueryData`]: trait.QueryData.html
-#[proc_macro_derive(QueryData, attributes(query_data))]
-pub fn derive_query_data(input: TokenStream) -> TokenStream {
-    derive_query_data_impl(input)
+    })
 }
 
 /// Derive macro generating an impl of the trait [`ScheduleLabel`].
@@ -298,7 +238,7 @@ pub fn derive_schedule_label(input: TokenStream) -> TokenStream {
     trait_path
         .segments
         .push(format_ident!("ScheduleLabel").into());
-    derive_label(input, "ScheduleLabel", &trait_path)
+    derive_label(input, "ScheduleLabel", &trait_path).into()
 }
 
 /// Derive macro generating an impl of the trait [`SystemSet`].
@@ -312,17 +252,17 @@ pub fn derive_system_set(input: TokenStream) -> TokenStream {
     let mut trait_path = ecs_path();
     trait_path.segments.push(format_ident!("schedule").into());
     trait_path.segments.push(format_ident!("SystemSet").into());
-    derive_label(input, "SystemSet", &trait_path)
+    derive_label(input, "SystemSet", &trait_path).into()
 }
 
 pub(crate) fn ecs_path() -> syn::Path {
-    get_path("anvil_ecs")
+    syn::parse_str("::anvil_ecs").unwrap()
 }
 
 /// Implement the [`Event`] trait.
 ///
 /// [`Event`]: trait.Event.html
-#[proc_macro_derive(Event, attributes(event))]
+#[proc_macro_derive(Event)]
 pub fn derive_event(input: TokenStream) -> TokenStream {
     event::derive_event(input)
 }
@@ -330,7 +270,7 @@ pub fn derive_event(input: TokenStream) -> TokenStream {
 /// Implement the [`EntityEvent`] trait.
 ///
 /// [`EntityEvent`]: ../event/trait.EntityEvent.html
-#[proc_macro_derive(EntityEvent, attributes(entity_event, event_target))]
+#[proc_macro_derive(EntityEvent, attributes(entity_event))]
 pub fn derive_entity_event(input: TokenStream) -> TokenStream {
     event::derive_entity_event(input)
 }
@@ -343,19 +283,7 @@ pub fn derive_message(input: TokenStream) -> TokenStream {
     message::derive_message(input)
 }
 
-/// Implement the [`Resource`] trait.
-///
-/// ## Hooks
-/// ```ignore
-/// #[derive(Resource)]
-/// #[component(hook_name = function)]
-/// struct MyResource;
-/// ```
-/// where `hook_name` is `on_insert`, `on_discard` or `on_remove`;
-/// `function` can be either a path, e.g. `some_function::<Self>`,
-/// or a function call that returns a function that can be turned into
-/// a `ComponentHook`, e.g. `get_closure("Hi!")`.
-/// `function` can be elided if the path is `Self::on_insert` etc.
+/// Implement the [`Resource`] trait (`#[component(hook ...)]` attributes).
 ///
 /// [`Resource`]: ../resource/trait.Resource.html
 #[proc_macro_derive(Resource, attributes(component, require))]
@@ -364,94 +292,13 @@ pub fn derive_resource(input: TokenStream) -> TokenStream {
     TokenStream::from(resource::derive_resource(&mut ast))
 }
 
-/// Implement the [`Component`] trait.
-///
-/// Cheat sheet for derive syntax,
-/// see full explanation and examples on the [`Component`] trait doc.
-///
-/// ## Required Components
-///
-/// ```ignore
-/// #[derive(Component)]
-/// #[require(
-///     // `Default::default()`
-///     A,
-///     // tuple structs
-///     B(1),
-///     // named-field structs
-///     C {
-///         x: 1,
-///         ..default()
-///     },
-///     // unit structs/variants
-///     D::One,
-///     // associated consts
-///     E::ONE,
-///     // constructors
-///     F::new(1),
-///     // arbitrary expressions
-///     G = make(1, 2, 3)
-/// )]
-/// struct MyComponent;
-/// ```
-///
-/// ## Relationships
-/// ```ignore
-/// #[derive(Component)]
-/// #[relationship(relationship_target = Children)]
-/// pub struct ChildOf {
-///     // Marking the field is not necessary if there is only one.
-///     #[relationship]
-///     pub parent: Entity,
-///     internal: u8,
-/// };
-///
-/// #[derive(Component)]
-/// #[relationship_target(relationship = ChildOf)]
-/// pub struct Children(Vec<Entity>);
-/// ```
-///
-/// On despawn, also despawn all related entities:
-/// ```ignore
-/// #[derive(Component)]
-/// #[relationship_target(relationship = ChildOf, linked_spawn)]
-/// pub struct Children(Vec<Entity>);
-/// ```
-///
-/// Allow relationships to point to their own entity:
-/// ```ignore
-/// #[derive(Component)]
-/// #[relationship(relationship_target = PeopleILike, allow_self_referential)]
-/// pub struct LikedBy(pub Entity);
-/// ```
-/// ## Warning
-///
-/// When `allow_self_referential` is enabled, be careful when using recursive traversal methods
-/// like `iter_ancestors` or `root_ancestor`, as they will loop infinitely if an entity points to itself.
-///
-/// ## Hooks
-/// ```ignore
-/// #[derive(Component)]
-/// #[component(hook_name = function)]
-/// struct MyComponent;
-/// ```
-/// where `hook_name` is `on_insert`, `on_discard` or `on_remove`;
-/// `function` can be either a path, e.g. `some_function::<Self>`,
-/// or a function call that returns a function that can be turned into
-/// a `ComponentHook`, e.g. `get_closure("Hi!")`.
-/// `function` can be elided if the path is `Self::on_insert` etc.
-///
-/// ## Ignore this component when cloning an entity
-/// ```ignore
-/// #[derive(Component)]
-/// #[component(clone_behavior = Ignore)]
-/// struct MyComponent;
-/// ```
+/// Implement the [`Component`] trait (`#[require]`, `#[relationship]`, `#[relationship_target]` and
+/// `#[component(on_insert/on_discard/on_despawn ...)]` attributes).
 ///
 /// [`Component`]: ../component/trait.Component.html
 #[proc_macro_derive(
     Component,
-    attributes(component, require, relationship, relationship_target, entities)
+    attributes(component, require, relationship, relationship_target)
 )]
 pub fn derive_component(input: TokenStream) -> TokenStream {
     let mut ast = parse_macro_input!(input as DeriveInput);

@@ -1,14 +1,11 @@
 use crate::{
-    change_detection::{AtomicTick, ComponentTickCells, MaybeLocation, Tick, traits::*},
+    change_detection::{AtomicTick, ComponentTickCells, Tick, traits::*},
     component::Mutable,
     ptr::PtrMut,
     resource::Resource,
 };
 use anvil_ptr::{Ptr, UnsafeCellDeref};
-use core::{
-    ops::{Deref, DerefMut},
-    panic::Location,
-};
+use core::ops::{Deref, DerefMut};
 
 /// Used by immutable query parameters (such as [`Ref`] and [`Res`])
 /// to store immutable access to the [`Tick`]s of a single component or resource.
@@ -16,7 +13,6 @@ use core::{
 pub(crate) struct ComponentTicksRef<'w> {
     pub(crate) added: &'w Tick,
     pub(crate) changed: &'w Tick,
-    pub(crate) changed_by: MaybeLocation<&'w &'static Location<'static>>,
     pub(crate) last_run: Tick,
     pub(crate) this_run: Tick,
 }
@@ -35,8 +31,6 @@ impl<'w> ComponentTicksRef<'w> {
             added: unsafe { cells.added.deref() },
             // SAFETY: Caller ensures there is no mutable access to the cell.
             changed: unsafe { cells.changed.deref() },
-            // SAFETY: Caller ensures there is no mutable access to the cell.
-            changed_by: unsafe { cells.changed_by.map(|changed_by| changed_by.deref()) },
             last_run,
             this_run,
         }
@@ -48,7 +42,6 @@ impl<'w> ComponentTicksRef<'w> {
 pub(crate) struct ComponentTicksMut<'w> {
     pub(crate) added: &'w mut Tick,
     pub(crate) changed: &'w mut Tick,
-    pub(crate) changed_by: MaybeLocation<&'w mut &'static Location<'static>>,
     pub(crate) last_run: Tick,
     pub(crate) this_run: Tick,
     /// A reference to the summary tick for the component, if the component is
@@ -70,8 +63,6 @@ impl<'w> ComponentTicksMut<'w> {
             added: unsafe { cells.added.deref_mut() },
             // SAFETY: Caller ensures there is no alias to the cell.
             changed: unsafe { cells.changed.deref_mut() },
-            // SAFETY: Caller ensures there is no alias to the cell.
-            changed_by: unsafe { cells.changed_by.map(|changed_by| changed_by.deref_mut()) },
             last_run,
             this_run,
             summary_tick: cells.summary_tick,
@@ -84,7 +75,6 @@ impl<'w> From<ComponentTicksMut<'w>> for ComponentTicksRef<'w> {
         ComponentTicksRef {
             added: ticks.added,
             changed: ticks.changed,
-            changed_by: ticks.changed_by.map(|changed_by| &*changed_by),
             last_run: ticks.last_run,
             this_run: ticks.this_run,
         }
@@ -290,10 +280,6 @@ impl<'w, T: 'static> From<NonSendMut<'w, T>> for Mut<'w, T> {
 
 /// Shared borrow of an entity's component with access to change detection.
 /// Similar to [`Mut`] but is immutable and so doesn't require unique access.
-///
-/// # Examples
-///
-/// These two systems produce the same output.
 pub struct Ref<'w, T: ?Sized> {
     pub(crate) value: &'w T,
     pub(crate) ticks: ComponentTicksRef<'w>,
@@ -313,37 +299,6 @@ impl<'w, T: ?Sized> Ref<'w, T> {
         Ref {
             value: f(self.value),
             ticks: self.ticks,
-        }
-    }
-
-    /// Create a new `Ref` using provided values.
-    ///
-    /// This is an advanced feature, `Ref`s are designed to be _created_ by
-    /// engine-internal code and _consumed_ by end-user code.
-    ///
-    /// - `value` - The value wrapped by `Ref`.
-    /// - `added` - A [`Tick`] that stores the tick when the wrapped value was created.
-    /// - `changed` - A [`Tick`] that stores the last time the wrapped value was changed.
-    /// - `last_run` - A [`Tick`], occurring before `this_run`, which is used
-    ///   as a reference to determine whether the wrapped value is newly added or changed.
-    /// - `this_run` - A [`Tick`] corresponding to the current point in time -- "now".
-    pub fn new(
-        value: &'w T,
-        added: &'w Tick,
-        changed: &'w Tick,
-        last_run: Tick,
-        this_run: Tick,
-        caller: MaybeLocation<&'w &'static Location<'static>>,
-    ) -> Ref<'w, T> {
-        Ref {
-            value,
-            ticks: ComponentTicksRef {
-                added,
-                changed,
-                changed_by: caller,
-                last_run,
-                this_run,
-            },
         }
     }
 }
@@ -380,48 +335,6 @@ impl_debug!(Ref<'w, T>,);
 pub struct Mut<'w, T: ?Sized> {
     pub(crate) value: &'w mut T,
     pub(crate) ticks: ComponentTicksMut<'w>,
-}
-
-impl<'w, T: ?Sized> Mut<'w, T> {
-    /// Creates a new change-detection enabled smart pointer.
-    /// In almost all cases you do not need to call this method manually,
-    /// as instances of `Mut` will be created by engine-internal code.
-    ///
-    /// Many use-cases of this method would be better served by [`Mut::map_unchanged`]
-    /// or [`Mut::reborrow`].
-    ///
-    /// - `value` - The value wrapped by this smart pointer.
-    /// - `added` - A [`Tick`] that stores the tick when the wrapped value was created.
-    /// - `last_changed` - A [`Tick`] that stores the last time the wrapped value was changed.
-    ///   This will be updated to the value of `change_tick` if the returned smart pointer
-    ///   is modified.
-    /// - `summary_tick` - A [`Tick`] that stores the most recent changed
-    ///   timestamp that was written to any component instance in the column.
-    ///   "Most recent" refers to the wall clock.
-    /// - `last_run` - A [`Tick`], occurring before `this_run`, which is used
-    ///   as a reference to determine whether the wrapped value is newly added or changed.
-    /// - `this_run` - A [`Tick`] corresponding to the current point in time -- "now".
-    pub fn new(
-        value: &'w mut T,
-        added: &'w mut Tick,
-        last_changed: &'w mut Tick,
-        summary_tick: Option<&'w AtomicTick>,
-        last_run: Tick,
-        this_run: Tick,
-        caller: MaybeLocation<&'w mut &'static Location<'static>>,
-    ) -> Self {
-        Self {
-            value,
-            ticks: ComponentTicksMut {
-                added,
-                changed: last_changed,
-                changed_by: caller,
-                last_run,
-                this_run,
-                summary_tick,
-            },
-        }
-    }
 }
 
 impl<'w, T: ?Sized> From<Mut<'w, T>> for Ref<'w, T> {
@@ -495,7 +408,6 @@ impl<'w> MutUntyped<'w> {
             ticks: ComponentTicksMut {
                 added: self.ticks.added,
                 changed: self.ticks.changed,
-                changed_by: self.ticks.changed_by.as_deref_mut(),
                 last_run: self.ticks.last_run,
                 this_run: self.ticks.this_run,
                 summary_tick: self.ticks.summary_tick,
@@ -531,7 +443,6 @@ impl<'w> MutUntyped<'w> {
     /// You should never modify the argument passed to the closure – if you want to modify the data without flagging a change, consider using [`bypass_change_detection`](DetectChangesMut::bypass_change_detection) to make your intent explicit.
     ///
     /// If you know the type of the value you can do
-    ///
     pub fn map_unchanged<T: ?Sized>(self, f: impl FnOnce(PtrMut<'w>) -> &'w mut T) -> Mut<'w, T> {
         Mut {
             value: f(self.value),
@@ -579,11 +490,6 @@ impl<'w> DetectChanges for MutUntyped<'w> {
     }
 
     #[inline]
-    fn changed_by(&self) -> MaybeLocation {
-        self.ticks.changed_by.copied()
-    }
-
-    #[inline]
     fn added(&self) -> Tick {
         *self.ticks.added
     }
@@ -603,37 +509,28 @@ impl<'w> DetectChangesMut for MutUntyped<'w> {
     type Inner = PtrMut<'w>;
 
     #[inline]
-    #[track_caller]
     fn set_changed(&mut self) {
         *self.ticks.changed = self.ticks.this_run;
-        self.ticks.changed_by.assign(MaybeLocation::caller());
     }
 
     #[inline]
-    #[track_caller]
     fn set_added(&mut self) {
         *self.ticks.changed = self.ticks.this_run;
         *self.ticks.added = self.ticks.this_run;
-        self.ticks.changed_by.assign(MaybeLocation::caller());
     }
 
     #[inline]
-    #[track_caller]
     fn set_last_changed(&mut self, last_changed: Tick) {
         *self.ticks.changed = last_changed;
-        self.ticks.changed_by.assign(MaybeLocation::caller());
     }
 
     #[inline]
-    #[track_caller]
     fn set_last_added(&mut self, last_added: Tick) {
         *self.ticks.added = last_added;
         *self.ticks.changed = last_added;
-        self.ticks.changed_by.assign(MaybeLocation::caller());
     }
 
     #[inline]
-    #[track_caller]
     fn bypass_change_detection(&mut self) -> &mut Self::Inner {
         &mut self.value
     }

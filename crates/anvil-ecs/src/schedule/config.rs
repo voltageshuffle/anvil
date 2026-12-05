@@ -3,13 +3,11 @@ use variadics_please::all_tuples;
 
 use crate::{
     schedule::{
-        Chain,
-        auto_insert_apply_deferred::IgnoreDeferred,
         condition::{BoxedCondition, SystemCondition},
         graph::{Dependency, DependencyKind, GraphInfo},
         set::{InternedSystemSet, IntoSystemSet, SystemSet},
     },
-    system::{BoxedSystem, IntoSystem, ScheduleSystem, System},
+    system::{BoxedSystem, IntoSystem, System},
 };
 
 fn new_condition<M>(condition: impl SystemCondition<M>) -> BoxedCondition {
@@ -23,25 +21,15 @@ fn new_condition<M>(condition: impl SystemCondition<M>) -> BoxedCondition {
     Box::new(condition_system)
 }
 
-/// Stores data to differentiate different schedulable structs.
-pub trait Schedulable {
-    /// Additional data used to configure independent scheduling. Stored in [`ScheduleConfig`].
-    type Metadata;
-    /// Additional data used to configure a schedulable group. Stored in [`ScheduleConfigs`].
-    type GroupMetadata;
-
+/// A node a schedule can configure: a system or a system set.
+pub trait Schedulable: Sized {
     /// Initializes a configuration from this node.
-    fn into_config(self) -> ScheduleConfig<Self>
-    where
-        Self: Sized;
+    fn into_config(self) -> ScheduleConfig<Self>;
 }
 
-impl Schedulable for ScheduleSystem {
-    type Metadata = GraphInfo;
-    type GroupMetadata = Chain;
-
+impl Schedulable for BoxedSystem {
     fn into_config(self) -> ScheduleConfig<Self> {
-        let sets = self.default_system_sets().clone();
+        let sets = self.default_system_sets();
         ScheduleConfig {
             node: self,
             metadata: GraphInfo {
@@ -54,9 +42,6 @@ impl Schedulable for ScheduleSystem {
 }
 
 impl Schedulable for InternedSystemSet {
-    type Metadata = GraphInfo;
-    type GroupMetadata = Chain;
-
     fn into_config(self) -> ScheduleConfig<Self> {
         assert!(
             self.system_type().is_none(),
@@ -71,15 +56,11 @@ impl Schedulable for InternedSystemSet {
     }
 }
 
-/// Stores configuration for a single generic node (a system or a system set)
-///
-/// The configuration includes the node itself, scheduling metadata
-/// (hierarchy: in which sets is the node contained,
-/// dependencies: before/after which other nodes should this node run)
-/// and the run conditions associated with this node.
+/// Configuration of a single node: the node, where it sits in the schedule graph, and its run
+/// conditions.
 pub struct ScheduleConfig<T: Schedulable> {
     pub(crate) node: T,
-    pub(crate) metadata: T::Metadata,
+    pub(crate) metadata: GraphInfo,
     pub(crate) conditions: Vec<BoxedCondition>,
 }
 
@@ -94,14 +75,13 @@ pub enum ScheduleConfigs<T: Schedulable> {
         configs: Vec<ScheduleConfigs<T>>,
         /// Run conditions applied to everything in the tuple.
         collective_conditions: Vec<BoxedCondition>,
-        /// Metadata to be applied to all elements in the tuple.
-        metadata: T::GroupMetadata,
+        /// Whether successive elements are ordered `before -> after`.
+        chained: bool,
     },
 }
 
-impl<T: Schedulable<Metadata = GraphInfo, GroupMetadata = Chain>> ScheduleConfigs<T> {
-    /// Adds a new boxed system set to the systems.
-    pub fn in_set_inner(&mut self, set: InternedSystemSet) {
+impl<T: Schedulable> ScheduleConfigs<T> {
+    pub(crate) fn in_set_inner(&mut self, set: InternedSystemSet) {
         match self {
             Self::ScheduleConfig(config) => {
                 config.metadata.hierarchy.push(set);
@@ -114,75 +94,20 @@ impl<T: Schedulable<Metadata = GraphInfo, GroupMetadata = Chain>> ScheduleConfig
         }
     }
 
-    fn before_inner(&mut self, set: InternedSystemSet) {
+    fn depend_inner(&mut self, kind: DependencyKind, set: InternedSystemSet) {
         match self {
             Self::ScheduleConfig(config) => {
-                config
-                    .metadata
-                    .dependencies
-                    .push(Dependency::new(DependencyKind::Before, set));
+                config.metadata.dependencies.push(Dependency { kind, set });
             }
             Self::Configs { configs, .. } => {
                 for config in configs {
-                    config.before_inner(set);
+                    config.depend_inner(kind, set);
                 }
             }
         }
     }
 
-    fn after_inner(&mut self, set: InternedSystemSet) {
-        match self {
-            Self::ScheduleConfig(config) => {
-                config
-                    .metadata
-                    .dependencies
-                    .push(Dependency::new(DependencyKind::After, set));
-            }
-            Self::Configs { configs, .. } => {
-                for config in configs {
-                    config.after_inner(set);
-                }
-            }
-        }
-    }
-
-    fn before_ignore_deferred_inner(&mut self, set: InternedSystemSet) {
-        match self {
-            Self::ScheduleConfig(config) => {
-                config
-                    .metadata
-                    .dependencies
-                    .push(Dependency::new(DependencyKind::Before, set).add_config(IgnoreDeferred));
-            }
-            Self::Configs { configs, .. } => {
-                for config in configs {
-                    config.before_ignore_deferred_inner(set.intern());
-                }
-            }
-        }
-    }
-
-    fn after_ignore_deferred_inner(&mut self, set: InternedSystemSet) {
-        match self {
-            Self::ScheduleConfig(config) => {
-                config
-                    .metadata
-                    .dependencies
-                    .push(Dependency::new(DependencyKind::After, set).add_config(IgnoreDeferred));
-            }
-            Self::Configs { configs, .. } => {
-                for config in configs {
-                    config.after_ignore_deferred_inner(set.intern());
-                }
-            }
-        }
-    }
-
-    /// Adds a new boxed run condition to the systems.
-    ///
-    /// This is useful if you have a run condition whose concrete type is unknown.
-    /// Prefer `run_if` for run conditions whose type is known at compile time.
-    pub fn run_if_dyn(&mut self, condition: BoxedCondition) {
+    pub(crate) fn run_if_dyn(&mut self, condition: BoxedCondition) {
         match self {
             Self::ScheduleConfig(config) => {
                 config.conditions.push(condition);
@@ -195,46 +120,16 @@ impl<T: Schedulable<Metadata = GraphInfo, GroupMetadata = Chain>> ScheduleConfig
             }
         }
     }
-
-    fn chain_inner(mut self) -> Self {
-        match &mut self {
-            Self::ScheduleConfig(_) => { /* no op */ }
-            Self::Configs { metadata, .. } => {
-                metadata.set_chained();
-            }
-        };
-        self
-    }
-
-    fn chain_ignore_deferred_inner(mut self) -> Self {
-        match &mut self {
-            Self::ScheduleConfig(_) => { /* no op */ }
-            Self::Configs { metadata, .. } => {
-                metadata.set_chained_with_config(IgnoreDeferred);
-            }
-        }
-        self
-    }
 }
 
-/// Types that can convert into a [`ScheduleConfigs`].
-///
-/// This trait is implemented for "systems" (functions whose arguments all implement
-/// [`SystemParam`](crate::system::SystemParam)), or tuples thereof.
-/// It is a common entry point for system configurations.
-///
-/// # Usage notes
-///
-/// This trait should only be used as a bound for trait implementations or as an
-/// argument to a function. If system configs need to be returned from a
-/// function or stored somewhere, use [`ScheduleConfigs`] instead of this trait.
+/// Types that convert into a [`ScheduleConfigs`]: systems (functions whose arguments all implement
+/// [`SystemParam`](crate::system::SystemParam)), system sets, and tuples of them. Use as an
+/// argument bound only.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` does not describe a valid system configuration",
     label = "invalid system configuration"
 )]
-pub trait IntoScheduleConfigs<T: Schedulable<Metadata = GraphInfo, GroupMetadata = Chain>, Marker>:
-    Sized
-{
+pub trait IntoScheduleConfigs<T: Schedulable, Marker>: Sized {
     /// Convert into a [`ScheduleConfigs`].
     fn into_configs(self) -> ScheduleConfigs<T>;
 
@@ -244,100 +139,38 @@ pub trait IntoScheduleConfigs<T: Schedulable<Metadata = GraphInfo, GroupMetadata
         self.into_configs().in_set(set)
     }
 
-    /// Runs before all systems in `set`. If `self` has any systems that produce [`Commands`](crate::system::Commands)
-    /// or other [`Deferred`](crate::system::Deferred) operations, all systems in `set` will see their effect.
+    /// Runs before all systems in `set`. If `self` has systems with deferred buffers
+    /// ([`Commands`](crate::system::Commands)), an [`ApplyDeferred`](crate::schedule::ApplyDeferred)
+    /// is inserted so the systems in `set` see their effect.
     ///
-    /// If automatically inserting [`ApplyDeferred`](crate::schedule::ApplyDeferred) like
-    /// this isn't desired, use [`before_ignore_deferred`](Self::before_ignore_deferred) instead.
-    ///
-    /// Calling [`.chain`](Self::chain) is often more convenient and ensures that all systems are added to the schedule.
-    /// Please check the [caveats section of `.after`](Self::after) for details.
+    /// Ordering against a set that is never scheduled has no effect, and so has ordering against a
+    /// set in a different schedule; [`.chain`](Self::chain) is usually more convenient.
     fn before<M>(self, set: impl IntoSystemSet<M>) -> ScheduleConfigs<T> {
         self.into_configs().before(set)
     }
 
-    /// Run after all systems in `set`. If `set` has any systems that produce [`Commands`](crate::system::Commands)
-    /// or other [`Deferred`](crate::system::Deferred) operations, all systems in `self` will see their effect.
-    ///
-    /// If automatically inserting [`ApplyDeferred`](crate::schedule::ApplyDeferred) like
-    /// this isn't desired, use [`after_ignore_deferred`](Self::after_ignore_deferred) instead.
-    ///
-    /// Calling [`.chain`](Self::chain) is often more convenient and ensures that all systems are added to the schedule.
-    ///
-    /// # Caveats
-    ///
-    /// If you configure two [`System`]s like `(GameSystem::A).after(GameSystem::B)` or `(GameSystem::A).before(GameSystem::B)`, the `GameSystem::B` will not be automatically scheduled.
-    ///
-    /// This means that the system `GameSystem::A` and the system or systems in `GameSystem::B` will run independently of each other if `GameSystem::B` was never explicitly scheduled with `configure_sets`
-    /// If that is the case, `.after`/`.before` will not provide the desired behavior
-    /// and the systems can run in parallel or in any order determined by the scheduler.
-    /// Only use `after(GameSystem::B)` and `before(GameSystem::B)` when you know that `B` has already been scheduled for you,
-    /// e.g. when it was provided by the engine or a third-party dependency,
-    /// or you manually scheduled it somewhere else in your app.
-    ///
-    /// Another caveat is that if `GameSystem::B` is placed in a different schedule than `GameSystem::A`,
-    /// any ordering calls between them—whether using `.before`, `.after`, or `.chain`—will be silently ignored.
+    /// Runs after all systems in `set`; the mirror of [`before`](Self::before).
     fn after<M>(self, set: impl IntoSystemSet<M>) -> ScheduleConfigs<T> {
         self.into_configs().after(set)
     }
 
-    /// Run before all systems in `set`.
-    ///
-    /// Unlike [`before`](Self::before), this will not cause the systems in
-    /// `set` to wait for the deferred effects of `self` to be applied.
-    fn before_ignore_deferred<M>(self, set: impl IntoSystemSet<M>) -> ScheduleConfigs<T> {
-        self.into_configs().before_ignore_deferred(set)
-    }
-
-    /// Run after all systems in `set`.
-    ///
-    /// Unlike [`after`](Self::after), this will not wait for the deferred
-    /// effects of systems in `set` to be applied.
-    fn after_ignore_deferred<M>(self, set: impl IntoSystemSet<M>) -> ScheduleConfigs<T> {
-        self.into_configs().after_ignore_deferred(set)
-    }
-
     /// Run the systems only if the [`SystemCondition`] is `true`.
     ///
-    /// The `SystemCondition` will be evaluated at most once (per schedule run),
-    /// the first time a system in this set prepares to run.
-    ///
-    /// If this set contains more than one system, calling `run_if` is equivalent to adding each
-    /// system to a common set and configuring the run condition on that set, as shown below:
-    ///
-    /// # Note
-    ///
-    /// Because the condition will only be evaluated once, there is no guarantee that the condition
-    /// is upheld after the first system has run. You need to make sure that no other systems that
-    /// could invalidate the condition are scheduled inbetween the first and last run system.
+    /// The condition is evaluated at most once per schedule run, when the first system it guards
+    /// is about to run, so it may no longer hold for later systems in a multi-system group.
     fn run_if<M>(self, condition: impl SystemCondition<M>) -> ScheduleConfigs<T> {
         self.into_configs().run_if(condition)
     }
 
-    /// Treat this collection as a sequence of systems.
-    ///
-    /// Ordering constraints will be applied between the successive elements.
-    ///
-    /// If the preceding node on an edge has deferred parameters, an [`ApplyDeferred`](crate::schedule::ApplyDeferred)
-    /// will be inserted on the edge. If this behavior is not desired consider using
-    /// [`chain_ignore_deferred`](Self::chain_ignore_deferred) instead.
+    /// Treat this collection as a sequence: each element is ordered after the previous one, with an
+    /// [`ApplyDeferred`](crate::schedule::ApplyDeferred) inserted after elements that have
+    /// deferred buffers.
     fn chain(self) -> ScheduleConfigs<T> {
         self.into_configs().chain()
     }
-
-    /// Treat this collection as a sequence of systems.
-    ///
-    /// Ordering constraints will be applied between the successive elements.
-    ///
-    /// Unlike [`chain`](Self::chain) this will **not** add [`ApplyDeferred`](crate::schedule::ApplyDeferred) on the edges.
-    fn chain_ignore_deferred(self) -> ScheduleConfigs<T> {
-        self.into_configs().chain_ignore_deferred()
-    }
 }
 
-impl<T: Schedulable<Metadata = GraphInfo, GroupMetadata = Chain>> IntoScheduleConfigs<T, ()>
-    for ScheduleConfigs<T>
-{
+impl<T: Schedulable> IntoScheduleConfigs<T, ()> for ScheduleConfigs<T> {
     fn into_configs(self) -> Self {
         self
     }
@@ -355,26 +188,12 @@ impl<T: Schedulable<Metadata = GraphInfo, GroupMetadata = Chain>> IntoScheduleCo
     }
 
     fn before<M>(mut self, set: impl IntoSystemSet<M>) -> Self {
-        let set = set.into_system_set();
-        self.before_inner(set.intern());
+        self.depend_inner(DependencyKind::Before, set.into_system_set().intern());
         self
     }
 
     fn after<M>(mut self, set: impl IntoSystemSet<M>) -> Self {
-        let set = set.into_system_set();
-        self.after_inner(set.intern());
-        self
-    }
-
-    fn before_ignore_deferred<M>(mut self, set: impl IntoSystemSet<M>) -> Self {
-        let set = set.into_system_set();
-        self.before_ignore_deferred_inner(set.intern());
-        self
-    }
-
-    fn after_ignore_deferred<M>(mut self, set: impl IntoSystemSet<M>) -> Self {
-        let set = set.into_system_set();
-        self.after_ignore_deferred_inner(set.intern());
+        self.depend_inner(DependencyKind::After, set.into_system_set().intern());
         self
     }
 
@@ -383,28 +202,28 @@ impl<T: Schedulable<Metadata = GraphInfo, GroupMetadata = Chain>> IntoScheduleCo
         self
     }
 
-    fn chain(self) -> Self {
-        self.chain_inner()
-    }
-
-    fn chain_ignore_deferred(self) -> Self {
-        self.chain_ignore_deferred_inner()
+    fn chain(mut self) -> Self {
+        // a single config has nothing to chain
+        if let Self::Configs { chained, .. } = &mut self {
+            *chained = true;
+        }
+        self
     }
 }
 
-impl<F, Marker> IntoScheduleConfigs<ScheduleSystem, Marker> for F
+impl<F, Marker> IntoScheduleConfigs<BoxedSystem, Marker> for F
 where
     F: IntoSystem<(), (), Marker>,
 {
-    fn into_configs(self) -> ScheduleConfigs<ScheduleSystem> {
+    fn into_configs(self) -> ScheduleConfigs<BoxedSystem> {
         let boxed_system = Box::new(IntoSystem::into_system(self));
-        ScheduleConfigs::ScheduleConfig(ScheduleSystem::into_config(boxed_system))
+        ScheduleConfigs::ScheduleConfig(BoxedSystem::into_config(boxed_system))
     }
 }
 
-impl IntoScheduleConfigs<ScheduleSystem, ()> for BoxedSystem<(), ()> {
-    fn into_configs(self) -> ScheduleConfigs<ScheduleSystem> {
-        ScheduleConfigs::ScheduleConfig(ScheduleSystem::into_config(self))
+impl IntoScheduleConfigs<BoxedSystem, ()> for BoxedSystem<(), ()> {
+    fn into_configs(self) -> ScheduleConfigs<BoxedSystem> {
+        ScheduleConfigs::ScheduleConfig(BoxedSystem::into_config(self))
     }
 }
 
@@ -420,14 +239,10 @@ pub struct ScheduleConfigTupleMarker;
 macro_rules! impl_node_type_collection {
     ($(#[$meta:meta])* $(($param: ident, $sys: ident)),*) => {
         $(#[$meta])*
-        impl<$($param, $sys),*, T: Schedulable<Metadata = GraphInfo, GroupMetadata = Chain>> IntoScheduleConfigs<T, (ScheduleConfigTupleMarker, $($param,)*)> for ($($sys,)*)
+        impl<$($param, $sys),*, T: Schedulable> IntoScheduleConfigs<T, (ScheduleConfigTupleMarker, $($param,)*)> for ($($sys,)*)
         where
             $($sys: IntoScheduleConfigs<T, $param>),*
         {
-            #[expect(
-                clippy::allow_attributes,
-                reason = "We are inside a macro, and as such, `non_snake_case` is not guaranteed to apply."
-            )]
             #[allow(
                 non_snake_case,
                 reason = "Variable names are provided by the macro caller, not by us."
@@ -435,7 +250,7 @@ macro_rules! impl_node_type_collection {
             fn into_configs(self) -> ScheduleConfigs<T> {
                 let ($($sys,)*) = self;
                 ScheduleConfigs::Configs {
-                    metadata: Default::default(),
+                    chained: false,
                     configs: vec![$($sys.into_configs(),)*],
                     collective_conditions: Vec::new(),
                 }

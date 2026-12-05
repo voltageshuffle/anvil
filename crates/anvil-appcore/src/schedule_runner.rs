@@ -3,7 +3,7 @@ use crate::{
     app::{App, AppExit},
     plugin::Plugin,
 };
-use anvil_base::time::Instant;
+use anvil_platform::time::{Instant, sleep};
 use core::time::Duration;
 
 /// How [`ScheduleRunnerPlugin`] runs an [`App`]'s schedule.
@@ -60,7 +60,7 @@ impl Plugin for ScheduleRunnerPlugin {
                     if let Some(wait) = wait {
                         let exe_time = Instant::now() - start_time;
                         if exe_time < wait {
-                            anvil_base::thread::sleep(wait - exe_time);
+                            sleep(wait - exe_time);
                         }
                     }
                 },

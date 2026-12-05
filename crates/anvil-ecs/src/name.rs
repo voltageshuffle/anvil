@@ -52,32 +52,6 @@ impl Name {
         Self(HashedStr(Hashed::new(name.into())))
     }
 
-    /// Sets the entity's name.
-    ///
-    /// The internal hash will be re-computed.
-    #[inline(always)]
-    pub fn set(&mut self, name: impl Into<Cow<'static, str>>) {
-        *self = Name::new(name);
-    }
-
-    /// Updates the name of the entity in place.
-    ///
-    /// This will allocate a new string if the name was previously
-    /// created from a borrow.
-    #[inline(always)]
-    pub fn mutate(&mut self, func: impl FnOnce(&mut String)) {
-        self.0.0.mutate(|cow_str| match cow_str {
-            Cow::Borrowed(borrowed) => {
-                let mut owned = borrowed.to_owned();
-                func(&mut owned);
-                *cow_str = Cow::Owned(owned);
-            }
-            Cow::Owned(owned) => {
-                func(owned);
-            }
-        });
-    }
-
     /// Gets the name of the entity as a `&str`.
     #[inline(always)]
     pub fn as_str(&self) -> &str {

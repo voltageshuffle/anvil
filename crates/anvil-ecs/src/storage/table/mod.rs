@@ -3,7 +3,7 @@ mod column;
 pub use column::Column;
 
 use crate::{
-    change_detection::{AtomicTick, CheckChangeTicks, ComponentTicks, MaybeLocation, Tick},
+    change_detection::{AtomicTick, CheckChangeTicks, ComponentTicks, Tick},
     component::{ComponentId, ComponentInfo, Components},
     entity::Entity,
     query::DebugCheckedUnwrap,
@@ -16,7 +16,6 @@ use core::{
     cell::UnsafeCell,
     num::NonZeroUsize,
     ops::{Index, IndexMut},
-    panic::Location,
 };
 use nonmax::NonMaxU32;
 
@@ -29,45 +28,18 @@ use nonmax::NonMaxU32;
 /// Multiple archetypes can point to the same table so long as the components
 /// stored in the table are identical, but do not share the same sparse set
 /// components.
-///
-/// [`World`]: crate::world::World
-/// [`Archetype`]: crate::archetype::Archetype
-/// [`Archetype::table_id`]: crate::archetype::Archetype::table_id
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TableId(u32);
 
 impl TableId {
     /// Creates a new [`TableId`].
     ///
-    /// `index` *must* be retrieved from calling [`TableId::as_u32`] on a `TableId` you got
-    /// from a table of a given [`World`] or the created ID may be invalid.
-    ///
-    /// [`World`]: crate::world::World
-    #[inline]
-    pub const fn from_u32(index: u32) -> Self {
-        Self(index)
-    }
-
-    /// Creates a new [`TableId`].
-    ///
     /// `index` *must* be retrieved from calling [`TableId::as_usize`] on a `TableId` you got
     /// from a table of a given [`World`] or the created ID may be invalid.
-    ///
-    /// [`World`]: crate::world::World
-    ///
-    /// # Panics
-    ///
-    /// Will panic if the provided value does not fit within a [`u32`].
     #[inline]
     pub const fn from_usize(index: usize) -> Self {
         debug_assert!(index as u32 as usize == index);
         Self(index as u32)
-    }
-
-    /// Gets the underlying table index from the ID.
-    #[inline]
-    pub const fn as_u32(self) -> u32 {
-        self.0
     }
 
     /// Gets the underlying table index from the ID.
@@ -95,9 +67,6 @@ impl TableId {
 /// potentially any table row in the table the entity was previously stored in. Users
 /// should *always* fetch the appropriate row from the entity's [`Archetype`] before
 /// fetching the entity's components.
-///
-/// [`Archetype`]: crate::archetype::Archetype
-/// [`Archetype::table_id`]: crate::archetype::Archetype::table_id
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct TableRow(NonMaxU32);
@@ -128,10 +97,6 @@ impl TableRow {
 ///  - Use [`with_capacity`] to initialize the builder.
 ///  - Repeatedly call [`add_column`] to add columns for components.
 ///  - Finalize with [`build`] to get the constructed [`Table`].
-///
-/// [`with_capacity`]: Self::with_capacity
-/// [`add_column`]: Self::add_column
-/// [`build`]: Self::build
 //
 // # Safety
 // The capacity of all columns is determined by that of the `entities` Vec. This means that
@@ -170,9 +135,6 @@ impl TableBuilder {
     /// Build the [`Table`].
     ///
     /// After this operation, the caller won't be able to add more columns.
-    ///
-    /// # Panics
-    /// - If the table's columns were not added in order, sorted by [`ComponentId`].
     #[must_use]
     pub fn build(self) -> Table {
         assert!(self.columns.indices().is_sorted());
@@ -191,10 +153,6 @@ impl TableBuilder {
 /// (i.e. index 3 in Column A and index 3 in Column B point to different components on the same
 /// entity). Fetching components from a table involves fetching the associated column for a
 /// component type (via its [`ComponentId`]), then fetching the entity's row within that column.
-///
-/// [structure-of-arrays]: https://en.wikipedia.org/wiki/AoS_and_SoA#Structure_of_arrays
-/// [`Component`]: crate::component::Component
-/// [`World`]: crate::world::World
 //
 // # Safety
 // The capacity of all columns is determined by that of the `entities` Vec. This means that
@@ -323,23 +281,6 @@ impl Table {
             .map(|col| unsafe { col.get_added_tick_unchecked(row) })
     }
 
-    /// Get the specific calling location that changed the component matching `component_id` in `row`
-    pub fn get_changed_by(
-        &self,
-        component_id: ComponentId,
-        row: TableRow,
-    ) -> MaybeLocation<Option<&UnsafeCell<&'static Location<'static>>>> {
-        MaybeLocation::new_with_flattened(|| {
-            if row.index_u32() >= self.entity_count() {
-                return None;
-            }
-
-            // SAFETY: `row.index()` < `len`
-            self.get_column(component_id)
-                .map(|col| unsafe { col.get_changed_by_unchecked(row) })
-        })
-    }
-
     /// Get the [`ComponentTicks`] of the component matching `component_id` in `row`.
     ///
     /// # Safety
@@ -356,8 +297,6 @@ impl Table {
     /// Fetches a read-only reference to the [`Column`] for a given [`Component`] within the table.
     ///
     /// Returns `None` if the corresponding component does not belong to the table.
-    ///
-    /// [`Component`]: crate::component::Component
     #[inline]
     pub fn get_column(&self, component_id: ComponentId) -> Option<&Column> {
         self.columns.get(component_id)
@@ -367,8 +306,6 @@ impl Table {
     /// table.
     ///
     /// Returns `None` if the corresponding component does not belong to the table.
-    ///
-    /// [`Component`]: crate::component::Component
     #[inline]
     pub(crate) fn get_column_mut(&mut self, component_id: ComponentId) -> Option<&mut Column> {
         self.columns.get_mut(component_id)
@@ -377,8 +314,6 @@ impl Table {
     /// Checks if the table contains a [`Column`] for a given [`Component`].
     ///
     /// Returns `true` if the column is present, `false` otherwise.
-    ///
-    /// [`Component`]: crate::component::Component
     #[inline]
     pub fn has_column(&self, component_id: ComponentId) -> bool {
         self.columns.contains(component_id)
@@ -411,12 +346,6 @@ impl Table {
 
     /// Allocate memory for the columns in the [`Table`]
     ///
-    /// # Aborts
-    /// - Aborts if any of the new capacity overflows `isize::MAX` bytes.
-    /// - Aborts if any of the new allocations causes an out-of-memory error.
-    ///
-    /// The current capacity of the columns should be 0, if it's not 0, then the previous data will be overwritten and leaked.
-    ///
     /// # Safety
     /// The capacity of all columns is determined by that of the `entities` Vec. This means that
     /// it must be the correct capacity to allocate, reallocate, and deallocate all columns. This
@@ -433,10 +362,6 @@ impl Table {
     }
 
     /// Reallocate memory for the columns in the [`Table`]
-    ///
-    /// # Aborts
-    /// - Aborts if any of the new capacities overflows `isize::MAX` bytes.
-    /// - Aborts if any of the new reallocations causes an out-of-memory error.
     ///
     /// # Safety
     /// - `current_column_capacity` is indeed the capacity of the columns
@@ -465,10 +390,6 @@ impl Table {
     }
 
     /// Allocates space for a new entity
-    ///
-    /// # Aborts
-    /// - Aborts if the allocation forces a reallocation and the new capacities overflows `isize::MAX` bytes.
-    /// - Aborts if the allocation forces a reallocation and causes an out-of-memory error.
     ///
     /// # Safety
     ///
@@ -514,9 +435,6 @@ impl Table {
     }
 
     /// Clears all of the stored components in the [`Table`].
-    ///
-    /// # Panics
-    /// - Panics if any of the components in any of the columns panics while being dropped.
     pub(crate) fn clear(&mut self) {
         let len = self.entity_count() as usize;
         // We must clear the entities first, because in the drop function causes a panic, it will result in a double free of the columns.
@@ -597,12 +515,6 @@ pub(crate) struct TableMoveResult<'a> {
 }
 
 impl Tables {
-    /// Returns the number of [`Table`]s this collection contains
-    #[inline]
-    pub fn len(&self) -> usize {
-        self.tables.len()
-    }
-
     /// Returns true if this collection contains no [`Table`]s
     #[inline]
     pub fn is_empty(&self) -> bool {
@@ -630,9 +542,6 @@ impl Tables {
 
     /// Attempts to fetch a table based on the provided components,
     /// creating and returning a new [`Table`] if one did not already exist.
-    ///
-    /// # Panics
-    /// Panics if `component_ids` is not sorted.
     ///
     /// # Safety
     /// `component_ids` must only contain components that exist in `components`.
@@ -663,11 +572,6 @@ impl Tables {
         *value
     }
 
-    /// Iterates through all of the tables stored within in [`TableId`] order.
-    pub fn iter(&self) -> core::slice::Iter<'_, Table> {
-        self.tables.iter()
-    }
-
     /// Clears all data from all [`Table`]s stored within.
     pub(crate) fn clear(&mut self) {
         for table in &mut self.tables {
@@ -686,17 +590,6 @@ impl Tables {
     ///
     /// Returns the new row in `new_table_id`
     /// and the entity swapped in to the old row in `old_table_id` (if a swap occurred).
-    ///
-    /// # Note
-    /// The `DROP` constant determines what happens to removed components
-    /// (i.e. components that the old table has that the new table doesn't).
-    ///
-    /// If `DROP` is `true`, removed components will be dropped as needed.
-    ///
-    /// If `DROP` is `false`, removed components will be forgotten,
-    /// allowing ownership to be relinquished to the caller.
-    ///
-    /// `change_tick` must be the change tick of the current system.
     ///
     /// # Safety
     /// - `old_table_id` and `new_table_id` must not be equal.

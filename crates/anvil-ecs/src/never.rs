@@ -13,9 +13,6 @@
 //!
 //! Please read issue #18778 for an explanation of why
 //! the engine has chosen to use this workaround.
-//!
-//! [`never_say_never`]: https://crates.io/crates/never_say_never
-//! [never type fallback inference]: https://doc.rust-lang.org/edition-guide/rust-2024/never-type-fallback.html
 
 mod fn_ret {
     /// A helper trait for naming the ! type.

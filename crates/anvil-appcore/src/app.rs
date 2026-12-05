@@ -10,16 +10,10 @@ use anvil_ecs::{
     observer::IntoObserver,
     prelude::*,
     schedule::{InternedSystemSet, ScheduleLabel},
-    system::ScheduleSystem,
+    system::BoxedSystem,
 };
 use core::{fmt::Debug, num::NonZero};
 use log::debug;
-
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum AppError {
-    #[error("duplicate plugin {plugin_name:?}")]
-    DuplicatePlugin { plugin_name: String },
-}
 
 /// [`App`] owns the [`World`], the plugin registry and the runner. It automates the setup of a
 /// [standard lifecycle](Main) and provides interface glue for [plugins](`Plugin`).
@@ -153,7 +147,7 @@ impl App {
     pub fn add_systems<M>(
         &mut self,
         schedule: impl ScheduleLabel,
-        systems: impl IntoScheduleConfigs<ScheduleSystem, M>,
+        systems: impl IntoScheduleConfigs<BoxedSystem, M>,
     ) -> &mut Self {
         self.world
             .resource_mut::<Schedules>()
@@ -206,16 +200,13 @@ impl App {
         self
     }
 
-    pub(crate) fn add_boxed_plugin(
-        &mut self,
-        plugin: Box<dyn Plugin>,
-    ) -> Result<&mut Self, AppError> {
+    pub(crate) fn add_boxed_plugin(&mut self, plugin: Box<dyn Plugin>) {
         debug!("added plugin: {}", plugin.name());
-        if plugin.is_unique() && self.plugin_names.contains(plugin.name()) {
-            Err(AppError::DuplicatePlugin {
-                plugin_name: plugin.name().to_string(),
-            })?;
-        }
+        assert!(
+            !(plugin.is_unique() && self.plugin_names.contains(plugin.name())),
+            "Error adding plugin {}: plugin was already added in application",
+            plugin.name()
+        );
 
         // Reserve position in the plugin registry. If the plugin adds more plugins,
         // they'll all end up in insertion order.
@@ -228,7 +219,6 @@ impl App {
         self.plugin_build_depth -= 1;
 
         self.plugin_registry[index] = plugin;
-        Ok(self)
     }
 
     /// Adds a [`Plugin`], or a tuple of plugins.
@@ -358,20 +348,5 @@ impl AppExit {
     #[must_use]
     pub const fn is_error(&self) -> bool {
         matches!(self, AppExit::Error(_))
-    }
-
-    /// Maps 0 to success and anything else to an error code.
-    #[must_use]
-    pub const fn from_code(code: u8) -> Self {
-        match NonZero::<u8>::new(code) {
-            Some(code) => Self::Error(code),
-            None => Self::Success,
-        }
-    }
-}
-
-impl From<u8> for AppExit {
-    fn from(value: u8) -> Self {
-        Self::from_code(value)
     }
 }

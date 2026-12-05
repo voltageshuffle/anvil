@@ -1,98 +1,37 @@
 #![expect(
     clippy::module_inception,
-    reason = "This instance of module inception is being discussed; see #17344."
+    reason = "`schedule::schedule` holds the `Schedule` type"
 )]
 use alloc::{
-    boxed::Box,
     format,
     string::{String, ToString},
     vec,
     vec::Vec,
 };
-use anvil_base::{
-    collections::{HashMap, HashSet},
-    hash::FixedHasher,
-};
-use anvil_utils::{TypeIdHashMap, default};
-use core::{
-    any::{Any, TypeId},
-    fmt::Debug,
-};
+use anvil_base::collections::{HashMap, HashSet};
 use fixedbitset::FixedBitSet;
-use indexmap::IndexMap;
 use log::warn;
-use pass::ScheduleBuildPassObj;
-#[cfg(feature = "debug")]
-use rand::{SeedableRng, seq::SliceRandom};
-use thiserror::Error;
 
-use crate::{change_detection::CheckChangeTicks, system::System};
-use crate::{resource::Resource, schedule::*, system::ScheduleSystem, world::World};
+use crate::change_detection::CheckChangeTicks;
+use crate::{resource::Resource, schedule::*, system::BoxedSystem, world::World};
 
 use Direction::{Incoming, Outgoing};
 
-/// Resource that stores [`Schedule`]s mapped to [`ScheduleLabel`]s excluding the current running [`Schedule`].
+/// Resource that stores [`Schedule`]s mapped to [`ScheduleLabel`]s, excluding the one currently running.
 #[derive(Default, Resource)]
 pub struct Schedules {
     inner: HashMap<InternedScheduleLabel, Schedule>,
-    /// Set of schedule labels that have been removed to execute in [`World::try_schedule_scope`].
-    temporarily_removed: HashSet<InternedScheduleLabel>,
-    /// Set of schedule labels that have attempted to be read in [`World::try_schedule_scope`],
-    /// but have no associated [`Schedule`] in `inner`
-    empty_labels: HashSet<InternedScheduleLabel>,
 }
 
 impl Schedules {
-    /// Constructs an empty `Schedules` with zero initial capacity.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Inserts a labeled schedule into the map.
-    ///
-    /// If the map already had an entry for `label`, `schedule` is inserted,
-    /// and the old schedule is returned. Otherwise, `None` is returned.
+    /// Inserts a labeled schedule, returning the one it replaced.
     pub fn insert(&mut self, schedule: Schedule) -> Option<Schedule> {
-        self.temporarily_removed.remove(&schedule.label);
-        // error if above is true
         self.inner.insert(schedule.label, schedule)
     }
 
-    /// Inserts a labeled schedule into the map.
-    ///
-    /// If the map already had an entry for `label`, `schedule` is inserted,
-    /// and the old schedule is returned. Otherwise, `None` is returned.
-    pub fn reinsert(&mut self, schedule: Schedule) -> Option<Schedule> {
-        self.temporarily_removed.remove(&schedule.label);
-        // error if above false
-        self.inner.insert(schedule.label, schedule)
-    }
-
-    /// Removes the schedule corresponding to the `label` from the map, returning it if it existed.
+    /// Removes and returns the schedule for `label`.
     pub fn remove(&mut self, label: impl ScheduleLabel) -> Option<Schedule> {
         self.inner.remove(&label.intern())
-    }
-
-    /// Removes the schedule corresponding to the `label` from the map, returning it if it existed, tracks.
-    pub fn remove_temporarily(&mut self, label: impl ScheduleLabel) -> Option<Schedule> {
-        let label = label.intern();
-        let k = self.inner.remove(&label);
-        if k.is_some() {
-            self.temporarily_removed.insert(label);
-            // error if above false
-            self.empty_labels.remove(&label);
-        } else {
-            self.empty_labels.insert(label);
-        }
-        k
-    }
-
-    /// Removes the (schedule, label) pair corresponding to the `label` from the map, returning it if it existed.
-    pub fn remove_entry(
-        &mut self,
-        label: impl ScheduleLabel,
-    ) -> Option<(InternedScheduleLabel, Schedule)> {
-        self.inner.remove_entry(&label.intern())
     }
 
     /// Does a schedule with the provided label already exist?
@@ -100,45 +39,22 @@ impl Schedules {
         self.inner.contains_key(&label.intern())
     }
 
-    /// Returns a reference to the schedule associated with `label`, if it exists.
-    pub fn get(&self, label: impl ScheduleLabel) -> Option<&Schedule> {
-        self.inner.get(&label.intern())
-    }
-
     /// Returns a mutable reference to the schedule associated with `label`, if it exists.
     pub fn get_mut(&mut self, label: impl ScheduleLabel) -> Option<&mut Schedule> {
         self.inner.get_mut(&label.intern())
     }
 
-    /// Returns a mutable reference to the schedules associated with `label`, creating one if it doesn't already exist.
-    pub fn entry(&mut self, label: impl ScheduleLabel) -> &mut Schedule {
+    /// Returns the schedule for `label`, creating it if it doesn't exist.
+    fn entry(&mut self, label: impl ScheduleLabel) -> &mut Schedule {
         self.inner
             .entry(label.intern())
             .or_insert_with(|| Schedule::new(label))
     }
 
-    /// Returns an iterator over all schedules. Iteration order is undefined.
-    pub fn iter(&self) -> impl Iterator<Item = (&dyn ScheduleLabel, &Schedule)> {
-        self.inner
-            .iter()
-            .map(|(label, schedule)| (&**label, schedule))
-    }
-    /// Returns an iterator over mutable references to all schedules. Iteration order is undefined.
-    pub fn iter_mut(&mut self) -> impl Iterator<Item = (&dyn ScheduleLabel, &mut Schedule)> {
-        self.inner
-            .iter_mut()
-            .map(|(label, schedule)| (&**label, schedule))
-    }
-
-    /// Iterates the change ticks of all systems in all stored schedules and clamps any older than
+    /// Clamps the change ticks of all systems in all stored schedules that are older than
     /// [`MAX_CHANGE_AGE`](crate::change_detection::MAX_CHANGE_AGE).
-    /// This prevents overflow and thus prevents false positives.
     pub(crate) fn check_change_ticks(&mut self, check: CheckChangeTicks) {
-        #[expect(
-            unused_variables,
-            reason = "The `label` variable goes unused if the `trace` feature isn't active"
-        )]
-        for (label, schedule) in &mut self.inner {
+        for schedule in self.inner.values_mut() {
             schedule.check_change_ticks(check);
         }
     }
@@ -147,7 +63,7 @@ impl Schedules {
     pub fn add_systems<M>(
         &mut self,
         schedule: impl ScheduleLabel,
-        systems: impl IntoScheduleConfigs<ScheduleSystem, M>,
+        systems: impl IntoScheduleConfigs<BoxedSystem, M>,
     ) -> &mut Self {
         self.entry(schedule).add_systems(systems);
 
@@ -167,103 +83,32 @@ impl Schedules {
     }
 }
 
-/// Chain systems into dependencies
-#[derive(Default)]
-pub enum Chain {
-    /// Systems are independent. Nodes are allowed to run in any order.
-    #[default]
-    Unchained,
-    /// Systems are chained. `before -> after` ordering constraints
-    /// will be added between the successive elements.
-    Chained(TypeIdHashMap<Box<dyn Any>>),
-}
-
-impl Chain {
-    /// Specify that the systems must be chained.
-    pub fn set_chained(&mut self) {
-        if matches!(self, Chain::Unchained) {
-            *self = Self::Chained(Default::default());
-        };
-    }
-    /// Specify that the systems must be chained, and add the specified configuration for
-    /// all dependencies created between these systems.
-    pub fn set_chained_with_config<T: 'static>(&mut self, config: T) {
-        self.set_chained();
-        if let Chain::Chained(config_map) = self {
-            config_map.insert(TypeId::of::<T>(), Box::new(config));
-        } else {
-            unreachable!()
-        };
-    }
-}
-
 /// A collection of systems, and the metadata and executor needed to run them
-/// in a certain order under certain conditions.
-///
-/// # Schedule labels
-///
-/// Each schedule has a [`ScheduleLabel`] value. This value is used to uniquely identify the
-/// schedule when added to a [`World`]’s [`Schedules`], and may be used to specify which schedule
-/// a system should be added to.
-///
-/// # Example
-///
-/// Here is an example of a `Schedule` running a "Hello world" system:
-///
-/// A schedule can also run several systems in an ordered way:
-///
-/// Schedules are often inserted into a [`World`] and identified by their [`ScheduleLabel`] only:
+/// in a certain order under certain conditions, identified by a [`ScheduleLabel`].
 pub struct Schedule {
     label: InternedScheduleLabel,
     graph: ScheduleGraph,
     executable: SystemSchedule,
-    executor: Box<dyn SystemExecutor>,
+    executor: Executor,
     executor_initialized: bool,
-}
-
-#[derive(ScheduleLabel, Hash, PartialEq, Eq, Debug, Clone)]
-struct DefaultSchedule;
-
-impl Default for Schedule {
-    /// Creates a schedule with a default label. Only use in situations where
-    /// you don't care about the [`ScheduleLabel`]. Inserting a default schedule
-    /// into the world risks overwriting another schedule. For most situations
-    /// you should use [`Schedule::new`].
-    fn default() -> Self {
-        Self::new(DefaultSchedule)
-    }
 }
 
 impl Schedule {
     /// Constructs an empty `Schedule`.
     pub fn new(label: impl ScheduleLabel) -> Self {
-        let mut this = Self {
+        Self {
             label: label.intern(),
-            graph: ScheduleGraph::new(),
-            executable: SystemSchedule::new(),
-            executor: default_executor(),
+            graph: ScheduleGraph::default(),
+            executable: SystemSchedule::default(),
+            executor: Executor::new(),
             executor_initialized: false,
-        };
-        // Call `set_build_settings` to add any default build passes
-        this.set_build_settings(Default::default());
-        this
-    }
-
-    /// Returns whether this schedule has been changed since the last time it was built.
-    pub fn is_changed(&self) -> bool {
-        self.graph.changed
-    }
-
-    /// Returns the [`InternedScheduleLabel`] for this `Schedule`,
-    /// corresponding to the [`ScheduleLabel`] this schedule was created with.
-    pub fn label(&self) -> InternedScheduleLabel {
-        self.label
+        }
     }
 
     /// Add a collection of systems to the schedule.
     pub fn add_systems<M>(
         &mut self,
-        systems: impl IntoScheduleConfigs<ScheduleSystem, M>,
+        systems: impl IntoScheduleConfigs<BoxedSystem, M>,
     ) -> &mut Self {
         self.graph.process_configs(systems.into_configs(), false);
         self
@@ -279,43 +124,9 @@ impl Schedule {
         self
     }
 
-    /// Add a custom build pass to the schedule.
-    pub fn add_build_pass<T: ScheduleBuildPass>(&mut self, pass: T) -> &mut Self {
-        self.graph.passes.insert(TypeId::of::<T>(), Box::new(pass));
-        self
-    }
-
-    /// Remove a custom build pass.
-    pub fn remove_build_pass<T: ScheduleBuildPass>(&mut self) {
-        self.graph.passes.shift_remove(&TypeId::of::<T>());
-    }
-
-    /// Changes miscellaneous build settings.
-    ///
-    /// If [`settings.auto_insert_apply_deferred`][ScheduleBuildSettings::auto_insert_apply_deferred]
-    /// is `false`, this clears `*_ignore_deferred` edge settings configured so far.
-    ///
-    /// Generally this method should be used before adding systems or set configurations to the schedule,
-    /// not after.
-    pub fn set_build_settings(&mut self, settings: ScheduleBuildSettings) -> &mut Self {
-        if settings.auto_insert_apply_deferred {
-            if !self
-                .graph
-                .passes
-                .contains_key(&TypeId::of::<passes::AutoInsertApplyDeferredPass>())
-            {
-                self.add_build_pass(passes::AutoInsertApplyDeferredPass::default());
-            }
-        } else {
-            self.remove_build_pass::<passes::AutoInsertApplyDeferredPass>();
-        }
-        self.graph.settings = settings;
-        self
-    }
-
-    /// Replaces the schedule's executor.
-    pub fn set_executor(&mut self, executor: impl SystemExecutor + 'static) -> &mut Self {
-        self.executor = Box::new(executor);
+    /// Runs the schedule on the calling thread instead of the thread pool.
+    pub fn set_executor(&mut self, executor: SingleThreadedExecutor) -> &mut Self {
+        self.executor = Executor::Single(executor);
         self.executor_initialized = false;
         self
     }
@@ -327,7 +138,7 @@ impl Schedule {
             panic!(
                 "Error when initializing schedule {:?}: {}",
                 self.label,
-                e.to_string(self.graph())
+                e.describe(&self.graph)
             )
         });
 
@@ -337,25 +148,15 @@ impl Schedule {
             .run(&mut self.executable, world, error_handler);
     }
 
-    /// Initializes any newly-added systems and conditions, rebuilds the executable schedule,
-    /// and re-initializes the executor.
-    ///
-    /// Moves all systems and run conditions out of the [`ScheduleGraph`]. If the schedule is built
-    /// successfully, returns [`Some`] with the metadata. If the schedule has previously been built
-    /// successfully, returns [`None`].
-    pub fn initialize(
-        &mut self,
-        world: &mut World,
-    ) -> Result<Option<ScheduleBuildMetadata>, ScheduleBuildError> {
-        let mut build_metadata = None;
+    /// Initializes newly added systems and conditions, rebuilds the executable schedule if the graph
+    /// changed, and re-initializes the executor.
+    fn initialize(&mut self, world: &mut World) -> Result<(), ScheduleBuildError> {
         if self.graph.changed {
             self.graph.initialize(world);
-            let metadata = self
-                .graph
+            self.graph
                 .update_schedule(world, &mut self.executable, self.label)?;
             self.graph.changed = false;
             self.executor_initialized = false;
-            build_metadata = Some(metadata);
         }
 
         if !self.executor_initialized {
@@ -363,120 +164,57 @@ impl Schedule {
             self.executor_initialized = true;
         }
 
-        Ok(build_metadata)
-    }
-
-    /// Returns the [`ScheduleGraph`].
-    pub fn graph(&self) -> &ScheduleGraph {
-        &self.graph
-    }
-
-    /// Returns a mutable reference to the [`ScheduleGraph`].
-    pub fn graph_mut(&mut self) -> &mut ScheduleGraph {
-        &mut self.graph
+        Ok(())
     }
 
     /// Iterates the change ticks of all systems in the schedule and clamps any older than
     /// [`MAX_CHANGE_AGE`](crate::change_detection::MAX_CHANGE_AGE).
     /// This prevents overflow and thus prevents false positives.
-    pub fn check_change_ticks(&mut self, check: CheckChangeTicks) {
+    pub(crate) fn check_change_ticks(&mut self, check: CheckChangeTicks) {
         for system in &mut self.executable.systems {
-            if !is_apply_deferred(system) {
-                system.check_change_tick(check);
+            if !is_apply_deferred(&*system.system) {
+                system.system.check_change_tick(check);
             }
         }
 
         for conditions in &mut self.executable.system_conditions {
             for condition in conditions {
-                condition.check_change_tick(check);
+                condition.condition.check_change_tick(check);
             }
         }
 
         for conditions in &mut self.executable.set_conditions {
             for condition in conditions {
-                condition.check_change_tick(check);
+                condition.condition.check_change_tick(check);
             }
         }
     }
-
-    /// Returns an iterator over all systems in this schedule.
-    ///
-    /// Note: this method will return [`ScheduleNotInitialized`] if the
-    /// schedule has never been initialized or run.
-    pub fn systems(
-        &self,
-    ) -> Result<impl Iterator<Item = (SystemKey, &ScheduleSystem)> + Sized, ScheduleNotInitialized>
-    {
-        if !self.executor_initialized {
-            return Err(ScheduleNotInitialized);
-        }
-
-        let iter = self
-            .executable
-            .system_ids
-            .iter()
-            .zip(&self.executable.systems)
-            .map(|(&node_id, system)| (node_id, &system.system));
-
-        Ok(iter)
-    }
 }
 
-/// Metadata for a [`Schedule`].
-///
-/// The order isn't optimized; calling `ScheduleGraph::build_schedule` will return a
-/// `SystemSchedule` where the order is optimized for execution.
+/// Metadata for a [`Schedule`]: its systems and sets and the graphs that order them. Building turns
+/// it into a [`SystemSchedule`] in execution order.
 #[derive(Default)]
 pub struct ScheduleGraph {
-    /// Container of systems in the schedule.
-    pub systems: Systems,
-    /// Container of system sets in the schedule.
-    pub system_sets: SystemSets,
-    /// Directed acyclic graph of the hierarchy (which systems/sets are children of which sets)
+    pub(super) systems: Systems,
+    pub(super) system_sets: SystemSets,
+    /// Which systems/sets are children of which sets.
     hierarchy: Dag<NodeId>,
-    /// Directed acyclic graph of the dependency (which systems/sets have to run before which other systems/sets)
+    /// Which systems/sets have to run before which other systems/sets.
     dependency: Dag<NodeId>,
-    /// Map of systems in each set
+    /// Systems in each set.
     set_systems: DagGroups<SystemSetKey, SystemKey>,
     anonymous_sets: usize,
     changed: bool,
-    settings: ScheduleBuildSettings,
-    passes: IndexMap<TypeId, Box<dyn ScheduleBuildPassObj>, FixedHasher>,
+    /// Automatically inserted `ApplyDeferred` systems by sync point distance, reused across rebuilds.
+    pub(super) auto_sync_points: HashMap<u32, SystemKey>,
 }
 
 impl ScheduleGraph {
-    /// Creates an empty [`ScheduleGraph`] with default settings.
-    pub fn new() -> Self {
-        Self {
-            systems: Systems::default(),
-            system_sets: SystemSets::default(),
-            hierarchy: Dag::new(),
-            dependency: Dag::new(),
-            set_systems: DagGroups::default(),
-            anonymous_sets: 0,
-            changed: false,
-            settings: default(),
-            passes: default(),
-        }
-    }
-
-    /// Returns the [`Dag`] of the hierarchy.
-    ///
-    /// The hierarchy is a directed acyclic graph of the systems and sets,
-    /// where an edge denotes that a system or set is the child of another set.
-    pub fn hierarchy(&self) -> &Dag<NodeId> {
+    pub(crate) fn hierarchy(&self) -> &Dag<NodeId> {
         &self.hierarchy
     }
 
-    /// Returns the [`Dag`] of the dependencies in the schedule.
-    ///
-    /// Nodes in this graph are systems and sets, and edges denote that
-    /// a system or set has to run before another system or set.
-    pub fn dependency(&self) -> &Dag<NodeId> {
-        &self.dependency
-    }
-
-    fn process_config<T: ProcessScheduleConfig + Schedulable>(
+    fn process_config<T: ProcessScheduleConfig>(
         &mut self,
         config: ScheduleConfig<T>,
         collect_nodes: bool,
@@ -490,9 +228,7 @@ impl ScheduleGraph {
         }
     }
 
-    fn apply_collective_conditions<
-        T: ProcessScheduleConfig + Schedulable<Metadata = GraphInfo, GroupMetadata = Chain>,
-    >(
+    fn apply_collective_conditions<T: ProcessScheduleConfig>(
         &mut self,
         configs: &mut [ScheduleConfigs<T>],
         collective_conditions: Vec<BoxedCondition>,
@@ -523,9 +259,7 @@ impl ScheduleGraph {
     /// - `nodes`: a vector of all node ids contained in the nested `ScheduleConfigs`
     /// - `densely_chained`: a boolean that is true if all nested nodes are linearly chained (with successive `after` orderings) in the order they are defined
     #[track_caller]
-    fn process_configs<
-        T: ProcessScheduleConfig + Schedulable<Metadata = GraphInfo, GroupMetadata = Chain>,
-    >(
+    fn process_configs<T: ProcessScheduleConfig>(
         &mut self,
         configs: ScheduleConfigs<T>,
         collect_nodes: bool,
@@ -533,13 +267,11 @@ impl ScheduleGraph {
         match configs {
             ScheduleConfigs::ScheduleConfig(config) => self.process_config(config, collect_nodes),
             ScheduleConfigs::Configs {
-                metadata,
+                chained: is_chained,
                 mut configs,
                 collective_conditions,
             } => {
                 self.apply_collective_conditions(&mut configs, collective_conditions);
-
-                let is_chained = matches!(metadata, Chain::Chained(_));
 
                 // Densely chained if
                 // * a chain whose configs are all densely chained, or
@@ -561,7 +293,7 @@ impl ScheduleGraph {
                     let current_result = self.process_configs(current, collect_nodes || is_chained);
                     densely_chained &= current_result.densely_chained;
 
-                    if let Chain::Chained(chain_options) = &metadata {
+                    if is_chained {
                         // if the current result is densely chained, we only need to chain the first node
                         let current_nodes = if current_result.densely_chained {
                             &current_result.nodes[..1]
@@ -580,14 +312,6 @@ impl ScheduleGraph {
                         for previous_node in previous_nodes {
                             for current_node in current_nodes {
                                 self.dependency.add_edge(*previous_node, *current_node);
-
-                                for pass in self.passes.values_mut() {
-                                    pass.add_dependency(
-                                        *previous_node,
-                                        *current_node,
-                                        chain_options,
-                                    );
-                                }
                             }
                         }
                     }
@@ -610,7 +334,7 @@ impl ScheduleGraph {
     }
 
     /// Add a [`ScheduleConfig`] to the graph, including its dependencies and conditions.
-    fn add_system_inner(&mut self, config: ScheduleConfig<ScheduleSystem>) -> SystemKey {
+    fn add_system_inner(&mut self, config: ScheduleConfig<BoxedSystem>) -> SystemKey {
         let key = self.systems.insert(config.node, config.conditions);
 
         // graph updates are immediate
@@ -662,21 +386,15 @@ impl ScheduleGraph {
             self.dependency.add_node(NodeId::Set(key));
         }
 
-        for (kind, key, options) in
-            dependencies
-                .into_iter()
-                .map(|Dependency { kind, set, options }| {
-                    (kind, self.system_sets.get_key_or_insert(set), options)
-                })
+        for (kind, key) in dependencies
+            .into_iter()
+            .map(|Dependency { kind, set }| (kind, self.system_sets.get_key_or_insert(set)))
         {
             let (lhs, rhs) = match kind {
                 DependencyKind::Before => (id, NodeId::Set(key)),
                 DependencyKind::After => (NodeId::Set(key), id),
             };
             self.dependency.add_edge(lhs, rhs);
-            for pass in self.passes.values_mut() {
-                pass.add_dependency(lhs, rhs, &options);
-            }
 
             // ensure set also appears in hierarchy graph
             self.hierarchy.add_node(NodeId::Set(key));
@@ -685,39 +403,31 @@ impl ScheduleGraph {
 
     /// Initializes any newly-added systems and conditions by calling
     /// [`System::initialize`](crate::system::System).
-    pub fn initialize(&mut self, world: &mut World) {
+    fn initialize(&mut self, world: &mut World) {
         self.systems.initialize(world);
         self.system_sets.initialize(world);
     }
 
-    /// Builds an execution-optimized [`SystemSchedule`] from the current state
-    /// of the graph. Also returns any warnings that were generated during the
-    /// build process.
-    ///
-    /// This method also
-    /// - checks for dependency or hierarchy cycles
-    pub fn build_schedule(
+    /// Builds an execution-optimized [`SystemSchedule`] from the current state of the graph,
+    /// checking for dependency and hierarchy cycles.
+    fn build_schedule(
         &mut self,
         world: &mut World,
-    ) -> Result<(SystemSchedule, ScheduleBuildMetadata), ScheduleBuildError> {
-        let mut warnings = Vec::new();
-
+        schedule_label: InternedScheduleLabel,
+    ) -> Result<SystemSchedule, ScheduleBuildError> {
         // Check system set memberships for cycles.
         let hierarchy_analysis = self
             .hierarchy
             .analyze()
             .map_err(ScheduleBuildError::HierarchySort)?;
 
-        // Check for redundant system set memberships, logging warnings or
-        // returning errors as configured.
-        if self.settings.hierarchy_detection != LogLevel::Ignore
-            && let Err(e) = hierarchy_analysis.check_for_redundant_edges()
-        {
-            match self.settings.hierarchy_detection {
-                LogLevel::Error => return Err(ScheduleBuildWarning::HierarchyRedundancy(e).into()),
-                LogLevel::Warn => warnings.push(ScheduleBuildWarning::HierarchyRedundancy(e)),
-                LogLevel::Ignore => unreachable!(),
-            }
+        // Redundant system set memberships are only worth a warning.
+        if let Err(DagRedundancyError(edges)) = hierarchy_analysis.check_for_redundant_edges() {
+            warn!(
+                "{:?} schedule: {}",
+                schedule_label,
+                hierarchy_redundancy_to_string(&edges, self)
+            );
         }
         // Remove redundant system set memberships.
         self.hierarchy.remove_redundant_edges(&hierarchy_analysis);
@@ -746,68 +456,22 @@ impl ScheduleGraph {
         // Flatten system ordering dependencies by collapsing system sets. This
         // means that if a system set has ordering dependencies, those
         // dependencies are applied to all systems in the set.
-        let mut flat_dependency =
-            self.set_systems
-                .flatten(self.dependency.clone(), |set, systems, flattening, temp| {
-                    for pass in self.passes.values_mut() {
-                        pass.collapse_set(set, systems, flattening, temp);
-                    }
-                });
+        let mut flat_dependency = self
+            .set_systems
+            .flatten(self.dependency.clone(), |_, _, _, _| {});
 
-        // Allow modification of the schedule graph by build passes.
-        let mut passes = core::mem::take(&mut self.passes);
-        let mut added_edges = Default::default();
-        for pass in passes.values_mut() {
-            pass.build(
-                world,
-                self,
-                FlattenedDependencies {
-                    dag: &mut flat_dependency,
-                    added_edges: &mut added_edges,
-                },
-            )?;
-        }
-        self.passes = passes;
+        self.auto_insert_apply_deferred(&mut flat_dependency)?;
 
-        // Initialize any systems that were added by build passes. This ensures
-        // that ApplyDeferred systems are recognized as exclusive.
-        self.initialize(world);
+        // Initialize the sync points just added so `ApplyDeferred` is recognized as exclusive.
+        self.systems.initialize(world);
 
-        #[cfg(feature = "debug")]
-        if let Some(shuffle_seed) = self.settings.shuffle_seed {
-            // There's nothing special about this Rng implementation, other than the fact that it is
-            // not feature-gated.
-            let mut rng = rand::rngs::Xoshiro128PlusPlus::seed_from_u64(shuffle_seed);
-
-            let mut nodes = flat_dependency.graph().nodes().collect::<Vec<_>>();
-            nodes.shuffle(&mut rng);
-            let mut new_flat_dependency = Dag::new();
-            for &node in &nodes {
-                new_flat_dependency.add_node(node);
-            }
-            for node in nodes {
-                for neighbor in flat_dependency.neighbors(node) {
-                    new_flat_dependency.add_edge(node, neighbor);
-                }
-            }
-            flat_dependency = new_flat_dependency;
-        }
-
-        // Check system ordering dependencies for cycles after collapsing sets and applying
-        // build passes.
+        // Check system ordering dependencies for cycles after collapsing sets and inserting sync points.
         let flat_dependency_analysis = flat_dependency
             .analyze()
             .map_err(ScheduleBuildError::FlatDependencySort)?;
         flat_dependency.remove_redundant_edges(&flat_dependency_analysis);
 
-        // build the schedule
-        Ok((
-            self.build_schedule_inner(flat_dependency, hierarchy_analysis),
-            ScheduleBuildMetadata {
-                warnings,
-                edges_added_by_build_passes: added_edges,
-            },
-        ))
+        Ok(self.build_schedule_inner(flat_dependency, hierarchy_analysis))
     }
 
     fn build_schedule_inner(
@@ -911,7 +575,7 @@ impl ScheduleGraph {
         world: &mut World,
         schedule: &mut SystemSchedule,
         schedule_label: InternedScheduleLabel,
-    ) -> Result<ScheduleBuildMetadata, ScheduleBuildError> {
+    ) -> Result<(), ScheduleBuildError> {
         if !self.systems.is_initialized() || !self.system_sets.is_initialized() {
             return Err(ScheduleBuildError::Uninitialized);
         }
@@ -923,8 +587,8 @@ impl ScheduleGraph {
             .zip(schedule.systems.drain(..))
             .zip(schedule.system_conditions.drain(..))
         {
-            if let Some(node) = self.systems.node_mut(key) {
-                node.inner = Some(system);
+            if let Some(slot) = self.systems.slot_mut(key) {
+                *slot = Some(system);
             }
 
             if let Some(node_conditions) = self.systems.get_conditions_mut(key) {
@@ -942,20 +606,11 @@ impl ScheduleGraph {
             }
         }
 
-        let (new_schedule, build_metadata) = self.build_schedule(world)?;
-        *schedule = new_schedule;
-
-        for warning in &build_metadata.warnings {
-            warn!(
-                "{:?} schedule built successfully, however: {}",
-                schedule_label,
-                warning.to_string(self)
-            );
-        }
+        *schedule = self.build_schedule(world, schedule_label)?;
 
         // move systems into new schedule
         for &key in &schedule.system_ids {
-            let system = self.systems.node_mut(key).unwrap().inner.take().unwrap();
+            let system = self.systems.slot_mut(key).unwrap().take().unwrap();
             let conditions = core::mem::take(self.systems.get_conditions_mut(key).unwrap());
             schedule.systems.push(system);
             schedule.system_conditions.push(conditions);
@@ -966,7 +621,7 @@ impl ScheduleGraph {
             schedule.set_conditions.push(conditions);
         }
 
-        Ok(build_metadata)
+        Ok(())
     }
 }
 
@@ -987,7 +642,7 @@ trait ProcessScheduleConfig: Schedulable + Sized {
     fn process_config(schedule_graph: &mut ScheduleGraph, config: ScheduleConfig<Self>) -> NodeId;
 }
 
-impl ProcessScheduleConfig for ScheduleSystem {
+impl ProcessScheduleConfig for BoxedSystem {
     fn process_config(schedule_graph: &mut ScheduleGraph, config: ScheduleConfig<Self>) -> NodeId {
         NodeId::System(schedule_graph.add_system_inner(config))
     }
@@ -999,52 +654,20 @@ impl ProcessScheduleConfig for InternedSystemSet {
     }
 }
 
-/// Policy to use when removing systems.
-#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ScheduleCleanupPolicy {
-    /// Remove the referenced set and any systems in the set.
-    /// Attempts to maintain the order between the transitive dependencies by adding new edges
-    /// between the existing before and after dependencies on the set and the systems.
-    /// This does not remove sets that might sub sets of the set.
-    #[default]
-    RemoveSetAndSystems,
-    /// Remove only the systems in the set. The set
-    /// Attempts to maintain the order between the transitive dependencies by adding new edges
-    /// between the existing before and after dependencies on the systems.
-    RemoveSystemsOnly,
-    /// Remove the set and any systems in the set.
-    /// Note that this will not add new edges and
-    /// so will break any transitive dependencies on that set or systems.
-    /// This does not remove sets that might sub sets of the set.
-    RemoveSetAndSystemsAllowBreakages,
-    /// Remove only the systems in the set.
-    /// Note that this will not add new edges and
-    /// so will break any transitive dependencies on that set or systems.
-    RemoveSystemsOnlyAllowBreakages,
-}
-
-// methods for reporting errors
+// names for error reports
 impl ScheduleGraph {
-    /// Returns the name of the node with the given [`NodeId`]. Resolves
-    /// anonymous sets to a string that describes their contents.
-    ///
-    /// Also displays the set(s) the node is contained in if
-    /// [`ScheduleBuildSettings::report_sets`] is true, and shortens system names
-    /// if [`ScheduleBuildSettings::use_shortnames`] is true.
-    pub fn get_node_name(&self, id: &NodeId) -> String {
-        self.get_node_name_inner(id, self.settings.report_sets)
+    /// The shortened name of a node, with the sets it is in; anonymous sets are described by their
+    /// contents.
+    pub(crate) fn get_node_name(&self, id: &NodeId) -> String {
+        self.get_node_name_inner(id, true)
     }
 
     #[inline]
     fn get_node_name_inner(&self, id: &NodeId, report_sets: bool) -> String {
         match *id {
             NodeId::System(key) => {
-                let name = self.systems[key].name();
-                let name = if self.settings.use_shortnames {
-                    name.shortname().to_string()
-                } else {
-                    name.to_string()
-                };
+                let name = self.systems[key].system.name();
+                let name = name.shortname().to_string();
                 if report_sets {
                     let sets = self.names_of_sets_containing_node(id);
                     if sets.is_empty() {
@@ -1105,100 +728,3 @@ impl ScheduleGraph {
         sets
     }
 }
-
-/// Specifies how schedule construction should respond to detecting a certain kind of issue.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum LogLevel {
-    /// Occurrences are completely ignored.
-    Ignore,
-    /// Occurrences are logged only.
-    Warn,
-    /// Occurrences are logged and result in errors.
-    Error,
-}
-
-/// Specifies miscellaneous settings for schedule construction.
-#[derive(Clone, Debug)]
-pub struct ScheduleBuildSettings {
-    /// Determines whether the presence of redundant edges in the hierarchy of system sets is only
-    /// logged or also results in a [`HierarchyRedundancy`](ScheduleBuildWarning::HierarchyRedundancy)
-    /// warning or error.
-    ///
-    /// Defaults to [`LogLevel::Warn`].
-    pub hierarchy_detection: LogLevel,
-    /// Auto insert [`ApplyDeferred`] systems into the schedule,
-    /// when there are [`Deferred`](crate::prelude::Deferred)
-    /// in one system and there are ordering dependencies on that system. [`Commands`](crate::system::Commands) is one
-    /// such deferred buffer.
-    ///
-    /// You may want to disable this if you only want to sync deferred params at the end of the schedule,
-    /// or want to manually insert all your sync points.
-    ///
-    /// Defaults to `true`
-    pub auto_insert_apply_deferred: bool,
-    /// If set to true, node names will be shortened instead of the fully qualified type path.
-    ///
-    /// Defaults to `true`.
-    pub use_shortnames: bool,
-    /// If set to true, report all system sets the conflicting systems are part of.
-    ///
-    /// Defaults to `true`.
-    pub report_sets: bool,
-    /// If [`Some`], systems will be shuffled according to the given seed.
-    ///
-    /// This allows randomizing the order of systems (while still satisfying ordering constraints),
-    /// which is useful for ensuring that ordering constraints are more likely to be correct (i.e.,
-    /// if you spot erroneous behavior when shuffling, that is an indication that the "default"
-    /// ordering is correct by chance, meaning your ordering constraints are not sufficient).
-    ///
-    /// Consider using the [`SingleThreadedExecutor`] for schedules using this. The
-    /// [`MultiThreadedExecutor`] allows systems to run out-of-order if the "next" system has a
-    /// conflict with a currently-running system. However, the multi-threaded executor can also
-    /// produce orderings that are **not possible** in single-threaded execution, given a provided topographic system graph sort.
-    ///
-    /// Defaults to [`None`].
-    // `auto_insert_apply_deferred` prevents stages from being truly shuffled.
-    // `auto_insert_apply_deferred` always prefers to put systems at the lowest "sync point depth"
-    // that it can, but this means we can't shuffle deeper systems with shallower systems, despite
-    // the fact their constraints allow that.
-    #[cfg(feature = "debug")]
-    pub shuffle_seed: Option<u64>,
-}
-
-impl Default for ScheduleBuildSettings {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl ScheduleBuildSettings {
-    /// Default build settings.
-    /// See the field-level documentation for the default value of each field.
-    pub const fn new() -> Self {
-        Self {
-            hierarchy_detection: LogLevel::Warn,
-            auto_insert_apply_deferred: true,
-            use_shortnames: true,
-            report_sets: true,
-            #[cfg(feature = "debug")]
-            shuffle_seed: None,
-        }
-    }
-}
-
-/// Metadata about the schedule build process.
-pub struct ScheduleBuildMetadata {
-    /// Warnings about the schedule graph detected by the build process.
-    pub warnings: Vec<ScheduleBuildWarning>,
-    /// Edges added by [`ScheduleBuildPass`]es.
-    ///
-    /// These edges are not stored in the [`ScheduleGraph`], and so are only available during the
-    /// build process.
-    pub edges_added_by_build_passes: HashSet<(SystemKey, SystemKey)>,
-}
-
-/// Error to denote that [`Schedule::initialize`] or [`Schedule::run`] has not yet been called for
-/// this schedule.
-#[derive(Error, Debug)]
-#[error("executable schedule has not been built")]
-pub struct ScheduleNotInitialized;

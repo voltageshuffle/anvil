@@ -5,7 +5,7 @@ use core::iter::FusedIterator;
 use core::mem;
 use core::{fmt, fmt::Debug};
 use derive_more::From;
-use fixedbitset::{Difference, FixedBitSet, Intersection, IntoOnes, Ones, Union};
+use fixedbitset::{FixedBitSet, IntoOnes, Ones};
 
 /// A set of bits that is either a finite set, or the set complement of a finite set.
 #[derive(PartialEq, Eq, Clone, Debug)]
@@ -178,16 +178,10 @@ impl InvertibleComponentIdSet {
     }
 }
 
-/// Tracks read and write access to specific elements in a collection.
-///
-/// Used internally to ensure soundness during system initialization and execution.
-/// See the [`is_compatible`](Access::is_compatible) and [`get_conflicts`](Access::get_conflicts) functions.
+/// Tracks read and write access to specific components, to ensure soundness during system initialization and execution.
 #[derive(Eq, PartialEq, Default, Debug)]
 pub struct Access {
-    /// All accessed components.
-    ///
-    /// Note: this includes those in [`Self::writes`], since a mutable access also allows read-only
-    /// access.
+    /// All accessed components, including those in `writes` (a mutable access also allows reading).
     reads: InvertibleComponentIdSet,
     /// All exclusively-accessed components.
     writes: InvertibleComponentIdSet,
@@ -233,14 +227,8 @@ impl Access {
         self.writes.insert(index);
     }
 
-    /// Adds an archetypal (indirect) access to the component given by `index`.
-    ///
-    /// This is for components whose values are not accessed (and thus will never cause conflicts),
-    /// but whose presence in an archetype may affect query results.
-    ///
-    /// Currently, this is only used for [`Has<T>`] and `Allow<T>`.
-    ///
-    /// [`Has<T>`]: crate::query::Has
+    /// Adds an archetypal (indirect) access: a component whose value is not accessed (so it never conflicts) but
+    /// whose presence in an archetype affects query results, currently only [`Has<T>`](crate::query::Has).
     pub fn add_archetypal(&mut self, index: ComponentId) {
         self.archetypal.insert(index);
     }
@@ -250,29 +238,12 @@ impl Access {
         self.reads.contains(index)
     }
 
-    /// Returns `true` if this can access any component.
-    pub fn has_any_read(&self) -> bool {
-        !self.reads.is_clear()
-    }
-
     /// Returns `true` if this can exclusively access the component given by `index`.
     pub fn has_write(&self, index: ComponentId) -> bool {
         self.writes.contains(index)
     }
 
-    /// Returns `true` if this accesses any component mutably.
-    pub fn has_any_write(&self) -> bool {
-        !self.writes.is_clear()
-    }
-
     /// Returns true if this has an archetypal (indirect) access to the component given by `index`.
-    ///
-    /// This is a component whose value is not accessed (and thus will never cause conflicts),
-    /// but whose presence in an archetype may affect query results.
-    ///
-    /// Currently, this is only used for [`Has<T>`].
-    ///
-    /// [`Has<T>`]: crate::query::Has
     pub fn has_archetypal(&self, index: ComponentId) -> bool {
         self.archetypal.contains(index)
     }
@@ -313,12 +284,6 @@ impl Access {
         self.writes.is_disjoint(&other.reads) && other.writes.is_disjoint(&self.reads)
     }
 
-    /// Returns `true` if the set is a subset of another, i.e. `other` contains
-    /// at least all the values in `self`.
-    pub fn is_subset(&self, other: &Access) -> bool {
-        self.reads.is_subset(&other.reads) && self.writes.is_subset(&other.writes)
-    }
-
     /// Returns a vector of elements that the access and `other` cannot access at the same time.
     #[inline]
     pub fn get_conflicts(&self, other: &Access) -> AccessConflicts {
@@ -330,66 +295,21 @@ impl Access {
             .into_finite_set()
             .map_or(AccessConflicts::All, AccessConflicts::Individual)
     }
-
-    /// Returns the set of components with read or write access.
-    ///
-    /// This includes components with write access, since write access also allows you to read the
-    /// component.
-    pub fn reads(&self) -> &InvertibleComponentIdSet {
-        &self.reads
-    }
-
-    /// Returns the set of components with write access.
-    pub fn writes(&self) -> &InvertibleComponentIdSet {
-        &self.writes
-    }
 }
 
-/// Describes the level of access for a particular component as defined in an [`Access`].
-#[derive(PartialEq, Eq, Hash, Debug, Clone, Copy)]
-pub enum ComponentAccessKind {
-    /// Archetypical access, such as `Has<Foo>`.
-    Archetypal(ComponentId),
-    /// Shared access, such as `&Foo`.
-    Shared(ComponentId),
-    /// Exclusive access, such as `&mut Foo`.
-    Exclusive(ComponentId),
-}
-
-impl ComponentAccessKind {
-    /// Gets the index of this `ComponentAccessKind`.
-    pub fn index(&self) -> &ComponentId {
-        let (Self::Archetypal(value) | Self::Shared(value) | Self::Exclusive(value)) = self;
-        value
-    }
-}
-
-/// An [`Access`] that has been filtered to include and exclude certain combinations of elements.
+/// An [`Access`] filtered to include and exclude certain combinations of elements, used to statically check
+/// whether queries are disjoint.
 ///
-/// Used internally to statically check if queries are disjoint.
-///
-/// Subtle: a `read` or `write` in `access` should not be considered to imply a
-/// `with` access.
-///
-/// For example consider `Query<Option<&T>>` this only has a `read` of `T` as doing
-/// otherwise would allow for queries to be considered disjoint when they shouldn't:
-/// - `Query<(&mut T, Option<&U>)>` read/write `T`, read `U`, with `U`
-/// - `Query<&mut T, Without<U>>` read/write `T`, without `U`
-///   from this we could reasonably conclude that the queries are disjoint but they aren't.
-///
-/// In order to solve this the actual access that `Query<(&mut T, Option<&U>)>` has
-/// is read/write `T`, read `U`. It must still have a read `U` access otherwise the following
-/// queries would be incorrectly considered disjoint:
-/// - `Query<&mut T>`  read/write `T`
-/// - `Query<Option<&T>>` accesses nothing
-///
-/// See comments the [`WorldQuery`](super::WorldQuery) impls of [`AnyOf`](super::AnyOf)/`Option`/[`Or`](super::Or) for more information.
+/// A `read` or `write` in `access` does not imply a `with` filter: `Query<Option<&T>>` only has a read of `T`,
+/// otherwise `Query<(&mut T, Option<&U>)>` (read/write `T`, read `U`) and `Query<&mut T, Without<U>>` would be
+/// considered disjoint although they are not. The read of `U` is still needed, or `Query<&mut T>` and
+/// `Query<Option<&T>>` would be considered disjoint too.
 #[derive(Debug, Eq, PartialEq)]
 pub struct FilteredAccess {
     pub(crate) access: Access,
     pub(crate) required: ComponentIdSet,
-    // An array of filter sets to express `With` or `Without` clauses in disjunctive normal form, for example: `Or<(With<A>, With<B>)>`.
-    // Filters like `(With<A>, Or<(With<B>, Without<C>)>` are expanded into `Or<((With<A>, With<B>), (With<A>, Without<C>))>`.
+    // `With` / `Without` clauses in disjunctive normal form: `(With<A>, Or<(With<B>, Without<C>)>` is
+    // expanded into `Or<((With<A>, With<B>), (With<A>, Without<C>))>`.
     pub(crate) filter_sets: Vec<AccessFilters>,
 }
 
@@ -639,25 +559,6 @@ impl FilteredAccess {
         self.access.write_all();
     }
 
-    /// Returns `true` if the set is a subset of another, i.e. `other` contains
-    /// at least all the values in `self`.
-    pub fn is_subset(&self, other: &FilteredAccess) -> bool {
-        self.required.is_subset(&other.required) && self.access().is_subset(other.access())
-    }
-
-    /// Returns the set of components that must be present for this access to match.
-    /// These components will also be included in the [`AccessFilters::with`] collection
-    /// for every filter in `Self::filter_sets`.
-    ///
-    /// This is used by query transmutes to ensure that
-    /// components read by the query are present.
-    /// This will include components from query types like `&C`,
-    /// but not from filters like [`With<C>`](super::With),
-    /// and not from optional data like `Option<&C>`.
-    pub fn required(&self) -> &ComponentIdSet {
-        &self.required
-    }
-
     /// Returns true if the index is used by this `FilteredAccess` in filters or archetypal access.
     /// This includes most ways to access a component, but notably excludes `EntityRef` and `EntityMut`
     /// along with anything inside `Option<T>`.
@@ -695,16 +596,6 @@ impl Clone for AccessFilters {
 }
 
 impl AccessFilters {
-    /// The set of components that must all be present for this [`AccessFilters`] to match.
-    pub fn with(&self) -> &ComponentIdSet {
-        &self.with
-    }
-
-    /// The set of components that must all be absent for this [`AccessFilters`] to match.
-    pub fn without(&self) -> &ComponentIdSet {
-        &self.without
-    }
-
     fn is_ruled_out_by(&self, other: &Self) -> bool {
         // Although not technically complete, we don't consider the case when `AccessFilters`'s
         // `without` bitset contradicts its own `with` bitset (e.g. `(With<A>, Without<A>)`).
@@ -715,13 +606,7 @@ impl AccessFilters {
     }
 }
 
-/// A collection of [`FilteredAccess`] instances.
-///
-/// Used internally to statically check if systems have conflicting access.
-///
-/// It stores multiple sets of accesses.
-/// - A "combined" set, which is the access of all filters in this set combined.
-/// - The set of access of each individual filters in this set.
+/// A collection of [`FilteredAccess`] instances: the combined access of all of them, plus each individual one.
 #[derive(Debug, PartialEq, Eq, Default)]
 pub struct FilteredAccessSet {
     combined_access: Access,
@@ -758,18 +643,9 @@ impl FilteredAccessSet {
         &self.combined_access
     }
 
-    /// Returns `true` if this and `other` can be active at the same time.
-    ///
-    /// Access conflict resolution happen in two steps:
-    /// 1. A "coarse" check, if there is no mutual unfiltered conflict between
-    ///    `self` and `other`, we already know that the two access sets are
-    ///    compatible.
-    /// 2. A "fine grained" check, it kicks in when the "coarse" check fails.
-    ///    the two access sets might still be compatible if some of the accesses
-    ///    are restricted with the [`With`](super::With) or [`Without`](super::Without) filters so that access is
-    ///    mutually exclusive. The fine grained phase iterates over all filters in
-    ///    the `self` set and compares it to all the filters in the `other` set,
-    ///    making sure they are all mutually compatible.
+    /// Returns `true` if this and `other` can be active at the same time: first a coarse check on the unfiltered
+    /// accesses, then, if that fails, a pairwise check whether the [`With`](super::With) / [`Without`](super::Without)
+    /// filters make the accesses mutually exclusive.
     pub fn is_compatible(&self, other: &FilteredAccessSet) -> bool {
         if self.combined_access.is_compatible(other.combined_access()) {
             return true;
@@ -915,27 +791,6 @@ impl ComponentIdSet {
     #[inline]
     pub fn iter(&self) -> ComponentIdIter<Ones<'_>> {
         ComponentIdIter(self.0.ones())
-    }
-
-    /// Returns a lazy iterator over the union of two [`ComponentIdSet`]s.
-    #[inline]
-    pub fn union<'a>(&'a self, other: &'a ComponentIdSet) -> ComponentIdIter<Union<'a>> {
-        ComponentIdIter(self.0.union(&other.0))
-    }
-
-    /// Returns a lazy iterator over the intersection of two [`ComponentIdSet`]s.
-    #[inline]
-    pub fn intersection<'a>(
-        &'a self,
-        other: &'a ComponentIdSet,
-    ) -> ComponentIdIter<Intersection<'a>> {
-        ComponentIdIter(self.0.intersection(&other.0))
-    }
-
-    /// Returns a lazy iterator over the difference of two [`ComponentIdSet`]s.
-    #[inline]
-    pub fn difference<'a>(&'a self, other: &'a ComponentIdSet) -> ComponentIdIter<Difference<'a>> {
-        ComponentIdIter(self.0.difference(&other.0))
     }
 
     /// In-place union of two [`ComponentIdSet`]s.

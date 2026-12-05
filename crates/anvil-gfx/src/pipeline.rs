@@ -4,7 +4,6 @@ use super::device::GfxDevice;
 use super::gpu;
 use super::shader::Shader;
 
-#[allow(clippy::too_many_arguments)]
 pub fn create(
     gfx: &GfxDevice,
     label: &str,

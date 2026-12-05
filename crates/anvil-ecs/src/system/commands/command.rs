@@ -1,20 +1,17 @@
-//! Contains the definition of the [`Command`] trait,
-//! as well as the blanket implementation of the trait for closures.
-//!
-//! It also contains functions that return closures for use with
-//! [`Commands`](crate::system::Commands).
+//! The [`Command`] trait (implemented for closures) and the built-in commands used by [`Commands`](crate::system::Commands).
 
+use alloc::boxed::Box;
+use anvil_platform::collections::HashMap;
 use anvil_utils::prelude::DebugName;
+use core::any::{Any, TypeId};
 
 use crate::{
-    change_detection::MaybeLocation,
     error::{CommandOutput, EngineError, ErrorContext, Result},
     event::Event,
     message::{Message, Messages},
-    query::{QueryData, QueryFilter},
     resource::Resource,
     schedule::ScheduleLabel,
-    system::{IntoSystem, SystemId, SystemInput},
+    system::{IntoSystem, System, SystemInput},
     world::{FromWorld, World},
 };
 
@@ -25,24 +22,15 @@ fn report_command_error(world: &mut World, error: EngineError, name: DebugName) 
     world.fallback_error_handler()(error, ErrorContext::Command { name });
 }
 
-/// A [`World`] mutation.
-///
-/// Should be used with [`Commands::queue`](crate::system::Commands::queue).
-///
-/// The `Out` generic parameter is the returned "output" of the command.
+/// A [`World`] mutation, queued with [`Commands::queue`](crate::system::Commands::queue).
 pub trait Command: Send + 'static {
     /// The return type of [`apply`](Command::apply).
     type Out: CommandOutput;
 
-    /// Applies this command, causing it to mutate the provided `world`.
-    ///
-    /// This method is used to define what a command "does" when it is ultimately applied.
-    /// Because this method takes `self`, you can store data or settings on the type that implements this trait.
-    /// This data is set by the system or other source of the command, and then ultimately read in this method.
+    /// Applies this command to the `world`.
     fn apply(self, world: &mut World) -> Self::Out;
 
-    /// Takes a [`Command`] that returns a Result and uses a given error handler function to convert it into
-    /// a [`Command`] that internally handles an error if it occurs and returns `()`.
+    /// Wraps this command so an error result is passed to `error_handler`.
     #[inline]
     fn handle_error_with(
         self,
@@ -63,8 +51,7 @@ pub trait Command: Send + 'static {
         }
     }
 
-    /// Takes a [`Command`] that returns a Result and uses the fallback error handler function to convert it into
-    /// a [`Command`] that internally handles an error if it occurs and returns `()`.
+    /// Wraps this command so an error result is passed to the fallback error handler.
     #[inline]
     fn handle_error(self) -> impl Command<Out = ()>
     where
@@ -77,7 +64,7 @@ pub trait Command: Send + 'static {
         }
     }
 
-    /// Takes a [`Command`] that returns a Result and ignores any error that occurs.
+    /// Wraps this command so any error result is ignored.
     #[inline]
     fn ignore_error(self) -> impl Command<Out = ()>
     where
@@ -101,86 +88,21 @@ where
     }
 }
 
-/// A [`Command`] that inserts a [`Resource`] into the world using a value
-/// created with the [`FromWorld`] trait.
-#[track_caller]
+/// Inserts a [`Resource`] created with [`FromWorld`].
 pub fn init_resource<R: Resource + FromWorld>() -> impl Command {
     move |world: &mut World| {
         world.init_resource::<R>();
     }
 }
 
-/// A [`Command`] that inserts a [`Resource`] into the world.
-#[track_caller]
+/// Inserts a [`Resource`].
 pub fn insert_resource<R: Resource>(resource: R) -> impl Command {
-    let caller = MaybeLocation::caller();
     move |world: &mut World| {
-        world.insert_resource_with_caller(resource, caller);
+        world.insert_resource(resource);
     }
 }
 
-/// A [`Command`] that removes a [`Resource`] from the world.
-pub fn remove_resource<R: Resource>() -> impl Command {
-    move |world: &mut World| {
-        world.remove_resource::<R>();
-    }
-}
-
-/// A [`Command`] that runs the system corresponding to the given [`SystemId`].
-pub fn run_system<O: 'static>(id: impl Into<SystemId<(), O>> + Send) -> impl Command {
-    let id = id.into();
-    move |world: &mut World| -> Result {
-        world.run_system(id)?;
-        Ok(())
-    }
-}
-
-/// A [`Command`] that runs the system corresponding to the given [`SystemId`]
-/// and provides the given input value.
-pub fn run_system_with<I>(
-    id: impl Into<SystemId<I>> + Send,
-    input: I::Inner<'static>,
-) -> impl Command
-where
-    I: SystemInput<Inner<'static>: Send> + 'static,
-{
-    let id = id.into();
-    move |world: &mut World| -> Result {
-        world.run_system_with(id, input)?;
-        Ok(())
-    }
-}
-
-/// A [`Command`] that runs the given system,
-/// caching its [`SystemId`] in a [`CachedSystemId`](crate::system::CachedSystemId) resource.
-pub fn run_system_cached<M, S>(system: S) -> impl Command
-where
-    M: 'static,
-    S: IntoSystem<(), (), M> + Send + 'static,
-{
-    move |world: &mut World| -> Result {
-        world.run_system_cached(system)?;
-        Ok(())
-    }
-}
-
-/// A [`Command`] that runs the given system with the given input value,
-/// caching its [`SystemId`] in a [`CachedSystemId`](crate::system::CachedSystemId) resource.
-///
-/// To use the supplied input, the system should have a [`SystemInput`] as the first parameter.
-pub fn run_system_cached_with<I, M, S>(system: S, input: I::Inner<'static>) -> impl Command
-where
-    I: SystemInput<Inner<'static>: Send> + Send + 'static,
-    M: 'static,
-    S: IntoSystem<I, (), M> + Send + 'static,
-{
-    move |world: &mut World| -> Result {
-        world.run_system_cached_with(system, input)?;
-        Ok(())
-    }
-}
-
-/// A [`Command`] that runs the schedule corresponding to the given [`ScheduleLabel`].
+/// Runs the schedule for the given [`ScheduleLabel`].
 pub fn run_schedule(label: impl ScheduleLabel) -> impl Command {
     move |world: &mut World| -> Result {
         world.try_run_schedule(label)?;
@@ -188,47 +110,62 @@ pub fn run_schedule(label: impl ScheduleLabel) -> impl Command {
     }
 }
 
-/// Triggers the given [`Event`], which will run any [`Observer`]s watching for it.
-///
-/// [`Observer`]: crate::observer::Observer
-#[track_caller]
+/// Triggers the given [`Event`], running any observers watching for it.
 pub fn trigger<'a, E: Event<Trigger<'a>: Default>>(mut event: E) -> impl Command {
-    let caller = MaybeLocation::caller();
     move |world: &mut World| {
-        world.trigger_ref_with_caller(
-            &mut event,
-            &mut <E::Trigger<'_> as Default>::default(),
-            caller,
-        );
+        world.trigger_ref(&mut event, &mut <E::Trigger<'_> as Default>::default());
     }
 }
 
-/// A [`Command`] that writes an arbitrary [`Message`].
-#[track_caller]
+/// Writes a [`Message`].
 pub fn write_message<M: Message>(message: M) -> impl Command {
-    let caller = MaybeLocation::caller();
     move |world: &mut World| {
-        let mut messages = world.resource_mut::<Messages<M>>();
-        messages.write_with_caller(message, caller);
+        world.resource_mut::<Messages<M>>().write(message);
     }
 }
 
-/// A [`Command`] that [despawns](crate::system::entity_command::despawn) all entities matching a specific [`QueryFilter`].
-#[track_caller]
-pub fn despawn_all<F: QueryFilter>() -> impl Command {
-    let caller = MaybeLocation::caller();
-    move |world: &mut World| {
-        world.despawn_all_with_caller::<F>(caller);
+/// Systems run through [`run_system_cached_with`], initialized once and keyed by their function type.
+#[derive(anvil_ecs_macros::Resource, Default)]
+struct CachedSystems(HashMap<TypeId, Box<dyn Any + Send + Sync>>);
+
+/// Runs `system` once with `input` (applying its deferred buffers), initializing it on first use and reusing its
+/// state (`Local`s, change ticks) on later runs.
+pub fn run_system_cached_with<I, M, S>(
+    system: S,
+    input: I::Inner<'static>,
+) -> impl Command<Out = Result>
+where
+    I: SystemInput + Send + 'static,
+    I::Inner<'static>: Send,
+    M: 'static,
+    S: IntoSystem<I, (), M> + Send + 'static,
+{
+    move |world: &mut World| -> Result {
+        let key = TypeId::of::<S>();
+        let cached = world.get_resource_or_init::<CachedSystems>().0.remove(&key);
+        let mut system: Box<S::System> = match cached {
+            Some(system) => system
+                .downcast()
+                .unwrap_or_else(|_| unreachable!("cache entries are keyed by their system type")),
+            None => {
+                let mut system = S::into_system(system);
+                system.initialize(world);
+                Box::new(system)
+            }
+        };
+        let result = system.run(input, world);
+        world
+            .get_resource_or_init::<CachedSystems>()
+            .0
+            .insert(key, system);
+        result.map_err(|e| e.0)?;
+        Ok(())
     }
 }
 
-/// A [`Command`] that [despawns](crate::system::entity_command::despawn) all entities matching a specific [`QueryFilter`] and condition.
-#[track_caller]
-pub fn despawn_all_where<D: QueryData, F: QueryFilter>(
-    cond: impl FnMut(D::Item<'_, '_>) -> bool + Send + 'static,
-) -> impl Command {
-    let caller = MaybeLocation::caller();
+/// Removes the resource `R` if it exists.
+pub fn remove_resource<R: Resource>() -> impl Command {
     move |world: &mut World| {
-        world.despawn_all_where_with_caller::<D, F>(cond, caller);
+        world.remove_resource::<R>();
     }
 }

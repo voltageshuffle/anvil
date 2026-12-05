@@ -8,7 +8,7 @@ use crate::{
         Archetypes, ComponentStatus,
     },
     bundle::{ArchetypeMoveType, Bundle, BundleId, BundleInfo, DynamicBundle, InsertMode},
-    change_detection::{MaybeLocation, Tick},
+    change_detection::Tick,
     component::{Components, StorageType},
     entity::{Entity, EntityLocation},
     event::{EntityComponentsTrigger, GlobalTrigger},
@@ -124,7 +124,6 @@ impl<'w> BundleInserter<'w> {
                     ARCHETYPE_CREATED,
                     &mut ArchetypeCreated(new_archetype_id),
                     &mut GlobalTrigger,
-                    MaybeLocation::caller(),
                 );
             }
         }
@@ -140,7 +139,6 @@ impl<'w> BundleInserter<'w> {
         entity: Entity,
         location: EntityLocation,
         insert_mode: InsertMode,
-        caller: MaybeLocation,
         relationship_hook_mode: RelationshipHookMode,
         mut archetype: NonNull<Archetype>,
         archetype_after_insert: &ArchetypeAfterBundleInsert,
@@ -178,14 +176,12 @@ impl<'w> BundleInserter<'w> {
                             old_archetype: Some(archetype),
                             new_archetype: Some(new_archetype),
                         },
-                        caller,
                     );
                 }
                 deferred_world.trigger_on_discard(
                     archetype,
                     entity,
                     archetype_after_insert.existing().iter().copied(),
-                    caller,
                     relationship_hook_mode,
                 );
             }
@@ -361,8 +357,6 @@ impl<'w> BundleInserter<'w> {
     ///   `bundle` after this function before returning to user-space safe code.
     /// - The value pointed to by `bundle` must not be accessed for anything other than [`apply_effect`]
     ///   or dropped.
-    ///
-    /// [`apply_effect`]: crate::bundle::DynamicBundle::apply_effect
     #[inline]
     pub(crate) unsafe fn insert<T: DynamicBundle>(
         &mut self,
@@ -370,7 +364,6 @@ impl<'w> BundleInserter<'w> {
         location: EntityLocation,
         bundle: MovingPtr<'_, T>,
         insert_mode: InsertMode,
-        caller: MaybeLocation,
         relationship_hook_mode: RelationshipHookMode,
     ) -> EntityLocation {
         // SAFETY: Points to valid data; the reference doesn't escape this function.
@@ -388,7 +381,6 @@ impl<'w> BundleInserter<'w> {
                     entity,
                     location,
                     insert_mode,
-                    caller,
                     relationship_hook_mode,
                     self.archetype,
                     archetype_after_insert,
@@ -413,7 +405,6 @@ impl<'w> BundleInserter<'w> {
                     self.change_tick,
                     bundle,
                     insert_mode,
-                    caller,
                 );
             }
 
@@ -430,7 +421,6 @@ impl<'w> BundleInserter<'w> {
         Self::after_insert(
             entity,
             insert_mode,
-            caller,
             relationship_hook_mode,
             archetype_after_insert,
             old_archetype,
@@ -449,7 +439,6 @@ impl<'w> BundleInserter<'w> {
     fn after_insert(
         entity: Entity,
         insert_mode: InsertMode,
-        caller: MaybeLocation,
         relationship_hook_mode: RelationshipHookMode,
         archetype_after_insert: &ArchetypeAfterBundleInsert,
         old_archetype: &Archetype,
@@ -463,7 +452,6 @@ impl<'w> BundleInserter<'w> {
                 new_archetype,
                 entity,
                 archetype_after_insert.added().iter().copied(),
-                caller,
             );
             if new_archetype.has_add_observer() {
                 // SAFETY: the ADD event_key corresponds to the Add event's type
@@ -475,7 +463,6 @@ impl<'w> BundleInserter<'w> {
                         old_archetype: Some(old_archetype),
                         new_archetype: Some(new_archetype),
                     },
-                    caller,
                 );
             }
             match insert_mode {
@@ -485,7 +472,6 @@ impl<'w> BundleInserter<'w> {
                         new_archetype,
                         entity,
                         archetype_after_insert.inserted().iter().copied(),
-                        caller,
                         relationship_hook_mode,
                     );
                     if new_archetype.has_insert_observer() {
@@ -498,7 +484,6 @@ impl<'w> BundleInserter<'w> {
                                 old_archetype: Some(old_archetype),
                                 new_archetype: Some(new_archetype),
                             },
-                            caller,
                         );
                     }
                 }
@@ -509,7 +494,6 @@ impl<'w> BundleInserter<'w> {
                         new_archetype,
                         entity,
                         archetype_after_insert.added().iter().copied(),
-                        caller,
                         relationship_hook_mode,
                     );
                     if new_archetype.has_insert_observer() {
@@ -522,7 +506,6 @@ impl<'w> BundleInserter<'w> {
                                 old_archetype: Some(old_archetype),
                                 new_archetype: Some(new_archetype),
                             },
-                            caller,
                         );
                     }
                 }
@@ -580,7 +563,7 @@ impl BundleInfo {
 
         for (index, component_id) in self.iter_required_components().enumerate() {
             if !current_archetype.contains(component_id) {
-                added_required_components.push(self.required_component_constructors[index].clone());
+                added_required_components.push(self.required_component_constructors[index]);
                 added.push(component_id);
                 // SAFETY: component_id exists
                 let component_info = unsafe { components.get_info_unchecked(component_id) };

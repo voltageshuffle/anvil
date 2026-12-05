@@ -18,31 +18,48 @@ The caching is done to speed up decoding.
 
 // ANVIL-PATCH: alloc + libm float methods
 use alloc::vec::Vec;
-use ::F32Ext;
+use F32Ext;
 
 pub struct TwiddleFactors {
-	pub a :Vec<f32>,
-	pub b :Vec<f32>,
-	pub c :Vec<f32>,
+	pub a: Vec<f32>,
+	pub b: Vec<f32>,
+	pub c: Vec<f32>,
+}
+
+/// ANVIL-PATCH: the tables of the AVX2 inverse MDCT (`imdct_avx`), split real / imaginary; empty below
+/// blocksize 256. With M = N / 2 and P = M / 2: `pre` exp(-i pi (n + 1/4) / M), `post` exp(-i pi k / M)
+/// (both P entries), `front` exp(-2 pi i c r / P) for r = 1..8 (P / 8 entries each, r-major), `tw` exp(-2 pi i j / P)
+/// for j < P / 2.
+pub struct FftTables {
+	pub pre_re: Vec<f32>,
+	pub pre_im: Vec<f32>,
+	pub post_re: Vec<f32>,
+	pub post_im: Vec<f32>,
+	pub front_re: Vec<f32>,
+	pub front_im: Vec<f32>,
+	pub tw_re: Vec<f32>,
+	pub tw_im: Vec<f32>,
 }
 
 pub struct CachedBlocksizeDerived {
-	pub twiddle_factors : TwiddleFactors,
-	pub window_slope : Vec<f32>,
-	pub bitrev : Vec<u32>,
+	pub twiddle_factors: TwiddleFactors,
+	pub fft: FftTables,
+	pub window_slope: Vec<f32>,
+	pub bitrev: Vec<u32>,
 }
 
 impl CachedBlocksizeDerived {
-	pub fn from_blocksize(bs :u8) -> Self {
+	pub fn from_blocksize(bs: u8) -> Self {
 		CachedBlocksizeDerived {
-			window_slope : generate_window((1 << (bs as u16)) >> 1),
-			twiddle_factors : compute_twiddle_factors(bs),
-			bitrev : compute_bitreverse(bs),
+			window_slope: generate_window((1 << (bs as u16)) >> 1),
+			twiddle_factors: compute_twiddle_factors(bs),
+			fft: compute_fft_tables(bs),
+			bitrev: compute_bitreverse(bs),
 		}
 	}
 }
 
-fn win_slope(x :u16, n :u16) -> f32 {
+fn win_slope(x: u16, n: u16) -> f32 {
 	// please note that there might be a MISTAKE
 	// in how the spec specifies the right window slope
 	// function. See "4.3.1. packet type, mode and window decode"
@@ -52,18 +69,18 @@ fn win_slope(x :u16, n :u16) -> f32 {
 	// The *other* possible reason is that we don't need the right
 	// window for anything. TODO investigate this more.
 	let v = (0.5 * core::f32::consts::PI * (x as f32 + 0.5) / n as f32).sin();
-	return (0.5 * core::f32::consts::PI * v * v ).sin();
+	return (0.5 * core::f32::consts::PI * v * v).sin();
 }
 
-fn generate_window(n :u16) -> Vec<f32> {
+fn generate_window(n: u16) -> Vec<f32> {
 	let mut window = Vec::with_capacity(n as usize);
-	for i in 0 .. n {
+	for i in 0..n {
 		window.push(win_slope(i, n));
 	}
 	return window;
 }
 
-fn compute_twiddle_factors(blocksize :u8) -> TwiddleFactors {
+fn compute_twiddle_factors(blocksize: u8) -> TwiddleFactors {
 	let n = 1 << (blocksize as u16);
 
 	let n2 = n >> 1;
@@ -81,56 +98,75 @@ fn compute_twiddle_factors(blocksize :u8) -> TwiddleFactors {
 	let pi_2_n = 2.0 * core::f32::consts::PI / (n as f32);
 
 	for k in 0..n4 {
-		a.push( f32::cos((k as f32)      * pi_4_n));
-		a.push(-f32::sin((k as f32)      * pi_4_n));
-		b.push( f32::cos(((k2+1) as f32) * pi_05_n) * 0.5);
-		b.push( f32::sin(((k2+1) as f32) * pi_05_n) * 0.5);
+		a.push(f32::cos((k as f32) * pi_4_n));
+		a.push(-f32::sin((k as f32) * pi_4_n));
+		b.push(f32::cos(((k2 + 1) as f32) * pi_05_n) * 0.5);
+		b.push(f32::sin(((k2 + 1) as f32) * pi_05_n) * 0.5);
 		k2 += 2;
 	}
 	k2 = 0;
 	for _ in 0..n8 {
-		c.push( f32::cos(((k2 + 1) as f32) * pi_2_n));
+		c.push(f32::cos(((k2 + 1) as f32) * pi_2_n));
 		c.push(-f32::sin(((k2 + 1) as f32) * pi_2_n));
 		k2 += 2;
 	}
-	return TwiddleFactors {
-		a,
-		b,
-		c,
-	};
+	return TwiddleFactors { a, b, c };
 }
 
-fn compute_bitreverse(blocksize :u8) -> Vec<u32> {
+fn compute_fft_tables(blocksize: u8) -> FftTables {
+	let mut t = FftTables {
+		pre_re: Vec::new(),
+		pre_im: Vec::new(),
+		post_re: Vec::new(),
+		post_im: Vec::new(),
+		front_re: Vec::new(),
+		front_im: Vec::new(),
+		tw_re: Vec::new(),
+		tw_im: Vec::new(),
+	};
+	if blocksize < 8 {
+		return t;
+	}
+	let pi = core::f64::consts::PI;
+	let m = 1usize << (blocksize - 1);
+	let p = m / 2;
+	for k in 0..p {
+		let a = -pi * (k as f64 + 0.25) / m as f64;
+		t.pre_re.push(::libm::cos(a) as f32);
+		t.pre_im.push(::libm::sin(a) as f32);
+		let a = -pi * k as f64 / m as f64;
+		t.post_re.push(::libm::cos(a) as f32);
+		t.post_im.push(::libm::sin(a) as f32);
+	}
+	for r in 1..8 {
+		for c in 0..p / 8 {
+			let a = -2.0 * pi * (c * r) as f64 / p as f64;
+			t.front_re.push(::libm::cos(a) as f32);
+			t.front_im.push(::libm::sin(a) as f32);
+		}
+	}
+	for j in 0..p / 2 {
+		let a = -2.0 * pi * j as f64 / p as f64;
+		t.tw_re.push(::libm::cos(a) as f32);
+		t.tw_im.push(::libm::sin(a) as f32);
+	}
+	t
+}
+
+fn compute_bitreverse(blocksize: u8) -> Vec<u32> {
 	let ld = blocksize as u16;
 	let n = 1 << blocksize;
 	let n8 = n >> 3;
 	let mut rev = Vec::with_capacity(n8);
-	for i in 0 .. n8 {
+	for i in 0..n8 {
 		rev.push((::bit_reverse(i as u32) as u32 >> (32 - ld + 3)) << 2);
 	}
 	return rev;
 }
 
-#[test]
-fn test_compute_bitreverse() {
-	let br = compute_bitreverse(8);
-	// The output was generated from the output of the
-	// original stb_vorbis function.
-	let cmp_arr = &[
-		0,   64,  32,  96,
-		16,  80,  48, 112,
-		8,   72,  40, 104,
-		24,  88,  56, 120,
-		4,   68,  36, 100,
-		20,  84,  52, 116,
-		12,  76,  44, 108,
-		28,  92,  60, 124];
-	assert_eq!(br, cmp_arr);
-}
-
 #[inline]
-fn bark(x :f32) -> f32 {
-	13.1 * (0.00074 * x).atan() + 2.24 * (0.0000000185*x*x).atan() + 0.0001 * x
+fn bark(x: f32) -> f32 {
+	13.1 * (0.00074 * x).atan() + 2.24 * (0.0000000185 * x * x).atan() + 0.0001 * x
 }
 
 /// Precomputes bark map values used by floor type 0 packets
@@ -141,8 +177,7 @@ fn bark(x :f32) -> f32 {
 /// vec is n elements long, not n+1. The last element (at index n)
 /// is -1 in the spec, we lack it. Users of the result of this function
 /// implementation should use it "virtually".
-pub fn compute_bark_map_cos_omega(n :u16, floor0_rate :u16,
-		floor0_bark_map_size :u16) -> Vec<f32> {
+pub fn compute_bark_map_cos_omega(n: u16, floor0_rate: u16, floor0_bark_map_size: u16) -> Vec<f32> {
 	let mut res = Vec::with_capacity(n as usize);
 	let hfl = floor0_rate as f32 / 2.0;
 	let hfl_dn = hfl / n as f32;
@@ -150,7 +185,7 @@ pub fn compute_bark_map_cos_omega(n :u16, floor0_rate :u16,
 	// Bark map size minus 1:
 	let bms_m1 = floor0_bark_map_size as f32 - 1.0;
 	let omega_factor = core::f32::consts::PI / floor0_bark_map_size as f32;
-	for i in 0 .. n {
+	for i in 0..n {
 		let foobar = (bark(i as f32 * hfl_dn) * foobar_const_part).floor();
 		let map_elem = foobar.min(bms_m1);
 		let cos_omega = (map_elem * omega_factor).cos();

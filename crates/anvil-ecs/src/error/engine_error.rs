@@ -6,109 +6,8 @@ use core::{
 
 /// The built in "universal" engine error type. This has a blanket [`From`] impl for any type that implements Rust's [`Error`],
 /// meaning it can be used as a "catch all" error.
-///
-/// # Severity
-///
-/// Each [`EngineError`] carries a [`Severity`] value that indicates how serious the error is.
-/// While the levels within [`Severity`] correspond to traditional logging levels,
-/// these levels are fundamentally advisory metadata.
-/// The fallback error handler ultimately has discretion to respond to each of these errors
-/// according to its configuration.
-/// The error handler ultimately has discretion to respond to each of these errors according to its configuration.
-/// You can change the behavior of the fallback handler by modifying the [`FallbackErrorHandler`] resource.
-///
-/// By default, errors without an assigned severity use [`Severity::Panic`], and will cause your application to panic.
-/// You can change the severity of an error by using [`EngineError::with_severity`].
-///
-/// [`FallbackErrorHandler`]: crate::error::handler::FallbackErrorHandler
 pub struct EngineError {
     inner: Box<InnerEngineError>,
-}
-
-impl EngineError {
-    /// Constructs a new [`EngineError`] with the given [`Severity`].
-    ///
-    /// The error will be stored as a `Box<dyn Error + Send + Sync>`.
-    ///
-    /// The easiest way to use this is to pass in a string.
-    /// This works because any type that can be converted into a `Box<dyn Error + Send + Sync>` can be used,
-    /// and [`str`] is one such type.
-    pub fn new<E>(severity: Severity, error: E) -> Self
-    where
-        Box<dyn Error + Sync + Send>: From<E>,
-    {
-        Self::from(error).with_severity(severity)
-    }
-
-    /// Creates a new [`EngineError`] with the [`Severity::Ignore`] severity.
-    ///
-    /// This is a shorthand for <code>[EngineError::new(Severity::Ignore, error)](EngineError::new)</code>.
-    pub fn ignore<E>(error: E) -> Self
-    where
-        Box<dyn Error + Send + Sync>: From<E>,
-    {
-        Self::new(Severity::Ignore, error)
-    }
-
-    /// Creates a new [`EngineError`] with the [`Severity::Trace`] severity.
-    ///
-    /// This is a shorthand for <code>[EngineError::new(Severity::Trace, error)](EngineError::new)</code>.
-    pub fn trace<E>(error: E) -> Self
-    where
-        Box<dyn Error + Send + Sync>: From<E>,
-    {
-        Self::new(Severity::Trace, error)
-    }
-
-    /// Creates a new [`EngineError`] with the [`Severity::Debug`] severity.
-    ///
-    /// This is a shorthand for <code>[EngineError::new(Severity::Debug, error)](EngineError::new)</code>.
-    pub fn debug<E>(error: E) -> Self
-    where
-        Box<dyn Error + Send + Sync>: From<E>,
-    {
-        Self::new(Severity::Debug, error)
-    }
-
-    /// Creates a new [`EngineError`] with the [`Severity::Info`] severity.
-    ///
-    /// This is a shorthand for <code>[EngineError::new(Severity::Info, error)](EngineError::new)</code>.
-    pub fn info<E>(error: E) -> Self
-    where
-        Box<dyn Error + Send + Sync>: From<E>,
-    {
-        Self::new(Severity::Info, error)
-    }
-
-    /// Creates a new [`EngineError`] with the [`Severity::Warning`] severity.
-    ///
-    /// This is a shorthand for <code>[EngineError::new(Severity::Warning, error)](EngineError::new)</code>.
-    pub fn warning<E>(error: E) -> Self
-    where
-        Box<dyn Error + Send + Sync>: From<E>,
-    {
-        Self::new(Severity::Warning, error)
-    }
-
-    /// Creates a new [`EngineError`] with the [`Severity::Error`] severity.
-    ///
-    /// This is a shorthand for <code>[EngineError::new(Severity::Error, error)](EngineError::new)</code>.
-    pub fn error<E>(error: E) -> Self
-    where
-        Box<dyn Error + Send + Sync>: From<E>,
-    {
-        Self::new(Severity::Error, error)
-    }
-
-    /// Checks if the internal error is of the given type.
-    pub fn is<E: Error + 'static>(&self) -> bool {
-        self.inner.error.is::<E>()
-    }
-
-    /// Attempts to downcast the internal error to the given type.
-    pub fn downcast_ref<E: Error + 'static>(&self) -> Option<&E> {
-        self.inner.error.downcast_ref::<E>()
-    }
 }
 
 /// This type exists (rather than having a `EngineError(Box<dyn InnerEngineError)`) to make [`EngineError`] use a "thin pointer" instead of
@@ -128,8 +27,6 @@ struct InnerEngineError {
 ///
 /// To change the behavior of unhandled errors returned from systems,
 /// you can modify the [fallback error handler], and read the [`Severity`] stored inside of each [`EngineError`].
-///
-/// [fallback error handler]: crate::error::handler::FallbackErrorHandler
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Ord, PartialOrd)]
 pub enum Severity {
     /// The error can be safely ignored, and can be completely discarded.
@@ -151,18 +48,23 @@ pub enum Severity {
 }
 
 impl EngineError {
+    /// Creates a new [`EngineError`] with the given `severity`.
+    #[cold]
+    pub fn new<E>(severity: Severity, error: E) -> Self
+    where
+        Box<dyn Error + Send + Sync + 'static>: From<E>,
+    {
+        Self {
+            inner: Box::new(InnerEngineError {
+                error: error.into(),
+                severity,
+            }),
+        }
+    }
+
     /// Returns the severity of this error.
     pub fn severity(&self) -> Severity {
         self.inner.severity
-    }
-
-    /// Returns this error with its severity overridden.
-    ///
-    /// Note that this doesn't change the underlying error value;
-    /// only the [`Severity`] metadata used by the error handler.
-    pub fn with_severity(mut self, severity: Severity) -> Self {
-        self.inner.severity = severity;
-        self
     }
 }
 
@@ -173,12 +75,7 @@ where
 {
     #[cold]
     fn from(error: E) -> Self {
-        EngineError {
-            inner: Box::new(InnerEngineError {
-                error: error.into(),
-                severity: Severity::Panic,
-            }),
-        }
+        Self::new(Severity::Panic, error)
     }
 }
 

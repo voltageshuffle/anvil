@@ -111,8 +111,6 @@ pub type ErrorHandler = fn(EngineError, ErrorContext);
 ///
 /// When updated while a [`Schedule`] is running, it doesn't take effect for
 /// that schedule until it's completed.
-///
-/// [`Schedule`]: crate::schedule::Schedule
 #[derive(Resource, Deref, DerefMut, Copy, Clone)]
 pub struct FallbackErrorHandler(pub ErrorHandler);
 

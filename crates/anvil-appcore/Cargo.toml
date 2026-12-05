@@ -1,8 +1,10 @@
+lints.workspace = true
+
 [package]
 name = "anvil-appcore"
 version.workspace = true
 edition = "2024"
-description = "Application layer of the engine: App, plugins, main schedule, task pools"
+description = "Application layer of the engine: App, plugins, main schedule"
 license = "MIT OR Apache-2.0"
 
 [lib]
@@ -13,37 +15,6 @@ path = "src/lib.rs"
 anvil-ecs = { path = "../anvil-ecs" }
 anvil-base = { path = "../anvil-base" }
 anvil-tasks = { path = "../anvil-tasks" }
-log = { version = "0.4", default-features = false }
-thiserror = { version = "2", default-features = false }
+anvil-platform = { path = "../anvil-platform" }
+log.workspace = true
 variadics_please = "2.0"
-
-[lints.clippy]
-alloc_instead_of_core = "warn"
-allow_attributes = "warn"
-allow_attributes_without_reason = "warn"
-doc_markdown = "warn"
-manual_let_else = "warn"
-match_same_arms = "warn"
-needless_lifetimes = "allow"
-nonstandard_macro_braces = "warn"
-print_stderr = "warn"
-print_stdout = "warn"
-ptr_as_ptr = "warn"
-ptr_cast_constness = "warn"
-redundant_closure_for_method_calls = "warn"
-redundant_else = "warn"
-ref_as_ptr = "warn"
-semicolon_if_nothing_returned = "warn"
-std_instead_of_alloc = "warn"
-std_instead_of_core = "allow"
-too_long_first_doc_paragraph = "allow"
-too_many_arguments = "allow"
-type_complexity = "allow"
-undocumented_unsafe_blocks = "warn"
-unwrap_or_default = "warn"
-
-[lints.rust]
-missing_docs = "warn"
-unsafe_code = "deny"
-unsafe_op_in_unsafe_fn = "warn"
-unused_qualifications = "warn"

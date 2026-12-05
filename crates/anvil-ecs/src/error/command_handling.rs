@@ -1,12 +1,10 @@
 use crate::{
-    error::EngineError, never::Never, system::entity_command::EntityCommandError,
-    world::error::EntityMutableFetchError,
+    entity::EntityNotSpawnedError, error::EngineError, never::Never,
+    system::entity_command::EntityCommandError,
 };
 use core::fmt::{Debug, Display};
 
 /// A trait implemented for types that can be used as the output of a [`Command`].
-///
-/// [`Command`]: crate::system::Command
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a valid `Command` output type",
     label = "invalid `Command` output type",
@@ -42,16 +40,14 @@ impl CommandOutput for () {
 }
 
 /// A trait implemented for types that can be used as the output of an [`EntityCommand`].
-///
-/// [`EntityCommand`]: crate::system::EntityCommand
 pub trait EntityCommandOutput {
     /// The type returned when the command is successfully applied.
     type Out;
 
     /// The error type returned when the command fails to apply. The type must
     /// be convertible into a [`EngineError`] and constructible from an
-    /// [`EntityMutableFetchError`].
-    type Error: Into<EngineError> + From<EntityMutableFetchError>;
+    /// [`EntityNotSpawnedError`].
+    type Error: Into<EngineError> + From<EntityNotSpawnedError>;
 
     /// Converts the output into a `Result` containing either the successful output or an error.
     fn into_result(self) -> Result<Self::Out, Self::Error>;
@@ -59,7 +55,7 @@ pub trait EntityCommandOutput {
 
 impl EntityCommandOutput for () {
     type Out = ();
-    type Error = EntityMutableFetchError;
+    type Error = EntityNotSpawnedError;
 
     #[inline]
     fn into_result(self) -> Result<Self::Out, Self::Error> {

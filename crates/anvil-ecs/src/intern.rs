@@ -7,11 +7,7 @@
 use alloc::{borrow::ToOwned, boxed::Box};
 use core::{fmt::Debug, hash::Hash, ops::Deref};
 
-use anvil_base::{
-    collections::HashSet,
-    hash::FixedHasher,
-    sync::{PoisonError, RwLock},
-};
+use anvil_base::{collections::HashSet, hash::FixedHasher, sync::RwLock};
 
 /// An interned value. Will stay valid until the end of the program and will not drop.
 ///
@@ -40,10 +36,10 @@ impl<T: ?Sized + Internable> Clone for Interned<T> {
     }
 }
 
-impl<T: ?Sized + Internable> Copy for Interned<T> {}
-
 // Two Interned<T> should only be equal if they are clones from the same instance.
 // Therefore, we only use the pointer to determine equality.
+impl<T: ?Sized + Internable> Copy for Interned<T> {}
+
 impl<T: ?Sized + Internable> PartialEq for Interned<T> {
     fn eq(&self, other: &Self) -> bool {
         self.0.ref_eq(other.0)
@@ -125,7 +121,7 @@ impl<T: Internable + ?Sized> Interner<T> {
     /// will return [`Interned<T>`] using the same static reference.
     pub fn intern(&self, value: &T) -> Interned<T> {
         {
-            let set = self.0.read().unwrap_or_else(PoisonError::into_inner);
+            let set = self.0.read();
 
             if let Some(value) = set.get(value) {
                 return Interned(*value);
@@ -133,7 +129,7 @@ impl<T: Internable + ?Sized> Interner<T> {
         }
 
         {
-            let mut set = self.0.write().unwrap_or_else(PoisonError::into_inner);
+            let mut set = self.0.write();
 
             if let Some(value) = set.get(value) {
                 Interned(*value)

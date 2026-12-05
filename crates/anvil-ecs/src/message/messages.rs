@@ -1,13 +1,9 @@
 use crate::{
-    change_detection::MaybeLocation,
-    message::{Message, MessageCursor, MessageId, MessageInstance},
+    message::{Message, MessageCursor},
     resource::Resource,
 };
 use alloc::vec::Vec;
-use core::{
-    marker::PhantomData,
-    ops::{Deref, DerefMut},
-};
+use core::ops::{Deref, DerefMut};
 
 /// A message collection that represents the messages that occurred within the last two
 /// [`Messages::update`] calls.
@@ -31,31 +27,6 @@ use core::{
 /// consumers is not critical (although poorly-planned ordering may cause accumulating lag).
 /// If messages are not handled by the end of the frame after they are updated, they will be
 /// dropped silently.
-///
-/// # Details
-///
-/// [`Messages`] is implemented using a variation of a double buffer strategy.
-/// Each call to [`update`](Messages::update) swaps buffers and clears out the oldest one.
-/// - [`MessageReader`]s will read messages from both buffers.
-/// - [`MessageReader`]s that read at least once per update will never drop messages.
-/// - [`MessageReader`]s that read once within two updates might still receive some messages
-/// - [`MessageReader`]s that read after two updates are guaranteed to drop all messages that occurred
-///   before those updates.
-///
-/// The buffers in [`Messages`] will grow indefinitely if [`update`](Messages::update) is never called.
-///
-/// An alternative call pattern would be to call [`update`](Messages::update)
-/// manually across frames to control when messages are cleared.
-/// This complicates consumption and risks ever-expanding memory usage if not cleaned up,
-/// but can be done by adding your message as a resource instead of using
-/// `add_message`.
-///
-/// Example usage.
-/// Example usage standalone.
-///
-/// [`MessageReader`]: super::MessageReader
-/// [`MessageWriter`]: super::MessageWriter
-/// [`message_update_system`]: super::message_update_system
 #[derive(Debug, Resource)]
 pub struct Messages<M: Message> {
     /// Holds the oldest still active messages.
@@ -78,51 +49,30 @@ impl<M: Message> Default for Messages<M> {
 }
 
 impl<M: Message> Messages<M> {
-    /// Writes an `message` to the current message buffer.
+    /// Writes a `message` to the current message buffer.
     /// [`MessageReader`](super::MessageReader)s can then read the message.
-    /// This method returns the [ID](`MessageId`) of the written `message`.
-    #[track_caller]
-    pub fn write(&mut self, message: M) -> MessageId<M> {
-        self.write_with_caller(message, MaybeLocation::caller())
-    }
-
-    pub(crate) fn write_with_caller(&mut self, message: M, caller: MaybeLocation) -> MessageId<M> {
-        let message_id = MessageId {
-            id: self.message_count,
-            caller,
-            _marker: PhantomData,
-        };
-
-        let message_instance = MessageInstance {
-            message_id,
-            message,
-        };
-
-        self.messages_b.push(message_instance);
+    #[inline]
+    pub fn write(&mut self, message: M) {
+        self.messages_b.push(message);
         self.message_count += 1;
-
-        message_id
     }
 
-    /// Writes a list of `messages` all at once, which can later be read by [`MessageReader`](super::MessageReader)s.
-    /// This is more efficient than writing each message individually.
-    /// This method returns the [IDs](`MessageId`) of the written `messages`.
-    #[track_caller]
-    pub fn write_batch(&mut self, messages: impl IntoIterator<Item = M>) -> WriteBatchIds<M> {
-        let last_count = self.message_count;
-
+    /// Writes all `messages` to the current message buffer.
+    #[inline]
+    pub fn write_batch(&mut self, messages: impl IntoIterator<Item = M>) {
         self.extend(messages);
-
-        WriteBatchIds {
-            last_count,
-            message_count: self.message_count,
-            _marker: PhantomData,
-        }
     }
 
-    /// Gets a new [`MessageCursor`]. This will include all messages already in the message buffers.
+    /// A new [`MessageCursor`] that reads every message still in the buffers.
+    #[inline]
     pub fn get_cursor(&self) -> MessageCursor<M> {
         MessageCursor::default()
+    }
+
+    /// Removes all messages, yielding the oldest first.
+    pub fn drain(&mut self) -> impl Iterator<Item = M> + '_ {
+        self.reset_start_message_count();
+        self.messages_a.drain(..).chain(self.messages_b.drain(..))
     }
 
     /// Swaps the message buffers and clears the oldest message buffer. In general, this should be
@@ -165,62 +115,31 @@ impl<M: Message> Messages<M> {
         self.len() == 0
     }
 
-    /// Creates a draining iterator that removes all messages.
-    pub fn drain(&mut self) -> impl Iterator<Item = M> + '_ {
-        self.reset_start_message_count();
-
-        // Drain the oldest messages first, then the newest
-        self.messages_a
-            .drain(..)
-            .chain(self.messages_b.drain(..))
-            .map(|i| i.message)
-    }
-
     /// Iterates over messages that happened since the last "update" call.
     /// WARNING: You probably don't want to use this call. In most cases you should use an
     /// [`MessageReader`]. You should only use this if you know you only need to consume messages
     /// between the last `update()` call and your call to `iter_current_update_messages`.
     /// If messages happen outside that window, they will not be handled. For example, any messages that
     /// happen after this call and before the next `update()` call will be dropped.
-    ///
-    /// [`MessageReader`]: super::MessageReader
     pub fn iter_current_update_messages(&self) -> impl ExactSizeIterator<Item = &M> {
-        self.messages_b.iter().map(|i| &i.message)
+        self.messages_b.iter()
     }
 }
 
 impl<M: Message> Extend<M> for Messages<M> {
-    #[track_caller]
     fn extend<I>(&mut self, iter: I)
     where
         I: IntoIterator<Item = M>,
     {
-        let old_count = self.message_count;
-        let mut message_count = self.message_count;
-        let messages = iter.into_iter().map(|message| {
-            let message_id = MessageId {
-                id: message_count,
-                caller: MaybeLocation::caller(),
-                _marker: PhantomData,
-            };
-            message_count += 1;
-            MessageInstance {
-                message_id,
-                message,
-            }
-        });
-
-        self.messages_b.extend(messages);
-
-        if old_count != message_count {}
-
-        self.message_count = message_count;
+        let before = self.messages_b.len();
+        self.messages_b.extend(iter);
+        self.message_count += self.messages_b.len() - before;
     }
 }
 
 #[derive(Debug)]
 pub(crate) struct MessageSequence<M: Message> {
-    pub(crate) messages: Vec<MessageInstance<M>>,
+    pub(crate) messages: Vec<M>,
     pub(crate) start_message_count: usize,
 }
 
@@ -235,7 +154,7 @@ impl<M: Message> Default for MessageSequence<M> {
 }
 
 impl<M: Message> Deref for MessageSequence<M> {
-    type Target = Vec<MessageInstance<M>>;
+    type Target = Vec<M>;
 
     fn deref(&self) -> &Self::Target {
         &self.messages
@@ -245,43 +164,5 @@ impl<M: Message> Deref for MessageSequence<M> {
 impl<M: Message> DerefMut for MessageSequence<M> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.messages
-    }
-}
-
-/// [`Iterator`] over written [`MessageIds`](`MessageId`) from a batch.
-pub struct WriteBatchIds<M> {
-    last_count: usize,
-    message_count: usize,
-    _marker: PhantomData<M>,
-}
-
-impl<M: Message> Iterator for WriteBatchIds<M> {
-    type Item = MessageId<M>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.last_count >= self.message_count {
-            return None;
-        }
-
-        let result = Some(MessageId {
-            id: self.last_count,
-            caller: MaybeLocation::caller(),
-            _marker: PhantomData,
-        });
-
-        self.last_count += 1;
-
-        result
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        let len = <Self as ExactSizeIterator>::len(self);
-        (len, Some(len))
-    }
-}
-
-impl<M: Message> ExactSizeIterator for WriteBatchIds<M> {
-    fn len(&self) -> usize {
-        self.message_count.saturating_sub(self.last_count)
     }
 }

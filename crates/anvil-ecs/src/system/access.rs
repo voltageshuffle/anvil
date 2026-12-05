@@ -51,19 +51,8 @@ impl SystemAccess {
         }
     }
 
-    /// Returns the conflicts between the system's current access and the
-    /// provided access.
-    ///
-    /// - If the system currently has [`None`] access, it will return an empty
-    ///   [`AccessConflicts`] (i.e. no conflicts).
-    /// - If the system currently has [`Shared`] access, the conflicts between
-    ///   individual components or resources will be returned.
-    /// - If the system currently has [`Exclusive`] access, it will return
-    ///   [`AccessConflicts::All`].
-    ///
-    /// [`None`]: SystemAccess::None
-    /// [`Shared`]: SystemAccess::Shared
-    /// [`Exclusive`]: SystemAccess::Exclusive
+    /// Returns the conflicts between this access and `filtered_access` (none for [`None`](SystemAccess::None),
+    /// [`AccessConflicts::All`] for [`Exclusive`](SystemAccess::Exclusive)).
     pub fn get_conflicts_single(&self, filtered_access: &FilteredAccess) -> AccessConflicts {
         match self {
             SystemAccess::None => AccessConflicts::empty(),
@@ -72,19 +61,7 @@ impl SystemAccess {
         }
     }
 
-    /// Returns the conflicts between the system's current access and another
-    /// system's access.
-    ///
-    /// - If either system has [`None`] access, it will return an empty
-    ///   [`AccessConflicts`] (i.e. no conflicts).
-    /// - If both systems have [`Shared`] access, the conflicts between
-    ///   individual components or resources will be returned.
-    /// - If either system has [`Exclusive`] access, it will return
-    ///   [`AccessConflicts::All`].
-    ///
-    /// [`None`]: SystemAccess::None
-    /// [`Shared`]: SystemAccess::Shared
-    /// [`Exclusive`]: SystemAccess::Exclusive
+    /// Returns the conflicts between this access and another system's access.
     pub fn get_conflicts(&self, other: &Self) -> AccessConflicts {
         match (self, other) {
             (SystemAccess::None, _) | (_, SystemAccess::None) => AccessConflicts::empty(),
@@ -95,25 +72,8 @@ impl SystemAccess {
         }
     }
 
-    /// Marks the system as requiring shared access to the world, which means it
-    /// can run in parallel with other systems that also require shared access,
-    /// as long as they don't require exclusive access to the same components.
-    ///
-    /// The provided type `T` is used for error reporting in case of access conflicts;
-    /// it should be the type of the system parameter that is requesting shared access.
-    ///
-    /// # Panics
-    ///
-    /// If the system already has exclusive access, this method will panic with
-    /// an error message indicating the conflict.
-    ///
-    /// # Examples
-    ///
-    /// ## Only metadata access required
-    ///
-    /// If a system parameter requires access to world metadata but not any
-    /// particular components, you may call this function without modifying the
-    /// returned [`FilteredAccessSet`]:
+    /// Marks the system as requiring shared access to the world and returns its [`FilteredAccessSet`]; `T` names the
+    /// requesting parameter in the panic message if the system already has exclusive access.
     pub fn require_shared_access<T>(&mut self, system_meta: &SystemMeta) -> &mut FilteredAccessSet {
         match self {
             this @ Self::None => {
@@ -133,19 +93,8 @@ impl SystemAccess {
         }
     }
 
-    /// Marks the system as requiring exclusive access to the world, meaning no
-    /// other [`Shared`] or [`Exclusive`] system can run in parallel with it.
-    ///
-    /// The provided type `T` is used for error reporting in case of access conflicts;
-    /// it should be the type of the system parameter that is requesting exclusive access.
-    ///
-    /// # Panics
-    ///
-    /// If the system already has shared or exclusive access, this method will
-    /// panic with an error message indicating the conflict.
-    ///
-    /// [`Shared`]: SystemAccess::Shared
-    /// [`Exclusive`]: SystemAccess::Exclusive
+    /// Marks the system as requiring exclusive access to the world; panics if it already has any access
+    /// (`T` names the requesting parameter).
     pub fn require_exclusive_access<T>(&mut self, system_meta: &SystemMeta) {
         if !matches!(self, Self::None) {
             panic!(
@@ -157,25 +106,7 @@ impl SystemAccess {
         *self = Self::Exclusive;
     }
 
-    /// Attempts to add the provided [`FilteredAccess`] to the system's current access.
-    ///
-    /// - If the system currently has [`None`] access, it will change this access
-    ///   to [`Shared`] and add the provided [`FilteredAccess`].
-    /// - If the system currently has [`Shared`] access, it will check for conflicts
-    ///   with the provided [`FilteredAccess`]. If there are no conflicts, it will
-    ///   add the provided [`FilteredAccess`]. If there are conflicts, it will return
-    ///   an [`AccessConflicts`] error.
-    /// - If the system currently has [`Exclusive`] access, it will error
-    ///   with [`AccessConflicts::All`].
-    ///
-    /// # Errors
-    ///
-    /// If there are conflicts with the system's current access, an
-    /// [`AccessConflicts`] error will be returned.
-    ///
-    /// [`None`]: SystemAccess::None
-    /// [`Shared`]: SystemAccess::Shared
-    /// [`Exclusive`]: SystemAccess::Exclusive
+    /// Adds the [`FilteredAccess`] to the system's access, returning the conflicts with its previous access (if any) as an error.
     pub fn try_add(&mut self, filtered_access: FilteredAccess) -> Result<(), AccessConflicts> {
         let conflicts = self.get_conflicts_single(&filtered_access);
         self.ensure_filtered_access(filtered_access);
