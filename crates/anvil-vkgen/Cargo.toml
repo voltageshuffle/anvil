@@ -1,0 +1,13 @@
+[package]
+name = "anvil-vkgen"
+version.workspace = true
+edition = "2024"
+description = "Generates anvil-vk's Vulkan bindings from vk.xml and a subset file"
+license = "MIT"
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+roxmltree.workspace = true

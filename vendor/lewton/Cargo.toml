@@ -1,0 +1,21 @@
+[package]
+edition = "2015"
+name = "lewton"
+version = "0.10.2"
+authors = ["est31 <MTest31@outlook.com>"]
+description = "Pure Rust vorbis decoder"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/RustAudio/lewton"
+
+# ANVIL-PATCH: no_std + alloc packet-level build. Removed byteorder, ogg, futures,
+# tokio-io, alto and the async_ogg/ogg features; added libm.
+[lib]
+name = "lewton"
+
+[dependencies.libm]
+version = "0.2"
+default-features = false
+
+[dependencies.tinyvec]
+version = "1.0"
+features = ["alloc"]

@@ -1,0 +1,56 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+# The vendored `lewton` is a path dependency of anvil-sound, not a member.
+exclude = ["vendor/lewton"]
+
+[workspace.package]
+version = "0.1.0"
+
+# Every external crate is declared here once, with its default features off; a crate lists the features it needs.
+[workspace.dependencies]
+anyhow = { version = "1.0.104", default-features = false }
+bytemuck = { version = "1", default-features = false, features = ["derive"] }
+foldhash = { version = "0.2", default-features = false }
+# Vectors, matrices and quaternions (`anvil_scene::math`); libm and the integer / f64 types are picked by anvil-scene.
+glam = { version = "0.34", default-features = false }
+hashbrown = { version = "0.17", default-features = false }
+libc = "0.2"
+libm = "0.2"
+log = { version = "0.4", default-features = false, features = ["max_level_debug", "release_max_level_off"] }
+lz4_flex = { version = "0.14.0", default-features = false }
+# Build-time only: LZ4-HC for the shader table (`anvil-shader-build`); the runtime decodes with lz4_flex.
+lz4-sys = "1.11"
+ogg_nrp = { version = "0.3", default-features = false }
+roxmltree = { version = "0.21", default-features = false, features = ["std"] }
+# Build-time only: parses slangc's reflection (`anvil-shader-build`).
+serde_json = { version = "1", default-features = false, features = ["std"] }
+lewton = { path = "vendor/lewton", default-features = false }
+
+[workspace.lints.clippy]
+std_instead_of_core = "warn"
+std_instead_of_alloc = "warn"
+alloc_instead_of_core = "warn"
+let_underscore_future = "warn"
+let_underscore_must_use = "warn"
+unused_result_ok = "warn"
+map_err_ignore = "warn"
+assertions_on_result_states = "warn"
+await_holding_lock = "warn"
+await_holding_refcell_ref = "warn"
+large_futures = "warn"
+mem_forget = "warn"
+undocumented_unsafe_blocks = "warn"
+multiple_unsafe_ops_per_block = "warn"
+unnecessary_safety_doc = "warn"
+unnecessary_safety_comment = "warn"
+invalid_upcast_comparisons = "warn"
+unchecked_time_subtraction = "warn"
+rc_mutex = "warn"
+debug_assert_with_mut_call = "warn"
+iter_not_returning_iterator = "warn"
+expl_impl_clone_on_copy = "warn"
+infallible_try_from = "warn"
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"

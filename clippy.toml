@@ -1,0 +1,16 @@
+allow-panic-in-tests = true
+allow-dbg-in-tests = true
+
+disallowed-types = [
+  { path = "std::collections::HashMap", reason = "SipHash-1-3 is 2-4x slower than foldhash on trusted keys; use the anvil-platform alias (foldhash::fast::FixedState)", replacement = "anvil_platform::collections::HashMap" },
+  { path = "std::collections::HashSet", reason = "SipHash-1-3 is 2-4x slower than foldhash on trusted keys; use the anvil-platform alias (foldhash::fast::FixedState)", replacement = "anvil_platform::collections::HashSet" },
+  { path = "std::sync::Mutex", reason = "std is not linked, and its Mutex poisons (pointless: a panic aborts); use the futex Mutex of anvil-platform", replacement = "anvil_platform::sync::Mutex" },
+  { path = "std::sync::RwLock", reason = "std is not linked, and its RwLock poisons (pointless: a panic aborts); use spin::RwLock", replacement = "spin::RwLock" },
+  { path = "std::hash::DefaultHasher", reason = "std's SipHash is 2-4x slower than foldhash and its algorithm is not version-stable; the engine hashes trusted data with foldhash::fast::FixedState", replacement = "anvil_platform::collections::hasher" },
+  { path = "std::collections::hash_map::DefaultHasher", reason = "std's SipHash is 2-4x slower than foldhash and its algorithm is not version-stable; the engine hashes trusted data with foldhash::fast::FixedState", replacement = "anvil_platform::collections::hasher" },
+  { path = "std::hash::SipHasher", reason = "SipHash is 2-4x slower than foldhash on trusted keys; use the anvil-platform hasher", replacement = "anvil_platform::collections::hasher" },
+  { path = "std::hash::SipHasher13", reason = "SipHash is 2-4x slower than foldhash on trusted keys; use the anvil-platform hasher", replacement = "anvil_platform::collections::hasher" },
+  { path = "std::collections::hash_map::RandomState", reason = "RandomState re-seeds per process (nondeterministic iteration) and uses SipHash; the engine's maps use foldhash::fast::FixedState", replacement = "foldhash::fast::FixedState" },
+  { path = "std::hash::RandomState", reason = "RandomState re-seeds per process (nondeterministic iteration) and uses SipHash; the engine's maps use foldhash::fast::FixedState", replacement = "foldhash::fast::FixedState" },
+  { path = "std::collections::hash_map::Entry", reason = "the engine's maps are hashbrown-backed; take Entry from the alias module so it matches the map type", replacement = "anvil_platform::collections::Entry" },
+]

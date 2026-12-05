@@ -1,0 +1,62 @@
+# Anvil
+
+A `no_std`, data-oriented Rust engine core: platform layer, window, Vulkan 1.3 bindings and render infrastructure, ECS and app stack, sound core. It is a library workspace for games; it names no game.
+
+## Priorities
+1. **Speed.** Between two designs that behave the same, take the faster; if equally fast, the simpler.
+2. **Not generalised.** One game shape; seams only where a cut needs one. No traits, `dyn`, builders or config knobs "for later".
+
+## Performance and data-oriented design
+Speed is the tiebreaker for every design choice, ahead of safety, idiom, generality and API polish.
+- **Data first.** Start from the data: what it is, how many, what reads it, in what order. Then write the loop. Flat `Vec` / arrays / slices, struct-of-arrays where passes touch a few fields, `u32` indices and handles instead of pointers, `Box`, `Rc`, `Arc`, `RefCell` or string-keyed maps. Split hot and cold fields; keep components small; a system walks dense storage linearly and does one job.
+- **Specialise.** Dispatch on enums with tables or `match`, not vtables. A few small purpose-built loops beat one flexible slow one; duplicating a short hot loop is fine. Simplicity comes from small modules and the crate layering, not indirection.
+- **Work once, early.** Resolve names and ids to indices, parse, sort and bake tables at load or on change, never per frame or per entity. No string keys, compares or formatting on a runtime path. Skip what can be skipped: change detection, dirty flags, `run_if`, early-outs, culling.
+- **No allocation on hot paths.** Per-frame, per-entity, per-vertex and per-asset-load code does not allocate, clone, `collect` or `format!`. Borrow and slice; reuse buffers (`Local<Vec>` + `clear()`, scratch arenas, frame bump pools); `with_capacity` when the size is known.
+- **Safety is not a goal.** `unsafe`, `get_unchecked`, `MaybeUninit`, raw pointers, POD byte casts and `*_unchecked` are fine wherever they remove a check, copy, init or branch. Do not add checks or defensive clamps for states that cannot occur: state the invariant in one line and `debug_assert!` it. Validate only where untrusted bytes enter (file parsing, once at load).
+- **Layout and codegen.** Assume x86-64-v3: loops the compiler can vectorise (SoA, branchless selects), `glam` / explicit SIMD where a profile says it pays. Mind cache lines: `#[repr(C)]` and field order for hot structs, alignment for GPU-visible data. `#[inline]` on tiny hot functions, `#[cold]` on slow paths. Use `anvil_platform::collections`, never the default SipHash. Split work over disjoint data with the ECS's parallel executor or `anvil_platform::thread::scope`.
+- **Measure, but do not pessimise.** Take the obvious win without a profile; justify anything non-obvious with a throwaway micro-benchmark on a scaled-down input.
+- **Clippy and style yield to speed.** `#[allow(...)]` a lint that pushes a hot path onto slower code, with a one-line reason.
+
+## Rules
+- **Layering:** `anvil-platform` -> {`anvil-window`, `anvil-vk`, `anvil-scene`, `anvil-sound`}. The ECS stack (`anvil-ptr`, `anvil-utils`, `anvil-base`, `anvil-tasks`, `anvil-ecs-macro-logic`, `anvil-ecs-macros`, `anvil-macro-utils`, `anvil-ecs`, `anvil-appcore`) sits on `anvil-platform`. `anvil-app` uses the ECS stack, `anvil-platform`, `anvil-window` and `anvil-scene`. `anvil-gfx` uses `anvil-platform`, `anvil-window`, `anvil-vk`, `anvil-scene` and `anvil-app`. `anvil-shader-build` (build-dependency) and `anvil-vkgen` (tool) are std and name no engine crate. No cycles; a lower crate never names a higher one.
+- **No std.** Every crate except `anvil-shader-build`, `anvil-vkgen` and build scripts is `#![no_std]` (+ `alloc`), and no feature may link std: OS access (files, paths, env, time, threads, allocator, stderr) goes through `anvil-platform`, scalar float maths through `anvil_platform::math::Float`. `#[cfg(test)] extern crate std;` is fine for unit tests.
+- **Baseline CPU and panics.** Baseline is x86-64-v3 (AVX2, FMA, BMI1/2). The *game* decides the panic strategy; games typically build with `panic = immediate-abort` (no message, no unwinding), so the engine must not rely on panic messages or `catch_unwind`.
+- **The ECS stack is ours.** `anvil-ecs`, `anvil-ecs-macros`, `anvil-ecs-macro-logic`, `anvil-macro-utils`, `anvil-ptr`, `anvil-tasks`, `anvil-base`, `anvil-utils` and `anvil-appcore` are a trimmed fork of upstream Bevy 0.20.1 (Bevy is not a dependency; attribution is in each crate's LICENSE files). They keep only what the engine uses, are `no_std` + alloc, no reflection or serialization, and change freely. Deliberate divergences carry an `ANVIL-PATCH:` comment. `ParamSet<'w, 's, T: SystemParam + 'static>` has that bound on purpose: rustc has a compatibility hack for a crate named `bevy_ecs` that made the bound implied; under another crate name it must be written. Never add Bevy or another third-party ECS crate.
+- **Derives:** `anvil-macro-utils` emits `::anvil_ecs` / `::anvil_appcore` paths, so a crate using the derives depends on those crates directly.
+- **Engine features:** formats, backends and subsystems are cargo features, none on by default, so a game pays only for what it lists: `anvil-sound` (`wav`, `vorbis`, `pipewire`, `alsa`, `wasapi`), `anvil-gfx` (`ui`, `gputime`, `wayland`, `x11`), `anvil-app` (`shell`, `logger`, `wayland`, `x11`), `anvil-window` (`wayland`, `x11`), `anvil-base` (`bytemuck`), `anvil-ecs` (`debug`), `anvil-utils` (`debug`). A new optional capability gets a feature and compiles out without it.
+- **Logging and `{:?}`.** `{:?}` / `{:#?}` only in log, panic and assert text, never in logic, keys, sort keys, names or error messages: use Display or an explicit `name()`, so the code works under `-Zfmt-debug=none`.
+- **No machine-specific paths in tracked files.**
+- **No new tests by default.** Verify with a throwaway check; add a test only when asked.
+
+## Layout
+| Crate | What |
+|---|---|
+| `anvil-platform` | OS primitives (time, threads, sync, dylib, fs, env, heap, math over libm) and hash collections; the base of everything |
+| `anvil-window` | One window on Wayland / X11 / Win32 and its raw input events; libraries opened at run time |
+| `anvil-vk` | Vulkan 1.3 bindings (generated, dependency-free, function-pointer tables) |
+| `anvil-vkgen` | std tool generating `anvil-vk`'s `generated.rs` from `vk.xml` |
+| `anvil-scene` | Scene data: assets, transforms, meshes, images, cameras, lights, skins, visibility; maths and colour |
+| `anvil-sound` | Sound core without ECS: output devices, voice ring, WAV / Vorbis decoding, mixer |
+| `anvil-app` | App helpers (`AddMsg`, `EntityPut`, `InitDefault`), time, state, frame count, input, window handles, window shell |
+| `anvil-gfx` | Generic Vulkan render infrastructure: device, buffers, textures, meshes, pipelines, views, shaders, quad UI |
+| `anvil-shader-build` | Build-script library: Slang -> LZ4 SPIR-V table with layout checks (std) |
+| `anvil-ecs`, `anvil-ecs-macros`, `anvil-ecs-macro-logic`, `anvil-macro-utils`, `anvil-ptr`, `anvil-tasks`, `anvil-base`, `anvil-utils`, `anvil-appcore` | Forked ECS stack (entities, systems, schedules, derives, pointers, task pools, platform shims, utilities, `App` and plugins) |
+| `vendor/lewton` | Patched Ogg Vorbis decoder (path dependency of `anvil-sound`, not a member) |
+
+## Regenerating `anvil-vk`
+`cargo run -p anvil-vkgen -- <vk.xml> crates/anvil-vk/subset.txt > crates/anvil-vk/src/generated.rs`, then `rustfmt --edition 2024 crates/anvil-vk/src/generated.rs`. `vk.xml` is Khronos' registry (any 1.4.x tag of Vulkan-Docs), never tracked; `subset.txt` targets Vulkan `version 1.3` and lists the commands and extensions generated. To use another command, add it to `subset.txt` and regenerate.
+
+## Shaders
+Shaders are Slang compiled at build time by `anvil-shader-build` (see its crate docs: `slangc` 2026.18+ via `$SLANGC` or `PATH`). `anvil-gfx` compiles its own `ui` shader and publishes its library directory.
+
+## Using it from a game
+- Check the repository out inside the game (a git submodule is the intended way) and declare the crates once as path workspace dependencies with `default-features = false`, listing the features needed: `anvil-gfx = { path = "engine/crates/anvil-gfx", default-features = false, features = ["ui", "wayland"] }`. Exclude the checkout from the game workspace (`exclude = ["engine"]`): it is its own workspace. Cargo cannot fetch git dependencies from a sha256 repository, so a plain git dependency does not work for this repository. A crate using `anvil-sound` gets `lewton` through it and needs nothing extra.
+- ECS derive crates are reached through `anvil-ecs`; a crate using derives depends on `anvil-ecs` / `anvil-appcore` directly.
+- `anvil-shader-build` is a `[build-dependencies]` entry. `anvil-gfx` declares cargo `links` and publishes its Slang library directory as `DEP_ANVIL_GFX_SHADERS` to its direct dependents' build scripts.
+- The engine is edited in place in the game checkout (`engine/` is a normal git repository): commit and push the engine first, then commit the game with the new submodule pointer.
+
+## Checks
+- `cargo check --workspace --all-targets --all-features`
+- `cargo clippy --workspace --all-targets --all-features` stays clean.
+- `cargo test --workspace --all-features`
+- `anvil-window` needs `wayland` or `x11` on Unix by design, so plain `--workspace` without features fails.

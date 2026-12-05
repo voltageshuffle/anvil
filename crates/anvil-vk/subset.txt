@@ -1,0 +1,137 @@
+# What anvil-vkgen generates into src/generated.rs .
+# Regenerate: cargo run -p anvil-vkgen -- <vk.xml> crates/anvil-vk/subset.txt > crates/anvil-vk/src/generated.rs, then rustfmt --edition 2024
+version 1.3
+
+extension VK_KHR_surface
+extension VK_KHR_swapchain
+extension? VK_KHR_wayland_surface
+extension? VK_KHR_xcb_surface
+extension? VK_KHR_win32_surface
+extension? VK_EXT_debug_utils
+extension? VK_EXT_memory_priority
+extension? VK_EXT_pageable_device_local_memory
+
+# Global
+command vkCreateInstance
+command vkEnumerateInstanceExtensionProperties
+command vkEnumerateInstanceLayerProperties
+command vkEnumerateInstanceVersion
+
+# Instance
+command vkDestroyInstance
+command vkEnumeratePhysicalDevices
+command vkGetPhysicalDeviceProperties2
+command vkGetPhysicalDeviceFeatures2
+command vkGetPhysicalDeviceQueueFamilyProperties
+command vkGetPhysicalDeviceMemoryProperties
+command vkGetPhysicalDeviceFormatProperties
+command vkEnumerateDeviceExtensionProperties
+command vkCreateDevice
+command vkGetDeviceProcAddr
+command vkDestroySurfaceKHR
+command vkGetPhysicalDeviceSurfaceSupportKHR
+command vkGetPhysicalDeviceSurfaceCapabilitiesKHR
+command vkGetPhysicalDeviceSurfaceFormatsKHR
+command vkGetPhysicalDeviceSurfacePresentModesKHR
+command vkCreateWaylandSurfaceKHR
+command vkCreateXcbSurfaceKHR
+command vkCreateWin32SurfaceKHR
+command vkCreateDebugUtilsMessengerEXT
+command vkDestroyDebugUtilsMessengerEXT
+
+# Device: lifetime
+command vkDestroyDevice
+command vkGetDeviceQueue
+command vkDeviceWaitIdle
+command vkQueueSubmit2
+command vkQueueWaitIdle
+
+# Device: memory
+command vkAllocateMemory
+command vkFreeMemory
+command vkMapMemory
+command vkUnmapMemory
+
+# Device: buffers and images
+command vkCreateBuffer
+command vkDestroyBuffer
+command vkGetBufferMemoryRequirements2
+command vkBindBufferMemory
+command vkGetBufferDeviceAddress
+command vkCreateImage
+command vkDestroyImage
+command vkGetImageMemoryRequirements2
+command vkBindImageMemory
+command vkCreateImageView
+command vkDestroyImageView
+command vkCreateSampler
+command vkDestroySampler
+
+# Device: shaders and pipelines
+command vkCreateShaderModule
+command vkDestroyShaderModule
+command vkCreatePipelineLayout
+command vkDestroyPipelineLayout
+command vkCreateGraphicsPipelines
+command vkDestroyPipeline
+
+# Device: descriptors
+command vkCreateDescriptorSetLayout
+command vkDestroyDescriptorSetLayout
+command vkCreateDescriptorPool
+command vkDestroyDescriptorPool
+command vkAllocateDescriptorSets
+command vkFreeDescriptorSets
+command vkUpdateDescriptorSets
+
+# Device: command buffers
+command vkCreateCommandPool
+command vkDestroyCommandPool
+command vkResetCommandPool
+command vkAllocateCommandBuffers
+command vkBeginCommandBuffer
+command vkEndCommandBuffer
+
+# Device: sync and queries
+command vkCreateFence
+command vkDestroyFence
+command vkWaitForFences
+command vkResetFences
+command vkCreateSemaphore
+command vkDestroySemaphore
+command vkCreateQueryPool
+command vkDestroyQueryPool
+command vkGetQueryPoolResults
+
+# Device: recording
+command vkCmdResetQueryPool
+command vkCmdWriteTimestamp2
+command vkCmdBeginRendering
+command vkCmdEndRendering
+command vkCmdPipelineBarrier2
+command vkCmdBindPipeline
+command vkCmdBindDescriptorSets
+command vkCmdBindVertexBuffers
+command vkCmdBindIndexBuffer
+command vkCmdSetViewport
+command vkCmdSetScissor
+command vkCmdDraw
+command vkCmdDrawIndexed
+command vkCmdPushConstants
+command vkCmdCopyBuffer2
+command vkCmdCopyBufferToImage2
+command vkCmdCopyImage2
+command vkCmdCopyImageToBuffer2
+command vkCmdClearColorImage
+command vkCmdClearDepthStencilImage
+command vkSetDeviceMemoryPriorityEXT
+
+# Device: swapchain
+command vkCreateSwapchainKHR
+command vkDestroySwapchainKHR
+command vkGetSwapchainImagesKHR
+command vkAcquireNextImageKHR
+command vkQueuePresentKHR
+
+# Device: debug names
+command vkSetDebugUtilsObjectNameEXT

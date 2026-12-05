@@ -1,0 +1,136 @@
+use alloc::vec::Vec;
+
+use crate::math::Affine3A;
+use anvil_appcore::{App, Plugin, PostStartup, PostUpdate};
+use anvil_ecs::prelude::*;
+use anvil_platform::sync::PerThread;
+
+use super::{GlobalTransform, StaticTransform, Transform};
+
+#[derive(SystemSet, Clone, Debug, Eq, Hash, PartialEq)]
+pub enum TransformSystems {
+    Propagate,
+}
+
+/// Runs the propagation in `PostStartup` (the first frame starts placed) and `PostUpdate`, in
+/// [`TransformSystems::Propagate`].
+#[derive(Default)]
+pub struct TransformPlugin;
+
+impl Plugin for TransformPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(PostStartup, propagate.in_set(TransformSystems::Propagate))
+            .add_systems(PostUpdate, propagate.in_set(TransformSystems::Propagate));
+    }
+}
+
+type Nodes<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Ref<'static, Transform>,
+        &'static mut GlobalTransform,
+        Option<Ref<'static, ChildOf>>,
+        Has<StaticTransform>,
+    ),
+>;
+
+/// Places every entity whose [`Transform`] or `ChildOf` changed since the last run, and what hangs below it.
+///
+/// One parallel scan finds the changed entities (plus those that lost their `ChildOf`). Each is placed from its
+/// parent's current [`GlobalTransform`] (a root from its own [`Transform`]) and its whole subtree after it, unless
+/// an ancestor changed too: that ancestor's subtree pass covers it. An entity below an ancestor without a
+/// [`Transform`] or [`GlobalTransform`] is never placed. Entities that did not change and have no changed
+/// ancestor cost nothing beyond the scan, so a level's static scenery under one root is not visited; entities
+/// marked [`StaticTransform`] are not in the scan at all.
+fn propagate(
+    scan: Query<
+        Entity,
+        (
+            With<Transform>,
+            Without<StaticTransform>,
+            Or<(Changed<Transform>, Changed<ChildOf>)>,
+        ),
+    >,
+    mut orphaned: RemovedComponents<ChildOf>,
+    mut nodes: Nodes,
+    children: Query<&Children>,
+    mut dirty: Local<Vec<Entity>>,
+    mut found: Local<PerThread<Vec<Entity>>>,
+) {
+    dirty.clear();
+    let shared = &*found;
+    scan.par_iter()
+        .for_each(|entity| shared.scope(|local| local.push(entity)));
+    for local in found.iter_mut() {
+        dirty.extend_from_slice(local);
+        local.clear();
+    }
+    dirty.extend(orphaned.read());
+    for &entity in dirty.iter() {
+        place(&mut nodes, &children, entity);
+    }
+}
+
+/// Places `entity` if it is the topmost changed entity of its chain, then everything below it.
+fn place(nodes: &mut Nodes, children: &Query<&Children>, entity: Entity) {
+    let Ok((_, _, parent, _)) = nodes.get(entity) else {
+        return;
+    };
+    let above = match parent.map(|p| p.parent()) {
+        Some(parent) => match settled_world(nodes, parent) {
+            Some(world) => Some(world),
+            None => return,
+        },
+        None => None,
+    };
+    let Ok((transform, mut global, _, _)) = nodes.get_mut(entity) else {
+        return;
+    };
+    let local = transform.compute_affine();
+    let world = above.map_or(local, |above| above * local);
+    *global = GlobalTransform::from(world);
+    descend(nodes, children, entity, world);
+}
+
+/// The world transform of `parent`, if it is up to date: the chain from it to its root has [`Transform`]s and
+/// [`GlobalTransform`]s all through and nothing in it changed (a changed link is placed by its own scan entry,
+/// which places the whole subtree under it). A [`StaticTransform`] link is up to date as it stands, with the chain
+/// above it.
+fn settled_world(nodes: &Nodes, parent: Entity) -> Option<Affine3A> {
+    let mut world = None;
+    let mut link = parent;
+    loop {
+        let (transform, global, up, fixed) = nodes.get(link).ok()?;
+        if world.is_none() {
+            world = Some(global.affine());
+        }
+        if fixed {
+            return world;
+        }
+        if transform.is_changed() || up.as_ref().is_some_and(|up| up.is_changed()) {
+            return None;
+        }
+        match up {
+            Some(up) => link = up.parent(),
+            None => return world,
+        }
+    }
+}
+
+/// Recomputes the [`GlobalTransform`] of every descendant of `entity` that has a [`Transform`], from `world`.
+/// Children without a [`Transform`] (skeleton joints) are left alone, with their subtrees.
+fn descend(nodes: &mut Nodes, children: &Query<&Children>, entity: Entity, world: Affine3A) {
+    let Ok(kids) = children.get(entity) else {
+        return;
+    };
+    let kids: &[Entity] = kids;
+    for &kid in kids {
+        let Ok((transform, mut global, _, _)) = nodes.get_mut(kid) else {
+            continue;
+        };
+        let world = world * transform.compute_affine();
+        *global = GlobalTransform::from(world);
+        descend(nodes, children, kid, world);
+    }
+}

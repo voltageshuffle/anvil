@@ -1,0 +1,27 @@
+lints.workspace = true
+
+[package]
+name = "anvil-app"
+version.workspace = true
+edition = "2024"
+description = "The engine's app basics over the engine's ECS and app crates: message helpers, clock, states, input messages, window handles and the window shell"
+license = "MIT"
+
+[features]
+# The window shell (`shell`: app runner, key table, cursor) over anvil-window.
+shell = []
+# The dev stderr logger (`shell::logger`).
+logger = ["shell"]
+# Linux window backends (see anvil-window); Unix needs at least one.
+wayland = ["anvil-window/wayland"]
+x11 = ["anvil-window/x11"]
+
+[dependencies]
+anvil-appcore = { path = "../anvil-appcore" }
+anvil-ecs = { path = "../anvil-ecs" }
+anvil-base = { path = "../anvil-base" }
+anvil-utils = { path = "../anvil-utils" }
+anvil-platform = { path = "../anvil-platform" }
+anvil-scene = { path = "../anvil-scene" }
+anvil-window = { path = "../anvil-window" }
+log.workspace = true

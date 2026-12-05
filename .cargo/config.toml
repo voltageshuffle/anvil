@@ -1,0 +1,9 @@
+# The baseline is x86-64-v3 (AVX2, FMA, BMI1/2, LZCNT, MOVBE: Intel Haswell 2013+, AMD Excavator 2015 / Zen 2017+).
+# `RUSTFLAGS` replaces these: a game's own release build repeats the flag.
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-Ctarget-cpu=x86-64-v3"]
+
+# rust-lld ships in the rustup sysroot and links far faster than MSVC's link.exe.
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld.exe"
+rustflags = ["-Ctarget-cpu=x86-64-v3"]

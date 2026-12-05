@@ -1,0 +1,19 @@
+lints.workspace = true
+
+[package]
+name = "anvil-window"
+version.workspace = true
+edition = "2024"
+description = "Window layer: one window on Wayland, X11 or Win32, its input events, monitors and cursors"
+license = "MIT"
+
+[features]
+# Linux backends: libwayland-client / libxcb, opened at run time. Unix needs at least one.
+wayland = []
+x11 = []
+
+[dependencies]
+anvil-platform = { path = "../anvil-platform" }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
