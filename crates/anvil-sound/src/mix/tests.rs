@@ -145,7 +145,7 @@ fn pcm_stream_and_live_voices_sound_alike() {
                         if ended.is_none() && ctl.finished() {
                             ended = Some(b);
                         }
-                        // The game thread's side: a looped stream needs its next pass built after each seam.
+                        // The update thread's side: a looped stream needs its next pass built after each seam.
                         if let Some(s) = &spare {
                             s.refill();
                         }

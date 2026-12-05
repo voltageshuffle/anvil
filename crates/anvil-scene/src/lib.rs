@@ -2,7 +2,7 @@
 //! cameras ([`camera`]), lights ([`light`]), skinning ([`skin`]), visibility and culling volumes ([`visibility`],
 //! [`primitives`]), plus the maths and colour types every crate shares ([`math`], [`color`]).
 //!
-//! Assumes what the game does: one fixed vertex layout and triangle lists, 2D / array / cube textures with a linear
+//! Assumes: one fixed vertex layout and triangle lists, 2D / array / cube textures with a linear
 //! sampler, one reverse-Z perspective camera, point lights as data. Each module's doc states its assumptions.
 //! [`ScenePlugin`] registers the assets and the systems that keep the derived components current; everything a
 //! drawer needs to cull itself (frusta, boxes, visibility) is a plain component. A leaf crate: it names no

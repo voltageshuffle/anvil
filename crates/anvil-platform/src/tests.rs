@@ -32,7 +32,7 @@ fn close(a: f64, b: f64, tol: f64) -> bool {
     (a - b).abs() <= tol * (1.0 + b.abs())
 }
 
-/// `Float::m(x)` (hardware instructions, polynomial approximations, `libm`) against std's inherent `x.m()` (the C
+/// `Float::m(x)` (hardware instructions, polynomial approximations) against std's inherent `x.m()` (the C
 /// library) for every method named, to the tolerance given: exact for the hardware-exact methods, `1e-5` relative for
 /// the `f32` approximations (their documented bounds are 6e-8 to 4e-7).
 macro_rules! unary {
@@ -69,12 +69,8 @@ macro_rules! float_suite {
     ($fails:ident, $t:ty, $tol:expr, $xs:expr) => {{
         // Correctly rounded (or exact) operations must match to the bit, including the sign of zero.
         unary!($fails, $t, 0.0, $xs; sqrt floor ceil round round_ties_even trunc fract);
-        // `cbrt` of a perfect cube and `powi` are exact too, below.
-        unary!($fails, $t, $tol, $xs; cbrt sin cos tan asin acos atan sinh cosh tanh asinh atanh exp exp2 exp_m1 ln ln_1p
-            log2 log10);
-        // `acosh` below its domain is checked on its own (`acosh_of_f32_below_the_domain_is_nan`).
-        let in_domain: Vec<$t> = $xs.iter().copied().filter(|x| (x.is_nan() || *x >= -1.0)).collect();
-        unary!($fails, $t, $tol, in_domain; acosh);
+        // `powi` is exact too, below.
+        unary!($fails, $t, $tol, $xs; sin cos tan asin acos atan exp exp2 ln log2);
         binary!($fails, $t, $tol, $xs; atan2 hypot powf log);
         binary!($fails, $t, 0.0, $xs; rem_euclid div_euclid);
         for &x in $xs.iter() {
@@ -102,7 +98,7 @@ macro_rules! float_suite {
     }};
 }
 
-/// The `Float` fast paths and `libm` forwards: a swapped name in a forward list, a polynomial that is off in a
+/// The `Float` fast paths: a swapped name, a polynomial that is off in a
 /// quadrant or range, or a hand-written method
 /// (`powi`, `rem_euclid`, `div_euclid`, `fract`, `log`) that differs from std at NaN / infinity / negative zero /
 /// ties / huge arguments, would show here. (Where std is linked its inherent methods win, so `Float::m(x)`
@@ -155,7 +151,7 @@ fn float_shim_matches_the_c_library_at_the_edges() {
     let mut fails: Vec<String> = Vec::new();
     float_suite!(fails, f64, 1e-12, xs64);
     let xs32: [f32; 44] = [
-        // mid-range values that take the fast paths (the rest mostly hit the `libm` fallbacks)
+        // mid-range values that take the fast paths (the rest mostly hit the cold fallbacks)
         0.3,
         0.77,
         7.7,
@@ -614,25 +610,5 @@ fn remove_dir_all_stays_inside_the_tree() {
     assert!(
         result.is_ok() && !fs::exists(&t.at("tree")),
         "the tree itself was not removed"
-    );
-}
-
-/// `x < 1` is a domain error: NaN, as the C library gives.
-#[test]
-fn acosh_of_f32_below_the_domain_is_nan() {
-    let mut wrong = Vec::new();
-    let mut x = -1.0f32;
-    while x > -5000.0 {
-        if !Float::acosh(black_box(x)).is_nan() {
-            wrong.push(x);
-        }
-        x -= 0.37;
-    }
-    assert!(
-        wrong.is_empty(),
-        "{} inputs gave a number, the first {}: acosh = {}",
-        wrong.len(),
-        wrong[0],
-        Float::acosh(wrong[0])
     );
 }

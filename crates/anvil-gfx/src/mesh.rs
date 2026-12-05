@@ -29,7 +29,8 @@ use super::pack;
 /// normals and tangents are rounded to 16-bit snorm (abs error <= 1/65534 per component, exact for 0 and +-1; a
 /// non-unit normal is clamped to [-1, 1] per component), colors to half floats (relative error <= 2^-11, range up
 /// to 65504), joint weights to 16-bit unorm (abs error <= 1/131070 per weight, so a weight sum is within 3e-5 of
-/// 1; weights outside [0, 1] clamp). Positions and uvs stay `f32`.
+/// 1, and the packed lanes of a normalized tuple sum to exactly 65535, see [`pack::weights16x4`]; weights outside [0, 1]
+/// clamp). Positions and uvs stay `f32`.
 pub const VERTEX_STRIDE: u64 = 68;
 
 /// One packed vertex, the layout [`vertex_layout`] describes.
@@ -68,7 +69,10 @@ fn pack_vertices(mesh: &Mesh, out: &mut Vec<Vertex>) {
             .get(i)
             .map_or(TANGENT, |&t| pack::snorm16x4(t));
         let color = mesh.colors.get(i).map_or(COLOR, |&c| pack::f16x4(c));
-        let weights = mesh.weights.get(i).map_or(WEIGHTS, |&w| pack::unorm16x4(w));
+        let weights = mesh
+            .weights
+            .get(i)
+            .map_or(WEIGHTS, |&w| pack::weights16x4(w));
         d.write(Vertex {
             position: *p,
             normal,

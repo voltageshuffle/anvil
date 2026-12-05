@@ -20,10 +20,9 @@ This vendored build is `no_std` + `alloc` and only offers the per-packet API
 of the `audio` and `header` modules. Demux the Ogg container yourself.
 */
 
-// ANVIL-PATCH: no_std; byteorder/ogg/futures/tokio-io removed, libm added.
+// ANVIL-PATCH: no_std; byteorder/ogg/futures/tokio-io removed.
 extern crate alloc;
 extern crate anvil_platform;
-extern crate libm;
 extern crate tinyvec;
 
 // ANVIL-PATCH: std float methods over `anvil_platform::math::Float` (hardware sqrt / floor, polynomial sin / cos /

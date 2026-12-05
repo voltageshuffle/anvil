@@ -314,7 +314,7 @@ fn damaged_vorbis_packets_end_the_stream_without_panicking() {
 /// An identification header may claim up to 255 channels and 8192-sample blocks, and a residue of type 2 decodes all
 /// channels as one vector of `blocksize * channels` values. Eight channels at the largest block size make 65536 of
 /// them: a perfectly valid stream that must decode, not overflow the `u16` lewton multiplies them in (a panic in
-/// debug builds, an out-of-bounds slice in release ones: the game aborts on a file it should have played).
+/// debug builds, an out-of-bounds slice in release ones: the process aborts on a file it should have played).
 #[test]
 fn eight_channels_at_the_largest_block_size_decode() {
     let shape = Shape {

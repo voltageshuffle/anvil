@@ -9,6 +9,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use crate::math::{Affine3A, Mat4, Vec3A};
+use anvil_ecs::batching::BatchingStrategy;
 use anvil_ecs::prelude::*;
 
 use crate::assets::{Assets, Handle};
@@ -73,6 +74,7 @@ pub(crate) fn update_skinned_bounds(
 ) {
     skinned
         .par_iter_mut()
+        .batching_strategy(BatchingStrategy::new().min_batch_size(32))
         .for_each(|(mut aabb, mesh, skin, world_from_entity)| {
             let (Some(mesh), Some(ibp)) =
                 (meshes.get(&mesh.0), bindposes.get(&skin.inverse_bindposes))

@@ -357,6 +357,7 @@ impl UiFrame {
             _pad: 0,
         };
         let mut pushed = false;
+        let mut last_scissor: Option<[u32; 4]> = None;
         for batch in &self.batches {
             // A masked quad whose mask texture is missing is not drawn.
             let Some(mask) = batch.mask else { continue };
@@ -387,7 +388,11 @@ impl UiFrame {
             let y = c.min.y.max(0.0).min(viewport[1]) as u32;
             let w = (c.width().max(0.0) as u32).min(viewport[0] as u32 - x);
             let h = (c.height().max(0.0) as u32).min(viewport[1] as u32 - y);
-            pass.set_scissor_rect(x, y, w.max(1), h.max(1));
+            let r = [x, y, w.max(1), h.max(1)];
+            if last_scissor != Some(r) {
+                pass.set_scissor_rect(r[0], r[1], r[2], r[3]);
+                last_scissor = Some(r);
+            }
             pass.draw_indexed(batch.range.clone(), 0, 0..1);
         }
     }

@@ -18,7 +18,7 @@
 //! move / resize loop keeps updating through `Event::ModalTick`. The loop ends on `AppExit`; the world is cleared
 //! before the window drops, so the renderer's surface never outlives it.
 //!
-//! Note: no touch, gestures, IME, file drops, theme, cursor grab or multi-window support: the game uses none.
+//! Note: not supported: touch, gestures, IME, file drops, theme, cursor grab, multi-window.
 mod cursor;
 mod keys;
 #[cfg(feature = "logger")]
@@ -67,7 +67,7 @@ impl Plugin for ShellPlugin {
     }
 }
 
-/// A close request lets the update that read it and the next one finish (the game saves on close), then exits.
+/// A close request lets the update that read it and the next one finish (so the game can react), then exits.
 fn exit_after_close(
     mut requests: MessageReader<WindowCloseRequested>,
     mut closing: Local<bool>,

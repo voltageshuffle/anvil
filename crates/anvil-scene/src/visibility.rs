@@ -12,6 +12,7 @@
 
 use alloc::vec::Vec;
 
+use anvil_ecs::batching::BatchingStrategy;
 use anvil_ecs::prelude::*;
 use anvil_platform::collections::HashSet;
 
@@ -248,6 +249,7 @@ pub(crate) fn check_view_visibility(
     ));
     let views = &views[..];
     seen.par_iter_mut()
+        .batching_strategy(BatchingStrategy::new().min_batch_size(1024))
         .for_each(|(inherited, mut view, layers, aabb, gt, unculled)| {
             let layers = layers.copied().unwrap_or_default();
             let affine = gt.affine();

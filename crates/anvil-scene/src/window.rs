@@ -1,4 +1,4 @@
-//! The one window the game has: its state ([`Window`]), the monitors ([`Monitors`]) and the window messages.
+//! The one window: its state ([`Window`]), the monitors ([`Monitors`]) and the window messages.
 //!
 //! The window shell (`anvil_app::shell`) owns the OS window. It writes the size, scale factor, focus and pointer
 //! position into [`Window`] from the OS events, and after every update applies what the game changed (title,
@@ -30,7 +30,7 @@ pub enum PresentMode {
 #[derive(Resource)]
 pub struct Window {
     pub title: String,
-    /// The application id the window layer registers the window under (see `anvil_window::Config::app_id`).
+    /// The app id the window layer registers the window under (see `anvil_window::Config::app_id`).
     pub app_id: &'static str,
     pub mode: WindowMode,
     pub present_mode: PresentMode,

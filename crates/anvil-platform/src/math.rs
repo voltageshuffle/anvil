@@ -1,50 +1,65 @@
 //! Scalar float maths without std: the methods std adds to `f32` / `f64` (`sin`, `sqrt`, `floor`, `powf`, ...),
 //! as a trait, tuned for speed on the x86-64-v3 baseline. **Results are not bit-identical across platforms or to std
-//! (determinism is not a goal)**: where a hardware instruction or a short polynomial beats `libm`, it is used.
+//! (determinism is not a goal)**: where a hardware instruction or a short polynomial is faster, it is used.
 //!
 //! Bring [`Float`] into scope (`use anvil_platform::math::Float as _;`) and call sites stay `x.sin()`. Where std is
 //! linked (unit tests), std's inherent method wins, which is harmless. Methods `core` already has (`abs`, `min`,
 //! `max`, `clamp`, `signum`, `copysign`, `to_radians`, ...) are not repeated.
 //!
 //! # What is used
-//! - **Hardware, exact** (`f32` and `f64`): `sqrt` (`sqrtss` / `sqrtsd`), `floor`, `ceil`, `trunc`,
-//!   `round_ties_even` (SSE4.1 `roundss` / `roundsd`), `round` (`trunc(x + copysign(nextbelow(0.5), x))`), `fract`,
-//!   `mul_add` (one FMA instruction; `libm::fmaf` probes the CPU on every call), and the `%` inside `rem_euclid` /
-//!   `div_euclid` (one division and one FMA, bit-identical to `fmod`, for quotients below 2^22 / 2^51).
-//! - **`f32` approximations**, FMA-evaluated minimax polynomials with Cody-Waite range reduction, each about 1.5-4 times
-//!   faster than `libm` (`powf` 5x). Error bounds, measured against `f64` over dense samples:
+//! Error is in ulps of the result type, measured against 200-bit mpmath references on 20 000 samples per domain
+//! (glibc, std's `f32::sin` and the like, measured the same way: its worst case is 0.50-0.56 ulp for `f32`,
+//! 0.50-0.52 for `f64`). Every method below is faster than glibc in an array loop on the x86-64-v3 baseline;
+//! `sqrt`, `mul_add` and the rounding family are single instructions and tie.
+//! - **Hardware, exact** (`f32` and `f64`): `sqrt`, `floor`, `ceil`, `trunc`, `round_ties_even`, `round`, `fract`
+//!   (`core`'s float maths, which LLVM turns into `roundps` / `roundpd` over a whole vector in a loop and into
+//!   `roundss` / `roundsd` for a lone call), `mul_add` (one FMA). `rem_euclid` / `div_euclid` use one division and
+//!   one FMA, with std's result, for quotients below 2^22 / 2^51; larger ones use an exact integer long division.
+//! - **`f32`**: `exp`, `exp2`, `ln`, `log2`, `log`, `powf` evaluate 128-entry table kernels in `f64` and round once;
+//!   `sin`, `cos`, `sin_cos`, `tan`, `asin`, `acos`, `atan`, `atan2` evaluate `f64` polynomials after an `f64`
+//!   reduction (Payne-Hanek in `f64` arithmetic beyond `|x| >= 1e5`) and round once; `hypot` is a plain `f64` square
+//!   root. Maximum error, ours (glibc in brackets):
 //!
-//!   | method | error | range / fallback |
-//!   |---|---|---|
-//!   | `sin`, `cos`, `sin_cos` | abs <= 1.5e-7 (2 ulp) | `\|x\| < 1e5`, else `libm` |
-//!   | `tan` | rel <= 3.5e-7 (4 ulp) | `\|x\| < 1e5`, else `libm` |
-//!   | `atan` | abs <= 2e-7 | all |
-//!   | `atan2` | abs <= 4e-7 | finite, not both zero; else `libm` |
-//!   | `asin` | rel <= 3.5e-7 | all (NaN outside `[-1, 1]`) |
-//!   | `acos` | abs <= 4e-7 | all (NaN outside `[-1, 1]`) |
-//!   | `exp`, `exp2` | rel <= 1e-7 | `\|x\| < 86` / `125`, else `libm` |
-//!   | `ln`, `log2` | rel <= 2e-7 / 3e-7 | positive normal, else `libm` |
-//!   | `log` | rel <= 5e-7 | as `ln` |
-//!   | `powf` | rel <= 1e-7 | finite positive base, finite exponent, else `libm` |
-//!   | `hypot` | rel <= 6e-8 | all |
+//!   | method | error (ulp) |
+//!   |---|---|
+//!   | `sin`, `cos` | 0.500 (0.56) |
+//!   | `tan` | 0.501 (0.50) |
+//!   | `asin`, `acos`, `atan`, `atan2`, `hypot` | 0.500 (0.50) |
+//!   | `exp`, `exp2` | 0.52 (0.50) |
+//!   | `ln`, `log2`, `log` | 0.500 (0.76, 0.55, 2.2) |
+//!   | `powf` | 0.515 (0.50) |
 //!
-//!   `libm` itself is accurate to 1 ulp or better, so every approximation above is a precision trade for speed.
-//!   Everything outside the stated range, and every special value (NaN, infinities, zeros, negative bases), is
-//!   computed by `libm`, so edge cases agree with std.
-//! - **`libm`, unchanged**: all `f64` transcendentals (`sin`, `exp`, `powf`, ...), and the rarely used `f32` `cbrt`,
-//!   `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh`, `exp_m1`, `ln_1p`, `log10` (exact for powers of ten, which
-//!   an approximation would not be).
+//!   Special values (NaN, infinities, zeros, negative bases, overflow and subnormal results) go to the `f64`
+//!   functions below and agree with std.
+//! - **`f64`** (`math/double.rs`): FMA kernels with tables (fdlibm-derived coefficients for the trig and inverse
+//!   functions, glibc-style table logarithm and exponential with correction terms, Payne-Hanek reduction for
+//!   `|x| >= 1e6`); special values match std. Maximum error, ours (glibc in brackets):
+//!
+//!   | method | error (ulp) |
+//!   |---|---|
+//!   | `sin`, `cos` | 0.54 (0.51) |
+//!   | `tan` | 0.52 (0.52) |
+//!   | `asin`, `acos` | 0.53 (0.51) |
+//!   | `atan`, `atan2` | 0.50 (0.505) |
+//!   | `exp`, `exp2` | 0.51 (0.505) |
+//!   | `ln`, `log2` | 0.50 (0.50) |
+//!   | `log` | 2.1 (2.1): `ln x / ln base` |
+//!   | `powf` | 0.51 (0.50) |
+//!   | `hypot` | 0.50 (0.52), no intermediate overflow or underflow |
+//!
+//!   Not provided (the engine does not use them): `cbrt`, the hyperbolic functions and their inverses, `exp_m1`,
+//!   `ln_1p`, `log10`.
 //!
 //! Invariant: the build targets x86-64-v3 (AVX2, FMA, SSE4.1), which `.cargo/config.toml` sets. The intrinsics are
 //! called without runtime detection (a build without the flag still runs here, but calls them out of line and is
 //! slower; another architecture does not compile).
 
+mod double;
 mod fast;
 
 /// The std-only methods of `f32` and `f64`, with std's names and signatures.
 pub trait Float: Copy {
     fn sqrt(self) -> Self;
-    fn cbrt(self) -> Self;
     fn sin(self) -> Self;
     fn cos(self) -> Self;
     fn tan(self) -> Self;
@@ -53,19 +68,10 @@ pub trait Float: Copy {
     fn atan(self) -> Self;
     fn atan2(self, x: Self) -> Self;
     fn sin_cos(self) -> (Self, Self);
-    fn sinh(self) -> Self;
-    fn cosh(self) -> Self;
-    fn tanh(self) -> Self;
-    fn asinh(self) -> Self;
-    fn acosh(self) -> Self;
-    fn atanh(self) -> Self;
     fn exp(self) -> Self;
     fn exp2(self) -> Self;
-    fn exp_m1(self) -> Self;
     fn ln(self) -> Self;
-    fn ln_1p(self) -> Self;
     fn log2(self) -> Self;
-    fn log10(self) -> Self;
     fn log(self, base: Self) -> Self;
     fn powf(self, n: Self) -> Self;
     fn powi(self, n: i32) -> Self;
@@ -81,19 +87,9 @@ pub trait Float: Copy {
     fn div_euclid(self, rhs: Self) -> Self;
 }
 
-/// Trait methods that forward to one `libm` function: `name(args) = libm_name`.
-macro_rules! libm_fns {
-    ($($name:ident($($arg:ident),*) = $libm:ident;)*) => {$(
-        #[inline]
-        fn $name(self $(, $arg: Self)*) -> Self {
-            libm::$libm(self $(, $arg)*)
-        }
-    )*};
-}
-
 /// Trait methods that are the same code for both float types, given the type's `trunc`.
 macro_rules! shared_fns {
-    ($t:ty, $trunc:path, $fmod:path) => {
+    ($t:ty, $trunc:path, $fmod:path, $fma:path, $limit:expr) => {
         #[inline]
         fn powi(self, n: i32) -> Self {
             let mut base = self;
@@ -119,36 +115,37 @@ macro_rules! shared_fns {
         }
         #[inline]
         fn div_euclid(self, rhs: Self) -> Self {
-            let q = $trunc(self / rhs);
-            if $fmod(self, rhs) < 0.0 {
-                return if rhs > 0.0 { q - 1.0 } else { q + 1.0 };
+            // std's rule (`trunc(self / rhs)`, one less when `self % rhs < 0`) with one division and one FMA: that
+            // remainder is negative exactly when `self < 0` and `self - q * rhs` (exact under FMA) is not zero.
+            let q = self / rhs;
+            if !(q.abs() < $limit && rhs.abs() < <$t>::INFINITY) {
+                let q = $trunc(q);
+                if $fmod(self, rhs) < 0.0 {
+                    return if rhs > 0.0 { q - 1.0 } else { q + 1.0 };
+                }
+                return q;
             }
-            q
+            let q = $trunc(q);
+            // branch-free: data-dependent branches here mispredict about half the time on mixed-sign inputs
+            let adjust = (self < 0.0) & ($fma(-q, rhs, self) != 0.0);
+            // a select, not `q - adjust * 1`: that would turn a quotient of -0 into +0
+            if adjust {
+                q - (1.0 as $t).copysign(rhs)
+            } else {
+                q
+            }
         }
     };
 }
 
 impl Float for f32 {
-    libm_fns! {
-        cbrt() = cbrtf;
-        sinh() = sinhf;
-        cosh() = coshf;
-        tanh() = tanhf;
-        asinh() = asinhf;
-        atanh() = atanhf;
-        exp_m1() = expm1f;
-        ln_1p() = log1pf;
-        log10() = log10f;
-    }
-    shared_fns!(f32, fast::trunc_f32, fast::fmod_f32);
-    #[inline]
-    fn acosh(self) -> Self {
-        // libm's f32 port returns finite garbage for some x < 1; the domain is x >= 1.
-        if self < 1.0 {
-            return Self::NAN;
-        }
-        libm::acoshf(self)
-    }
+    shared_fns!(
+        f32,
+        fast::trunc_f32,
+        fast::fmod_f32,
+        fast::fma_f32,
+        4_194_304.0
+    );
     #[inline]
     fn sqrt(self) -> Self {
         fast::sqrt_f32(self)
@@ -203,7 +200,7 @@ impl Float for f32 {
     }
     #[inline]
     fn log(self, base: Self) -> Self {
-        fast::ln_f32(self) / fast::ln_f32(base)
+        fast::log_f32(self, base)
     }
     #[inline]
     fn powf(self, n: Self) -> Self {
@@ -240,45 +237,72 @@ impl Float for f32 {
 }
 
 impl Float for f64 {
-    libm_fns! {
-        cbrt() = cbrt;
-        sin() = sin;
-        cos() = cos;
-        tan() = tan;
-        asin() = asin;
-        acos() = acos;
-        atan() = atan;
-        atan2(x) = atan2;
-        sinh() = sinh;
-        cosh() = cosh;
-        tanh() = tanh;
-        asinh() = asinh;
-        atanh() = atanh;
-        exp() = exp;
-        exp2() = exp2;
-        exp_m1() = expm1;
-        ln() = log;
-        ln_1p() = log1p;
-        log2() = log2;
-        log10() = log10;
-        powf(n) = pow;
-        hypot(other) = hypot;
+    shared_fns!(
+        f64,
+        fast::trunc_f64,
+        fast::fmod_f64,
+        fast::fma_f64,
+        2_251_799_813_685_248.0
+    );
+    #[inline]
+    fn sin(self) -> Self {
+        double::sin_f64(self)
     }
-    shared_fns!(f64, fast::trunc_f64, fast::fmod_f64);
+    #[inline]
+    fn cos(self) -> Self {
+        double::cos_f64(self)
+    }
+    #[inline]
+    fn tan(self) -> Self {
+        double::tan_f64(self)
+    }
+    #[inline]
+    fn asin(self) -> Self {
+        double::asin_f64(self)
+    }
+    #[inline]
+    fn acos(self) -> Self {
+        double::acos_f64(self)
+    }
+    #[inline]
+    fn atan(self) -> Self {
+        double::atan_f64(self)
+    }
+    #[inline]
+    fn atan2(self, x: Self) -> Self {
+        double::atan2_f64(self, x)
+    }
     #[inline]
     fn sin_cos(self) -> (Self, Self) {
-        libm::sincos(self)
+        double::sin_cos_f64(self)
     }
     #[inline]
-    fn acosh(self) -> Self {
-        if self < 1.0 {
-            return Self::NAN;
-        }
-        libm::acosh(self)
+    fn exp(self) -> Self {
+        double::exp_f64(self)
+    }
+    #[inline]
+    fn exp2(self) -> Self {
+        double::exp2_f64(self)
+    }
+    #[inline]
+    fn ln(self) -> Self {
+        double::ln_f64(self)
+    }
+    #[inline]
+    fn log2(self) -> Self {
+        double::log2_f64(self)
     }
     #[inline]
     fn log(self, base: Self) -> Self {
-        libm::log(self) / libm::log(base)
+        double::ln_f64(self) / double::ln_f64(base)
+    }
+    #[inline]
+    fn powf(self, n: Self) -> Self {
+        double::pow_f64(self, n)
+    }
+    #[inline]
+    fn hypot(self, other: Self) -> Self {
+        double::hypot_f64(self, other)
     }
     #[inline]
     fn sqrt(self) -> Self {

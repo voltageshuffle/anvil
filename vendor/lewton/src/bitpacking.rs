@@ -22,7 +22,7 @@ This non-alignment to the spec is due to the fact that the rust language is high
 and doesn't even have a builtin single byte type.
 */
 
-// ANVIL-PATCH: float methods over libm
+// ANVIL-PATCH: float32_unpack builds its power of two from bits (exact, no exp2)
 use huffman_tree::{PeekedDataLookupResult, VorbisHuffmanTree};
 use F32Ext;
 
@@ -216,7 +216,8 @@ fn float32_unpack(val: u32) -> f32 {
 	let exp = (val & 0x7fe00000) >> 21;
 	let mantissa = (val & 0x1fffff) as f64;
 	let signed_mantissa = if sgn != 0 { -mantissa } else { mantissa };
-	return signed_mantissa as f32 * (exp as f32 - 788.0).exp2();
+	// 2^(exp - 788) as an exact f64 power of two (the biased exponent is in 235..=1258, always normal)
+	return (signed_mantissa * f64::from_bits(((exp as u64) + 1023 - 788) << 52)) as f32;
 }
 
 impl<'a> BitpackCursor<'a> {

@@ -6,6 +6,7 @@ use fixedbitset::FixedBitSet;
 // ANVIL-PATCH: no std: the futex mutex from anvil_base (and no `catch_unwind`: every profile aborts on panic).
 use anvil_base::sync::{Mutex, MutexGuard};
 
+use super::SingleThreadedExecutor;
 use crate::{
     error::{ErrorContext, ErrorHandler},
     schedule::{ConditionWithAccess, SystemSchedule, SystemWithAccess, is_apply_deferred},
@@ -73,6 +74,10 @@ pub(in crate::schedule) struct MultiThreadedExecutor {
     /// Queue of the indices of completed systems.
     system_completion: ConcurrentQueue<usize>,
     starting_systems: FixedBitSet,
+    /// Runs the schedule when no two systems can overlap.
+    single: SingleThreadedExecutor,
+    /// Whether any two systems can run at the same time.
+    parallel: bool,
 }
 
 /// The state of the executor while running.
@@ -123,6 +128,8 @@ impl MultiThreadedExecutor {
             state: Mutex::new(ExecutorState::new()),
             system_completion: ConcurrentQueue::unbounded(),
             starting_systems: FixedBitSet::new(),
+            single: SingleThreadedExecutor::new(),
+            parallel: false,
         }
     }
 
@@ -205,6 +212,20 @@ impl MultiThreadedExecutor {
         }
 
         state.num_dependencies_remaining = Vec::with_capacity(sys_count);
+
+        // Nothing can overlap unless two `Send`, non-exclusive systems don't conflict. Dependencies are
+        // ignored, which is conservative.
+        let metadata = &state.system_task_metadata;
+        self.parallel = (0..sys_count).any(|i| {
+            let a = &metadata[i];
+            a.is_send
+                && !a.is_exclusive
+                && ((i + 1)..sys_count).any(|j| {
+                    let b = &metadata[j];
+                    b.is_send && !b.is_exclusive && !a.conflicting_systems.contains(j)
+                })
+        });
+        self.single.init(schedule);
     }
 
     pub(super) fn run(
@@ -216,6 +237,10 @@ impl MultiThreadedExecutor {
         let state = self.state.get_mut();
         // reset counts
         if schedule.systems.is_empty() {
+            return;
+        }
+        if !self.parallel {
+            self.single.run(schedule, world, error_handler);
             return;
         }
         state.num_running_systems = 0;

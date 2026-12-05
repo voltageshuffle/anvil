@@ -1,7 +1,7 @@
 //! The window's swapchain and the two frame slots.
 //!
 //! A slot is a command pool with two command buffers (the frame's uploads and its commands), an acquire semaphore, a
-//! fence, a persistently mapped staging buffer, the frame arena and a timestamp query pool (created when timestamps
+//! fence, the frame arena and a timestamp query pool (created when timestamps
 //! are turned on). The swapchain is B8G8R8A8_UNORM,
 //! else R8G8B8A8_UNORM, in SRGB_NONLINEAR (the frame holds gamma bytes already), with TRANSFER_SRC usage when
 //! supported, 3 images preferred and one render-finished semaphore per image.
@@ -10,7 +10,7 @@
 //! arena, acquires an image (OUT_OF_DATE: recreate and retry once), begins the frame's command buffer and binds the
 //! bindless set once. The frame's commands record straight into it ([`CommandEncoder`]). [`Surface::end_frame`]
 //! moves the swapchain image to present, ends it, records the queued uploads and the clears of the render targets
-//! created since the last frame into the second command buffer, submits both (uploads first) with `vkQueueSubmit2`
+//! created since the last frame into the second command buffer (only on a frame with uploads), submits it ahead of the first with `vkQueueSubmit2`
 //! (waiting for the acquire at colour output, signalling the image's semaphore and the slot fence) and presents
 //! (SUBOPTIMAL / OUT_OF_DATE: recreate next frame). The swapchain is recreated after `vkDeviceWaitIdle`, on resize or a present-mode change.
 
@@ -29,7 +29,7 @@ use super::encoder::CommandEncoder;
 use super::loader::{InitError, enumerate};
 use super::resources::{Texture, TextureInner, TextureView, TextureViewInner};
 use super::types::{Extent3d, PresentMode, TextureFormat, TextureUsages};
-use super::upload::{Staging, Uploads};
+use super::upload::Uploads;
 
 pub(super) const TIMESTAMPS: u32 = 64;
 const FRAMES: usize = 2;
@@ -41,7 +41,6 @@ struct Slot {
     upload_cb: vk::CommandBuffer,
     acquire: vk::Semaphore,
     fence: vk::Fence,
-    staging: Staging,
     query_pool: vk::QueryPool,
     ts_count: u32,
     ts_raw: Vec<u64>,
@@ -90,7 +89,6 @@ impl Slot {
             upload_cb: cbs[1],
             acquire,
             fence,
-            staging: Staging::new(),
             query_pool: vk::QueryPool::NULL,
             ts_count: 0,
             ts_raw: Vec::new(),
@@ -453,7 +451,7 @@ impl Surface {
         );
         // The slot's previous frame completed: what it (and the ones before it) may have used can go.
         d.drain(slot.serial);
-        slot.staging.trim(d);
+        slot.uploads.trim(d);
         slot.arena.as_mut().expect("the slot's arena").reset();
         if self.timestamps_on && slot.query_pool == vk::QueryPool::NULL {
             let mut info = vk::QueryPoolCreateInfo::default();
@@ -638,23 +636,26 @@ impl Surface {
         );
         let (timestamps_on, timestamps, mut batch) = encoder.finish();
         // The writes queued since the last frame become this frame's uploads, recorded into their own command
-        // buffer that the submit runs first.
+        // buffer that the submit runs first (none on a frame without uploads). The swap hands the device the
+        // slot's previous uploads, whose staging the GPU finished with at this slot's fence wait.
         core::mem::swap(&mut *d.uploads.lock(), &mut slot.uploads);
+        let uploading = !slot.uploads.is_empty();
         let upload_cb = slot.upload_cb;
-        let mut begin = vk::CommandBufferBeginInfo::default();
-        begin.flags = vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT;
-        // SAFETY: the pool was reset by `begin_frame`.
-        check(
-            unsafe { (d.fns.begin_command_buffer)(upload_cb, &begin) },
-            "vkBeginCommandBuffer",
-        );
-        slot.uploads
-            .record(d, &mut slot.staging, upload_cb, &mut batch);
-        // SAFETY: `upload_cb` is recording, outside a pass.
-        check(
-            unsafe { (d.fns.end_command_buffer)(upload_cb) },
-            "vkEndCommandBuffer",
-        );
+        if uploading {
+            let mut begin = vk::CommandBufferBeginInfo::default();
+            begin.flags = vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT;
+            // SAFETY: the pool was reset by `begin_frame`.
+            check(
+                unsafe { (d.fns.begin_command_buffer)(upload_cb, &begin) },
+                "vkBeginCommandBuffer",
+            );
+            slot.uploads.record(d, upload_cb, &mut batch);
+            // SAFETY: `upload_cb` is recording, outside a pass.
+            check(
+                unsafe { (d.fns.end_command_buffer)(upload_cb) },
+                "vkEndCommandBuffer",
+            );
+        }
 
         let done = self.swapchain.as_ref().map_or(vk::Semaphore::NULL, |s| {
             s.images[self.acquired as usize].done
@@ -671,8 +672,13 @@ impl Surface {
         let mut submit = vk::SubmitInfo2::default();
         submit.wait_semaphore_info_count = 1;
         submit.p_wait_semaphore_infos = &wait;
-        submit.command_buffer_info_count = 2;
-        submit.p_command_buffer_infos = cb_infos.as_ptr();
+        if uploading {
+            submit.command_buffer_info_count = 2;
+            submit.p_command_buffer_infos = cb_infos.as_ptr();
+        } else {
+            submit.command_buffer_info_count = 1;
+            submit.p_command_buffer_infos = &cb_infos[1];
+        }
         submit.signal_semaphore_info_count = 1;
         submit.p_signal_semaphore_infos = &signal;
         // SAFETY: valid submit info; the semaphores and fence belong to the slot / swapchain image.
@@ -746,7 +752,7 @@ impl Drop for Surface {
                     (d.fns.destroy_query_pool)(d.handle, slot.query_pool, null());
                 }
             }
-            slot.staging.release(d);
+            slot.uploads.staging.release(d);
             if let Some(arena) = &mut slot.arena {
                 arena.release();
             }

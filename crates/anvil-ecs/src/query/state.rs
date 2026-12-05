@@ -225,10 +225,13 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
     /// [`update_archetypes`](Self::update_archetypes) for an [`UnsafeWorldCell`]; only accesses world metadata.
     pub fn update_archetypes_unsafe_world_cell(&mut self, world: UnsafeWorldCell) {
         self.validate_world(world.id());
+        let generation = world.archetypes().generation();
+        if self.archetype_generation == generation {
+            return;
+        }
         if self.component_access.required.is_clear() {
             let archetypes = world.archetypes();
-            let old_generation =
-                core::mem::replace(&mut self.archetype_generation, archetypes.generation());
+            let old_generation = core::mem::replace(&mut self.archetype_generation, generation);
 
             for archetype in &archetypes[old_generation..] {
                 // SAFETY: The validate_world call ensures that the world is the same the QueryState
@@ -238,10 +241,6 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
                 }
             }
         } else {
-            // skip if we are already up to date
-            if self.archetype_generation == world.archetypes().generation() {
-                return;
-            }
             // if there are required components, we can optimize by only iterating through archetypes
             // that contain at least one of the required components
             let potential_archetypes = self
@@ -264,7 +263,7 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
                     }
                 }
             }
-            self.archetype_generation = world.archetypes().generation();
+            self.archetype_generation = generation;
         }
     }
 

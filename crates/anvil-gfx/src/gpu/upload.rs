@@ -1,13 +1,13 @@
 //! Queued uploads: [`Device::write_buffer`], [`Device::write_texture`] and the creation helpers that queue one.
 //!
-//! A write copies its bytes into the device's CPU arena and notes a copy. [`super::Surface::end_frame`] copies the
-//! arena into the frame slot's persistently mapped staging buffer (grown x2 from 4 MiB) and records the copies at
+//! A write copies its bytes straight into the queued uploads' persistently mapped staging buffer (grown x2 from
+//! 4 MiB) and notes a copy. [`super::Surface::end_frame`] swaps the queue into the frame slot and records the copies at
 //! the start of the frame's command buffer, in call order, behind one global barrier that orders them after
 //! everything the earlier frames did to the same memory. Textures made by `create_texture_with_data` are
 //! *uploaded* textures: they are written only here, live in `SHADER_READ_ONLY_OPTIMAL` and are not tracked (the
 //! tracker holds them as sampled for good). Each run of writes to one wraps the copies in barriers
 //! `UNDEFINED` (first write) or `SHADER_READ_ONLY` -> `TRANSFER_DST` -> `SHADER_READ_ONLY`. Other textures copy
-//! through the state tracker. Rows are tightly packed, so `bufferRowLength` is the row's texels; arena offsets of
+//! through the state tracker. Rows are tightly packed, so `bufferRowLength` is the row's texels; staging offsets of
 //! texture data are 16-aligned.
 
 use alloc::vec::Vec;
@@ -27,8 +27,7 @@ use super::types::{
 };
 
 const UPLOAD_CHUNK: u64 = 4 << 20;
-/// The arena and a staging buffer larger than this are released after the frame (one huge load must not pin
-/// memory).
+/// A staging buffer larger than this is released after the frame (one huge load must not pin memory).
 const KEEP: u64 = 64 << 20;
 
 enum Pending {
@@ -50,7 +49,10 @@ enum Pending {
 
 #[derive(Default)]
 pub(super) struct Uploads {
-    arena: Vec<u8>,
+    /// The mapped staging buffer the writes land in; the GPU reads it through the recorded copies.
+    pub(super) staging: Staging,
+    /// Bytes of `staging` used.
+    len: u64,
     copies: Vec<Pending>,
     /// The render targets created since the last frame: each is cleared to zero (colour all-zero, depth 0.0) and
     /// then sits in the transfer-destination layout, as its tracker state says.
@@ -58,25 +60,67 @@ pub(super) struct Uploads {
 }
 
 impl Uploads {
+    pub(super) fn is_empty(&self) -> bool {
+        self.copies.is_empty() && self.clears.is_empty()
+    }
+
     pub(super) fn clear(&mut self) {
         self.copies.clear();
         self.clears.clear();
-        self.arena.clear();
-        if self.arena.capacity() as u64 > KEEP {
-            self.arena = Vec::new();
-        }
+        self.len = 0;
+    }
+
+    /// Releases an oversized staging buffer. Only valid when the GPU is done with it.
+    pub(super) fn trim(&mut self, d: &DeviceInner) {
+        self.staging.trim(d);
     }
 
     pub(super) fn push_clear(&mut self, texture: &Texture) {
         self.clears.push(texture.clone());
     }
 
+    /// `n` bytes of staging at `align`, growing (and copying the used bytes over) when they do not fit. The
+    /// returned pointer is valid for `n` bytes until the next `reserve`.
+    fn reserve(&mut self, d: &DeviceInner, align: u64, n: u64) -> *mut u8 {
+        let at = align_up(self.len, align);
+        let need = at + n;
+        if need > self.staging.size {
+            let mut grown = Staging::with_capacity(d, need);
+            if let (Some(old), Some(new)) = (self.staging.alloc, grown.alloc)
+                && self.len > 0
+            {
+                // SAFETY: both mappings hold at least `len` bytes (the old one was reserved up to it) and
+                // are distinct buffers.
+                unsafe {
+                    core::ptr::copy_nonoverlapping(old.mapped.0, new.mapped.0, self.len as usize)
+                };
+            }
+            core::mem::swap(&mut self.staging, &mut grown);
+            grown.release(d);
+        }
+        self.len = need;
+        match self.staging.alloc {
+            // SAFETY: the mapping holds `need` bytes, `at <= need`.
+            Some(a) => unsafe { a.mapped.0.add(at as usize) },
+            // Only an empty reservation of an unused buffer gets here; nothing is written through it.
+            None => core::ptr::NonNull::dangling().as_ptr(),
+        }
+    }
+
     /// `data` for `dst` at `offset`; `copy_size >= data.len()` zero-pads the copy.
-    fn push_buffer(&mut self, dst: &Buffer, offset: u64, data: &[u8], copy_size: u64) {
+    pub(super) fn push_buffer(
+        &mut self,
+        d: &DeviceInner,
+        dst: &Buffer,
+        offset: u64,
+        data: &[u8],
+        copy_size: u64,
+    ) {
         debug_assert!(
             offset + copy_size <= dst.size(),
             "write past the end of the buffer"
         );
+        let at = self.len;
         if let Some(Pending::Buffer {
             dst: last,
             dst_offset,
@@ -85,24 +129,29 @@ impl Uploads {
         }) = self.copies.last_mut()
             && last == dst
             && *dst_offset + *size == offset
-            && *src_offset + *size == self.arena.len() as u64
+            && *src_offset + *size == at
         {
             *size += copy_size;
         } else {
             self.copies.push(Pending::Buffer {
                 dst: dst.clone(),
                 dst_offset: offset,
-                src_offset: self.arena.len() as u64,
+                src_offset: at,
                 size: copy_size,
             });
         }
-        self.arena.extend_from_slice(data);
-        self.arena
-            .resize(self.arena.len() + (copy_size as usize - data.len()), 0);
+        let p = self.reserve(d, 1, copy_size);
+        // SAFETY: `p` is valid for `copy_size >= data.len()` bytes of mapped staging, which `data` (host memory)
+        // does not overlap.
+        unsafe {
+            core::ptr::copy_nonoverlapping(data.as_ptr(), p, data.len());
+            core::ptr::write_bytes(p.add(data.len()), 0, copy_size as usize - data.len());
+        }
     }
 
-    fn push_image(
+    pub(super) fn push_image(
         &mut self,
+        d: &DeviceInner,
         texture: &Texture,
         mip: u32,
         layer: u32,
@@ -110,28 +159,28 @@ impl Uploads {
         row_bytes: u32,
         extent: Extent3d,
     ) {
-        let at = align_up(self.arena.len() as u64, 16) as usize;
-        self.arena.resize(at, 0);
-        self.arena.extend_from_slice(data);
+        let at = align_up(self.len, 16);
+        let p = self.reserve(d, 16, data.len() as u64);
+        // SAFETY: `p` is valid for `data.len()` bytes of mapped staging, which `data` does not overlap. The
+        // alignment gap stays unwritten: no copy reads it.
+        unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), p, data.len()) };
         self.copies.push(Pending::Image {
             dst: texture.clone(),
             mip,
             layer,
-            src_offset: at as u64,
+            src_offset: at,
             row_bytes,
             extent,
         });
     }
 
-    pub(super) fn record(
-        &self,
-        d: &DeviceInner,
-        staging: &mut Staging,
-        cb: vk::CommandBuffer,
-        batch: &mut Batch,
-    ) {
+    pub(super) fn record(&self, d: &DeviceInner, cb: vk::CommandBuffer, batch: &mut Batch) {
         use vk::{AccessFlags2 as A, PipelineStageFlags2 as S};
+        if self.is_empty() {
+            return;
+        }
         let fns = &d.fns;
+        let staging = &self.staging;
         // Orders this frame's copies after everything earlier frames did (write-after-read and
         // write-after-write on buffers; images are ordered by the tracker's barriers).
         memory_barrier(
@@ -146,13 +195,8 @@ impl Uploads {
         if self.copies.is_empty() {
             return;
         }
-        staging.ensure(d, self.arena.len() as u64);
-        let Some(alloc) = staging.alloc else { return };
-        // SAFETY: the staging buffer is mapped, at least `arena.len()` bytes, and the GPU finished with its last
-        // use (the slot's fence was waited).
-        unsafe {
-            core::ptr::copy_nonoverlapping(self.arena.as_ptr(), alloc.mapped.0, self.arena.len())
-        };
+        // The staging buffer holds every copy's bytes (written by the pushes; the GPU finished with its last use
+        // when the slot's fence was waited).
 
         // Buffers: runs of ascending regions of one buffer are one copy command.
         let mut regions = core::mem::take(&mut batch.buffer_regions);
@@ -469,6 +513,12 @@ pub(super) struct Staging {
     size: u64,
 }
 
+impl Default for Staging {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Staging {
     pub(super) const fn new() -> Self {
         Self {
@@ -478,15 +528,12 @@ impl Staging {
         }
     }
 
-    fn ensure(&mut self, d: &DeviceInner, need: u64) {
-        if need <= self.size {
-            return;
-        }
-        let mut size = (self.size * 2).max(UPLOAD_CHUNK);
+    /// A new staging buffer of at least `need` bytes: x2 from `UPLOAD_CHUNK`.
+    fn with_capacity(d: &DeviceInner, need: u64) -> Self {
+        let mut size = UPLOAD_CHUNK;
         while size < need {
             size *= 2;
         }
-        self.release(d);
         let (buffer, alloc) = d.create_raw_buffer(
             size,
             vk::BufferUsageFlags::TRANSFER_SRC,
@@ -494,9 +541,11 @@ impl Staging {
             true,
         );
         d.name(vk::ObjectType::BUFFER, buffer.0, Some("upload staging"));
-        self.buffer = buffer;
-        self.alloc = Some(alloc);
-        self.size = size;
+        Self {
+            buffer,
+            alloc: Some(alloc),
+            size,
+        }
     }
 
     pub(super) fn release(&mut self, d: &DeviceInner) {
@@ -528,7 +577,7 @@ impl Device {
         self.0
             .uploads
             .lock()
-            .push_buffer(dst, offset, data, data.len() as u64);
+            .push_buffer(&self.0, dst, offset, data, data.len() as u64);
     }
 
     /// Queues `data`, `row_bytes` per row of blocks (tightly packed), for `extent` texels of mip `mip_level` of
@@ -546,7 +595,7 @@ impl Device {
         self.0
             .uploads
             .lock()
-            .push_image(texture, mip_level, layer, data, row_bytes, extent);
+            .push_image(&self.0, texture, mip_level, layer, data, row_bytes, extent);
     }
 
     /// A buffer of `contents.len()` rounded up to 4, its contents queued like [`Self::write_buffer`]. `COPY_DST`
@@ -562,7 +611,7 @@ impl Device {
             self.0
                 .uploads
                 .lock()
-                .push_buffer(&buffer, 0, desc.contents, size);
+                .push_buffer(&self.0, &buffer, 0, desc.contents, size);
         }
         buffer
     }
@@ -603,7 +652,15 @@ impl Device {
                     height: h,
                     depth_or_array_layers: 1,
                 };
-                up.push_image(&texture, mip, layer, &data[offset..end], row_bytes, extent);
+                up.push_image(
+                    &self.0,
+                    &texture,
+                    mip,
+                    layer,
+                    &data[offset..end],
+                    row_bytes,
+                    extent,
+                );
                 offset = end;
             }
         }

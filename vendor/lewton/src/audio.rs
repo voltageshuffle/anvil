@@ -1005,6 +1005,23 @@ impl PreviousWindowRight {
 	pub fn is_empty(&self) -> bool {
 		!self.has_prev
 	}
+	// ANVIL-PATCH: reserve every scratch buffer for a stream of `channels` with long blocks of `n` samples,
+	// so that the first packets decode without allocating.
+	pub fn reserve(&mut self, channels: usize, n: usize) {
+		let half = channels * n / 2;
+		self.spectrum.reserve(channels * n);
+		self.residue.reserve(half);
+		self.residue_sub.reserve(half);
+		self.residue_raw.reserve(half);
+		self.classifications.reserve(half);
+		self.prev.reserve(half);
+		self.prev_next.reserve(half);
+		self.imdct.reserve(n);
+		self.floor_coeffs.reserve(256);
+		self.floor_y.reserve(256);
+		self.floor_final_y.reserve(256);
+		self.floor_step2.reserve(256);
+	}
 }
 
 /**

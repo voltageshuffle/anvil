@@ -1,11 +1,11 @@
 //! The mixer core: every [`Voice3d`] a game starts is summed in blocks of [`BLOCK`] frames on the audio thread
 //! ([`BusState`]), and an output stream (`output`) on the selected device plays that one stereo stream at
-//! [`OUT_HZ`] ([`open_output`], through the [`Pump`]). The game thread and the audio thread meet in [`VoiceCtl`]
+//! [`OUT_HZ`] ([`open_output`], through the [`Pump`]). The update thread and the audio thread meet in [`VoiceCtl`]
 //! (volume, pause, stop and finished flags), [`EarGains`] (a 3D voice's two ear gains), the voice inbox and grave
 //! ([`ring`](crate::ring)) and the looped streams' [`Spare`] decoders.
 //!
 //! WAVs are played from memory ([`Pcm`]); `.ogg` files and big WAVs are decoded while they play (`Stream`), a
-//! looped one's next pass from a decoder built on the game thread ([`Spare`]). Pitch / rate conversion is linear
+//! looped one's next pass from a decoder built on the update thread ([`Spare`]). Pitch / rate conversion is linear
 //! interpolation, one AVX2 kernel (`simd`) for all three kinds of voice: a stream and a live voice stage a few
 //! decoded stereo frames ahead and interpolate over them like a file in memory. 2D voices (`ears` None) pass
 //! through without ear gains.
@@ -91,7 +91,7 @@ impl Voice3d {
             let rate = live.0.rate;
             let voice = BusVoice {
                 ctl,
-                src: Src::Live(LiveSrc::new(live.0)),
+                src: Src::Live(LiveSrc::new(live.0, speed)),
                 channels: 2,
                 step: rate as f64 * speed as f64,
                 looped: false,
@@ -124,7 +124,7 @@ impl Voice3d {
                     Src::Stream(Box::new(Stream {
                         dec,
                         spare: spare.clone(),
-                        buf: Vec::new(),
+                        buf: Vec::with_capacity(stage_cap(rate, speed)),
                         pos: 0.0,
                         eof: false,
                     })),
@@ -146,7 +146,7 @@ impl Voice3d {
     }
 }
 
-/// A looped stream's decoder for its next pass: built on the game thread (`Spare::refill`), never on the audio
+/// A looped stream's decoder for its next pass: built on the update thread (`Spare::refill`), never on the audio
 /// thread, and swapped in by the mixer at the loop's seam. After the swap the slot holds the spent decoder until the
 /// refill drops it.
 pub struct Spare {
@@ -223,9 +223,9 @@ impl VoiceCtl {
 /// Frames mixed at a time (5.8 ms at 44.1 kHz); a voice's volume and pan changes ramp across one.
 pub const BLOCK: usize = 256;
 
-/// The game's mixer: every voice summed in blocks of [`BLOCK`] frames into one endless stereo span at the device's
+/// The mixer: every voice summed in blocks of [`BLOCK`] frames into one endless stereo span at the device's
 /// rate ([`OUT_HZ`]). Shared behind a mutex so a device switch keeps the voices. The audio thread never allocates or
-/// frees: new voices arrive through `inbox`, finished ones leave through `grave` to be dropped by the game thread.
+/// frees: new voices arrive through `inbox`, finished ones leave through `grave` to be dropped by the update thread.
 pub struct BusState {
     inbox: Rx<BusVoice>,
     grave: Tx<BusVoice>,
@@ -433,10 +433,10 @@ pub struct LiveSrc {
 }
 
 impl LiveSrc {
-    fn new(live: Arc<Live>) -> Self {
+    fn new(live: Arc<Live>, speed: f32) -> Self {
         LiveSrc {
+            buf: Vec::with_capacity(stage_cap(live.rate, speed)),
             live,
-            buf: Vec::new(),
             pos: 0.0,
             eof: false,
         }
@@ -723,3 +723,9 @@ pub fn open_output(
 
 #[cfg(test)]
 mod tests;
+
+/// The largest staging a block asks for: twice the source frames one [`BLOCK`] consumes at `speed`.
+fn stage_cap(rate: u32, speed: f32) -> usize {
+    let frames = BLOCK as f64 * rate as f64 * speed as f64 / OUT_HZ as f64;
+    2 * (anvil_platform::math::Float::ceil(frames) as usize + 4)
+}

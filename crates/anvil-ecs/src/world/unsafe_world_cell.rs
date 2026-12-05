@@ -15,7 +15,6 @@ use crate::{
     lifecycle::RemovedComponentMessages,
     observer::Observers,
     prelude::Component,
-    query::DebugCheckedUnwrap,
     resource::{Resource, ResourceEntities},
     storage::{ComponentSparseSet, Storages, Table},
     system::Commands,
@@ -894,19 +893,18 @@ unsafe fn get_component_and_ticks(
         StorageType::Table => {
             // SAFETY: caller upholds aliasing rules
             let table = unsafe { world.fetch_table(location)? };
+            let col = table.get_column(component_id)?;
+            let row = location.table_row;
 
-            // SAFETY: archetypes only store valid table_rows and caller ensure aliasing rules
+            // SAFETY: the row is valid because `location` came from a live entity, and the caller ensures
+            // aliasing rules
             Some(unsafe {
                 (
-                    table.get_component(component_id, location.table_row)?,
+                    col.get_data_unchecked(row),
                     ComponentTickCells {
-                        added: table
-                            .get_added_tick(component_id, location.table_row)
-                            .debug_checked_unwrap(),
-                        changed: table
-                            .get_changed_tick(component_id, location.table_row)
-                            .debug_checked_unwrap(),
-                        summary_tick: table.get_summary_tick(component_id),
+                        added: col.get_added_tick_unchecked(row),
+                        changed: col.get_changed_tick_unchecked(row),
+                        summary_tick: col.get_summary_tick(),
                     },
                 )
             })

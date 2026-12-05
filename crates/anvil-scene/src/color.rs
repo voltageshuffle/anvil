@@ -4,10 +4,10 @@
 //!
 //! Precision: the conversions evaluate `x^2.4` / `x^(1/2.4)` as `exp2(p · log2(x))` with short polynomial
 //! kernels over AVX2 / FMA lanes (one colour is four lanes, [`srgba_to_linear`] / [`linear_to_srgba`] run two
-//! colours per step), not libm's `powf`. Finite inputs only. Measured against an `f64` reference over `[0, 1]`
+//! colours per step), not a scalar `powf`. Finite inputs only. Measured against an `f64` reference over `[0, 1]`
 //! and `[0, 16]` (HDR) at two million points each: relative error ≤ 1.1·10⁻⁶ (sRGB → linear) and ≤ 5.3·10⁻⁷
 //! (linear → sRGB), so ≤ 1.1·10⁻⁶ absolute on a `[0, 1]` channel (< 0.001 of an 8-bit level); inputs ≤ 0 pass
-//! through unchanged. Against libm's `powf` it is ~20× faster per colour (~40× over a slice).
+//! through unchanged. Against a scalar `powf` it is ~20× faster per colour (~40× over a slice).
 //! [`srgb8_to_linear`] is exact (a table of correctly rounded values).
 
 use core::arch::x86_64::{

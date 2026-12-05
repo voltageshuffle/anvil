@@ -727,7 +727,7 @@ impl World {
             .is_some_and(|component_id| self.contains_resource_by_id(component_id))
     }
 
-    /// Every resource with its id, info and change ticks; for the game's session census.
+    /// Every resource with its id, info and change ticks; for diagnostics.
     #[cfg(feature = "debug")]
     pub fn iter_resources(
         &self,

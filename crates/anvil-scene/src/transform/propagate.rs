@@ -2,6 +2,7 @@ use alloc::vec::Vec;
 
 use crate::math::Affine3A;
 use anvil_appcore::{App, Plugin, PostStartup, PostUpdate};
+use anvil_ecs::batching::BatchingStrategy;
 use anvil_ecs::prelude::*;
 use anvil_platform::sync::PerThread;
 
@@ -61,6 +62,7 @@ fn propagate(
     dirty.clear();
     let shared = &*found;
     scan.par_iter()
+        .batching_strategy(BatchingStrategy::new().min_batch_size(8192))
         .for_each(|entity| shared.scope(|local| local.push(entity)));
     for local in found.iter_mut() {
         dirty.extend_from_slice(local);
@@ -74,22 +76,26 @@ fn propagate(
 
 /// Places `entity` if it is the topmost changed entity of its chain, then everything below it.
 fn place(nodes: &mut Nodes, children: &Query<&Children>, entity: Entity) {
-    let Ok((_, _, parent, _)) = nodes.get(entity) else {
+    let Ok((transform, mut global, parent, _)) = nodes.get_mut(entity) else {
         return;
     };
-    let above = match parent.map(|p| p.parent()) {
-        Some(parent) => match settled_world(nodes, parent) {
-            Some(world) => Some(world),
-            None => return,
-        },
-        None => None,
+    let parent = match parent {
+        Some(parent) => parent.parent(),
+        None => {
+            let world = transform.compute_affine();
+            global.set_if_neq(GlobalTransform::from(world));
+            descend(nodes, children, entity, world);
+            return;
+        }
+    };
+    let Some(above) = settled_world(nodes, parent) else {
+        return;
     };
     let Ok((transform, mut global, _, _)) = nodes.get_mut(entity) else {
         return;
     };
-    let local = transform.compute_affine();
-    let world = above.map_or(local, |above| above * local);
-    *global = GlobalTransform::from(world);
+    let world = above * transform.compute_affine();
+    global.set_if_neq(GlobalTransform::from(world));
     descend(nodes, children, entity, world);
 }
 
@@ -130,7 +136,7 @@ fn descend(nodes: &mut Nodes, children: &Query<&Children>, entity: Entity, world
             continue;
         };
         let world = world * transform.compute_affine();
-        *global = GlobalTransform::from(world);
+        global.set_if_neq(GlobalTransform::from(world));
         descend(nodes, children, kid, world);
     }
 }

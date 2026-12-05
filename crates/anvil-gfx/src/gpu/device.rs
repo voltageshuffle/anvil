@@ -455,6 +455,9 @@ impl Drop for DeviceInner {
     fn drop(&mut self) {
         // SAFETY: the last handle is gone; nothing runs on the device any more.
         unsafe { (self.fns.device_wait_idle)(self.handle) };
+        let mut up = core::mem::take(self.uploads.get_mut());
+        up.staging.release(self);
+        drop(up);
         self.drain(u64::MAX);
         let (dev, fns) = (self.handle, self.fns);
         let raw = Raw {

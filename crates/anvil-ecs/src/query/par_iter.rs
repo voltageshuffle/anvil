@@ -44,7 +44,12 @@ impl<'w, 's, D: QueryData, F: QueryFilter> QueryParIter<'w, 's, D, F> {
             init
         };
         let thread_count = anvil_tasks::ComputeTaskPool::get().thread_num();
-        if thread_count <= 1 {
+        let (batch_size, total) = if thread_count <= 1 {
+            (0, 0)
+        } else {
+            self.get_batch_size(thread_count)
+        };
+        if thread_count <= 1 || total <= batch_size as usize {
             let init = init();
             // SAFETY: `QueryParIter` is only created from a world access the caller holds for `'w`
             // (see `Query::par_iter` / `par_iter_mut`), and its state was updated for the world.
@@ -55,7 +60,6 @@ impl<'w, 's, D: QueryData, F: QueryFilter> QueryParIter<'w, 's, D, F> {
                     .fold(init, func);
             }
         } else {
-            let batch_size = self.get_batch_size(thread_count);
             // SAFETY: as above.
             unsafe {
                 self.state.par_fold_init_unchecked_manual(
@@ -70,28 +74,31 @@ impl<'w, 's, D: QueryData, F: QueryFilter> QueryParIter<'w, 's, D, F> {
         }
     }
 
-    /// `max_items / (threads * batches_per_thread)` rounded up, at least `min_batch_size`.
-    fn get_batch_size(&self, thread_count: usize) -> u32 {
+    /// The batch size, `max_items / (threads * batches_per_thread)` rounded up and at least
+    /// `min_batch_size`, and the total number of items in all matched storages.
+    fn get_batch_size(&self, thread_count: usize) -> (u32, usize) {
         let id_iter = self.state.matched_storage_ids.iter();
-        let max_items = if self.state.is_dense {
+        let (max_items, total) = if self.state.is_dense {
             // SAFETY: We only access table metadata.
             let tables = unsafe { &self.world.world_metadata().storages().tables };
-            id_iter
+            id_iter.fold((0usize, 0usize), |(max, sum), id| {
                 // SAFETY: The if check ensures that matched_storage_ids stores TableIds
-                .map(|id| unsafe { tables[id.table_id].entity_count() })
-                .max()
+                let n = unsafe { tables[id.table_id].entity_count() } as usize;
+                (max.max(n), sum + n)
+            })
         } else {
             let archetypes = &self.world.archetypes();
-            id_iter
+            id_iter.fold((0usize, 0usize), |(max, sum), id| {
                 // SAFETY: The if check ensures that matched_storage_ids stores ArchetypeIds
-                .map(|id| unsafe { archetypes[id.archetype_id].len() })
-                .max()
-        }
-        .unwrap_or(0) as usize;
+                let n = unsafe { archetypes[id.archetype_id].len() } as usize;
+                (max.max(n), sum + n)
+            })
+        };
         let batches = thread_count * self.batching.batches_per_thread as usize;
-        max_items
+        let batch_size = max_items
             .div_ceil(batches)
             .max(self.batching.min_batch_size as usize)
-            .max(1) as u32
+            .max(1) as u32;
+        (batch_size, total)
     }
 }

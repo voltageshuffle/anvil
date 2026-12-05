@@ -1,4 +1,4 @@
-//! A lock-free single-producer single-consumer ring between the game thread and the audio callback: a fixed
+//! A lock-free single-producer single-consumer ring between the update thread and the audio callback: a fixed
 //! power-of-two capacity, no allocation or lock on either side after [`channel`].
 use alloc::boxed::Box;
 use alloc::sync::Arc;

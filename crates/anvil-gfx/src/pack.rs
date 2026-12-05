@@ -39,14 +39,32 @@ pub fn snorm16x4(v: [f32; 4]) -> [i16; 4] {
     }
 }
 
-/// `[f32; 4]` clamped to `[0, 1]` as `R16G16B16A16_UNORM` (`round(x * 65535)`). Absolute error at most 1/131070.
+/// `[f32; 4]` skin weights clamped to `[0, 1]` as `R16G16B16A16_UNORM` (`round(x * 65535)`, abs error at most
+/// 1/131070 per lane), with the packed sum of a normalized tuple held at exactly 65535.
+/// Rounding each lane alone can leave the sum a count or two off (`[0.5, 0.5, 0, 0]` packs to `[32768, 32768, 0, 0]`,
+/// 65536), and `skin_model` blends world-space joint matrices with these weights, so a one-count error moves a vertex
+/// by `count / 65535 * |joint translation|` (0.3 m at 20 km from the origin). The signed residual `65535 - sum` goes
+/// to the largest lane (the first on ties) when it is within +-2, which is what rounding four lanes can produce from
+/// a sum of 1; absent, all-zero and otherwise non-normalized weights are left as plain rounding packs them. Branch-free
+/// (a branch on the residual mispredicts about half the time), all in vector registers.
 #[inline(always)]
-pub fn unorm16x4(v: [f32; 4]) -> [u16; 4] {
-    // SAFETY: baseline SSE4.1; array-sized unaligned load/store.
+pub fn weights16x4(v: [f32; 4]) -> [u16; 4] {
+    // SAFETY: baseline SSE4.1 / AVX2; array-sized unaligned load/store.
     unsafe {
         let x = _mm_loadu_ps(v.as_ptr());
         let x = _mm_max_ps(_mm_min_ps(x, _mm_set1_ps(1.0)), _mm_setzero_ps());
         let i = _mm_cvtps_epi32(_mm_mul_ps(x, _mm_set1_ps(65535.0)));
+        // the sum in every lane, then the signed residual, kept only within +-2
+        let s = _mm_hadd_epi32(i, i);
+        let s = _mm_hadd_epi32(s, s);
+        let r = _mm_sub_epi32(_mm_set1_epi32(65535), s);
+        let r = _mm_and_si128(r, _mm_cmpgt_epi32(_mm_set1_epi32(3), _mm_abs_epi32(r)));
+        // key = lane value << 2 | (3 - lane): unique, and the largest is the largest lane, the first on ties
+        let key = _mm_or_si128(_mm_slli_epi32::<2>(i), _mm_set_epi32(0, 1, 2, 3));
+        let m = _mm_max_epi32(key, _mm_shuffle_epi32::<0b01_00_11_10>(key));
+        let m = _mm_max_epi32(m, _mm_shuffle_epi32::<0b10_11_00_01>(m));
+        // the largest lane is at least 16381 when the residual is nonzero, so it stays within u16
+        let i = _mm_add_epi32(i, _mm_and_si128(_mm_cmpeq_epi32(key, m), r));
         let mut o = [0u16; 4];
         _mm_storel_epi64(o.as_mut_ptr().cast(), _mm_packus_epi32(i, i));
         o

@@ -1,5 +1,5 @@
 //! The keyboard and mouse as the game reads them: held / pressed / released sets over the keys and mouse buttons
-//! the game knows ([`ButtonInput`]), the typed-key and mouse messages the window shell writes, and the one
+//! the engine knows ([`ButtonInput`]), the typed-key and mouse messages the window shell writes, and the one
 //! `PreUpdate` system ([`InputSystems`]) that folds the frame's messages into the sets.
 //!
 //! A set keeps one bit per key: `pressed` is the held keys, `just_pressed` / `just_released` the changes the

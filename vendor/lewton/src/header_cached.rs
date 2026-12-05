@@ -16,7 +16,7 @@ that's used later in the decode process.
 The caching is done to speed up decoding.
 */
 
-// ANVIL-PATCH: alloc + libm float methods
+// ANVIL-PATCH: alloc + anvil_platform float methods
 use alloc::vec::Vec;
 use F32Ext;
 
@@ -132,23 +132,27 @@ fn compute_fft_tables(blocksize: u8) -> FftTables {
 	let p = m / 2;
 	for k in 0..p {
 		let a = -pi * (k as f64 + 0.25) / m as f64;
-		t.pre_re.push(::libm::cos(a) as f32);
-		t.pre_im.push(::libm::sin(a) as f32);
+		let (s, c) = ::anvil_platform::math::Float::sin_cos(a);
+		t.pre_re.push(c as f32);
+		t.pre_im.push(s as f32);
 		let a = -pi * k as f64 / m as f64;
-		t.post_re.push(::libm::cos(a) as f32);
-		t.post_im.push(::libm::sin(a) as f32);
+		let (s, c) = ::anvil_platform::math::Float::sin_cos(a);
+		t.post_re.push(c as f32);
+		t.post_im.push(s as f32);
 	}
 	for r in 1..8 {
 		for c in 0..p / 8 {
 			let a = -2.0 * pi * (c * r) as f64 / p as f64;
-			t.front_re.push(::libm::cos(a) as f32);
-			t.front_im.push(::libm::sin(a) as f32);
+			let (s, c) = ::anvil_platform::math::Float::sin_cos(a);
+			t.front_re.push(c as f32);
+			t.front_im.push(s as f32);
 		}
 	}
 	for j in 0..p / 2 {
 		let a = -2.0 * pi * j as f64 / p as f64;
-		t.tw_re.push(::libm::cos(a) as f32);
-		t.tw_im.push(::libm::sin(a) as f32);
+		let (s, c) = ::anvil_platform::math::Float::sin_cos(a);
+		t.tw_re.push(c as f32);
+		t.tw_im.push(s as f32);
 	}
 	t
 }

@@ -107,12 +107,15 @@ impl Decoder {
         }
         let ident = reader.ident.as_ref()?;
         let (channels, rate) = (ident.audio_channels as u16, ident.audio_sample_rate);
+        let long = 1usize << ident.blocksize_1;
+        let packet = Vec::with_capacity(channels as usize * long);
+        reader.window.reserve(channels as usize, long);
         (channels > 0 && rate > 0).then(|| Decoder {
             channels,
             rate,
             kind: Kind::Ogg {
                 reader: Box::new(reader),
-                packet: Vec::new(),
+                packet,
                 at: 0,
             },
         })

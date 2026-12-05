@@ -272,7 +272,7 @@ impl VorbisHuffmanTree {
 				let payload = tree.payload.unwrap();
 				let it = 1 << prefix_idx;
 				let mut i = prefix as usize;
-				for _ in 1..(1u16 << (8 - prefix_idx)) {
+				for _ in 0..(1u16 << (8 - prefix_idx)) {
 					unrolled_entries[i] = UnrolledLookupEntry::HasEntry(prefix_idx, payload);
 					i += it;
 				}

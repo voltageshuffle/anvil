@@ -7,10 +7,8 @@ edition = "2024"
 description = "OS primitives without std: files, paths, environment, time, threads, futex locks, per-thread slots, dynamic libraries, the allocator and float maths"
 license = "MIT"
 
-# libc is the C runtime on Windows too (msvcrt: malloc). libm: the `f64` transcendentals and the cold fallbacks of
-# `math::Float` (the `f32` hot paths are our own).
+# libc is the C runtime on Windows too (msvcrt: malloc).
 [dependencies]
 libc.workspace = true
-libm.workspace = true
 foldhash.workspace = true
 hashbrown = { workspace = true, features = ["inline-more"] }

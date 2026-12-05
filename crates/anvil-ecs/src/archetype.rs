@@ -730,7 +730,7 @@ impl Archetypes {
         self.archetypes.len()
     }
 
-    /// Every archetype; for the game's session census.
+    /// Every archetype; for diagnostics.
     #[cfg(feature = "debug")]
     #[inline]
     pub fn iter(&self) -> impl Iterator<Item = &Archetype> {

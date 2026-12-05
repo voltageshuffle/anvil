@@ -14,7 +14,7 @@ use crate::transform::{
 };
 use crate::visibility::{InheritedVisibility, Visibility};
 use alloc::vec::Vec;
-use anvil_appcore::{App, PostUpdate};
+use anvil_appcore::{App, PostUpdate, TaskPoolPlugin};
 use anvil_ecs::prelude::*;
 
 struct Rng(u64);
@@ -105,7 +105,7 @@ fn hierarchy_systems_match_a_flat_oracle_over_random_edits() {
     const NODES: usize = 56;
     let mut rng = Rng(0x5EED);
     let mut app = App::new();
-    app.add_plugins((TransformPlugin, ScenePlugin));
+    app.add_plugins((TaskPoolPlugin, TransformPlugin, ScenePlugin));
     app.init_resource::<Placed>();
     app.add_systems(PostUpdate, record_placed.after(TransformSystems::Propagate));
 
@@ -656,7 +656,7 @@ fn mesh_and_image_layouts_are_consistent() {
 #[test]
 fn dynamic_skin_bounds_pose_joint_boxes_by_world_times_inverse_bind() {
     let mut app = App::new();
-    app.add_plugins((TransformPlugin, ScenePlugin));
+    app.add_plugins((TaskPoolPlugin, TransformPlugin, ScenePlugin));
     let mesh = {
         let mut m = Mesh {
             positions: alloc::vec![

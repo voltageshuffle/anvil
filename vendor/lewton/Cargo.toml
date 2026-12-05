@@ -8,13 +8,9 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/RustAudio/lewton"
 
 # ANVIL-PATCH: no_std + alloc packet-level build. Removed byteorder, ogg, futures,
-# tokio-io, alto and the async_ogg/ogg features; added libm.
+# tokio-io, alto and the async_ogg/ogg features.
 [lib]
 name = "lewton"
-
-[dependencies.libm]
-version = "0.2"
-default-features = false
 
 # ANVIL-PATCH: the f32 methods used per packet (floor type 0: sqrt, exp) are the engine's fast ones.
 [dependencies.anvil-platform]

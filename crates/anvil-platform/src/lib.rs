@@ -9,11 +9,12 @@
 //! - [`fs`], [`path`]: files and directories on UTF-8 `&str` paths (positioned reads, no cursor).
 //! - [`mod@env`], [`process`], [`io`] ([`io::Stderr`] for `writeln!`).
 //! - [`heap`]: [`heap::Malloc`], the global allocator over the C runtime.
-//! - [`math`]: [`math::Float`], the scalar float methods over hardware instructions and fast approximations (libm for the rest).
+//! - [`math`]: [`math::Float`], the scalar float methods over hardware instructions and fast approximations (all in-house).
 //!
 //! No lock poisoning and no unwinding (every profile aborts on panic); threads get a fixed 2 MiB stack
 //! ([`thread::STACK_SIZE`]). Targets: Linux (libc) and Windows (`extern "system"` declarations in `sys::windows`).
 #![no_std]
+#![feature(core_float_math)]
 extern crate alloc;
 #[cfg(test)]
 extern crate std;

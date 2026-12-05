@@ -1,9 +1,9 @@
 //! Where things are: [`Transform`] (local) and [`GlobalTransform`] (world), and [`TransformPlugin`], which keeps
 //! the second current.
 //!
-//! Only what the game's systems call is here: the constructors, accessors and operators, named as in the usual ECS transform API. One
-//! propagation system assumes our world: most entities (level scenery) never move, a level's objects hang under
-//! one root, and a character's skeleton joints carry only a [`GlobalTransform`] that the pose systems write, so:
+//! Only the common operations are here: the constructors, accessors and operators, named as in the usual ECS transform API. One
+//! propagation system assumes a typical world: most entities (static scenery) never move, a scene's objects hang under
+//! one root, and a skeleton's joints carry only a [`GlobalTransform`] that the pose systems write, so:
 //! - one parallel scan finds what changed (a [`Transform`] or a `ChildOf`) or lost its `ChildOf`; no dirty bits
 //!   are kept on the entities or marked up the hierarchy; entities marked [`StaticTransform`] are left out of the
 //!   scan (their spawner placed them), which keeps the scenery's archetypes out of the per-frame work;

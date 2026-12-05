@@ -1,9 +1,9 @@
 //! `anvil_window` key and mouse events as the `crate::input` messages the game reads.
 //!
-//! Physical keys map one to one for the keys the game lists (the key bindings and `ButtonInput<KeyCode>` use
+//! Physical keys map one to one for the listed keys (`ButtonInput<KeyCode>` uses
 //! them) from Linux evdev codes, the window layer's key code on every platform; any other key is
-//! `KeyCode::Other`. Logical keys carry only what the game matches on (typed characters and the edit /
-//! navigation keys of its text fields); any other logical key is `Unidentified`.
+//! `KeyCode::Other`. Logical keys carry only typed characters and the edit /
+//! navigation keys of text fields; any other logical key is `Unidentified`.
 use crate::input::{Key, KeyCode, MouseButton};
 use crate::prelude::*;
 use anvil_window::{Button, Logical, NamedKey};
