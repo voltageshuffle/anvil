@@ -14,7 +14,6 @@ use crate::{
 };
 use alloc::vec::Vec;
 use core::{fmt, hash::Hash, mem, num::NonZero};
-use derive_more::derive::Display;
 use log::warn;
 use nonmax::NonMaxU32;
 
@@ -28,9 +27,15 @@ use nonmax::NonMaxU32;
 /// This can be used over [`Entity`] to improve performance in some cases,
 /// but improper use can cause this to identify a different entity than intended.
 /// Use with caution.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Display)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 #[repr(transparent)]
 pub struct EntityIndex(NonMaxU32);
+
+impl fmt::Display for EntityIndex {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
 
 impl EntityIndex {
     const PLACEHOLDER: Self = Self(NonMaxU32::MAX);
@@ -81,9 +86,15 @@ impl SparseSetIndex for EntityIndex {
 /// Importantly, this can wrap, meaning each generation is not necessarily unique per [`EntityIndex`].
 ///
 /// This should be treated as a opaque identifier, and its internal representation may be subject to change.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Display)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[repr(transparent)]
 pub struct EntityGeneration(u32);
+
+impl fmt::Display for EntityGeneration {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
 
 impl EntityGeneration {
     /// Represents the first generation of an [`EntityIndex`].

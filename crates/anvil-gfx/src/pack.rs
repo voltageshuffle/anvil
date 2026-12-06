@@ -5,6 +5,7 @@
 //! Results are not bit-identical to a scalar `round()` where ties are concerned: the hardware rounds to nearest
 //! even (the Vulkan conversion rule for the formats below, so the GPU agrees with a CPU-side decode).
 
+use anvil_platform::simd::{max_ps, min_ps};
 use core::arch::x86_64::*;
 
 // rustdoc (docs, doctests) takes no target flags and generates no code.
@@ -31,7 +32,7 @@ pub fn snorm16x4(v: [f32; 4]) -> [i16; 4] {
     // SAFETY: baseline SSE4.1; array-sized unaligned load/store.
     unsafe {
         let x = _mm_loadu_ps(v.as_ptr());
-        let x = _mm_max_ps(_mm_min_ps(x, _mm_set1_ps(1.0)), _mm_set1_ps(-1.0));
+        let x = max_ps(min_ps(x, _mm_set1_ps(1.0)), _mm_set1_ps(-1.0));
         let i = _mm_cvtps_epi32(_mm_mul_ps(x, _mm_set1_ps(32767.0)));
         let mut o = [0i16; 4];
         _mm_storel_epi64(o.as_mut_ptr().cast(), _mm_packs_epi32(i, i));
@@ -52,11 +53,11 @@ pub fn weights16x4(v: [f32; 4]) -> [u16; 4] {
     // SAFETY: baseline SSE4.1 / AVX2; array-sized unaligned load/store.
     unsafe {
         let x = _mm_loadu_ps(v.as_ptr());
-        let x = _mm_max_ps(_mm_min_ps(x, _mm_set1_ps(1.0)), _mm_setzero_ps());
+        let x = max_ps(min_ps(x, _mm_set1_ps(1.0)), _mm_setzero_ps());
         let i = _mm_cvtps_epi32(_mm_mul_ps(x, _mm_set1_ps(65535.0)));
         // the sum in every lane, then the signed residual, kept only within +-2
-        let s = _mm_hadd_epi32(i, i);
-        let s = _mm_hadd_epi32(s, s);
+        let s = _mm_add_epi32(i, _mm_shuffle_epi32::<0b01_00_11_10>(i));
+        let s = _mm_add_epi32(s, _mm_shuffle_epi32::<0b10_11_00_01>(s));
         let r = _mm_sub_epi32(_mm_set1_epi32(65535), s);
         let r = _mm_and_si128(r, _mm_cmpgt_epi32(_mm_set1_epi32(3), _mm_abs_epi32(r)));
         // key = lane value << 2 | (3 - lane): unique, and the largest is the largest lane, the first on ties
@@ -79,7 +80,7 @@ pub fn unorm8x4(v: [f32; 4]) -> u32 {
     // SAFETY: baseline SSE2; array-sized unaligned load.
     unsafe {
         let x = _mm_loadu_ps(v.as_ptr());
-        let x = _mm_max_ps(_mm_min_ps(x, _mm_set1_ps(1.0)), _mm_setzero_ps());
+        let x = max_ps(min_ps(x, _mm_set1_ps(1.0)), _mm_setzero_ps());
         let i = _mm_cvtps_epi32(_mm_mul_ps(x, _mm_set1_ps(255.0)));
         let w = _mm_packs_epi32(i, i);
         _mm_cvtsi128_si32(_mm_packus_epi16(w, w)) as u32

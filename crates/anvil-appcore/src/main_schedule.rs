@@ -2,10 +2,7 @@ use crate::{App, Plugin};
 use alloc::{vec, vec::Vec};
 use anvil_ecs::{
     resource::Resource,
-    schedule::{
-        InternedScheduleLabel, IntoScheduleConfigs, Schedule, ScheduleLabel,
-        SingleThreadedExecutor, SystemSet,
-    },
+    schedule::{InternedScheduleLabel, Schedule, ScheduleLabel, SingleThreadedExecutor},
     system::Local,
     world::{Mut, World},
 };
@@ -34,33 +31,9 @@ pub struct First;
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash, Default)]
 pub struct PreUpdate;
 
-/// Runs once per frame and hosts the fixed-timestep loop; see [`RunFixedMainLoopSystems`].
+/// Runs once per frame after [`PreUpdate`] and before [`Update`].
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash, Default)]
-pub struct RunFixedMainLoop;
-
-/// Schedule label `FixedFirst`.
-#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash, Default)]
-pub struct FixedFirst;
-
-/// Schedule label `FixedPreUpdate`.
-#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash, Default)]
-pub struct FixedPreUpdate;
-
-/// Schedule label `FixedUpdate`.
-#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash, Default)]
-pub struct FixedUpdate;
-
-/// Schedule label `FixedPostUpdate`.
-#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash, Default)]
-pub struct FixedPostUpdate;
-
-/// Schedule label `FixedLast`.
-#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash, Default)]
-pub struct FixedLast;
-
-/// Runs the [`FixedMainScheduleOrder`] labels; driven from [`RunFixedMainLoop`].
-#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash, Default)]
-pub struct FixedMain;
+pub struct BeforeUpdate;
 
 /// Schedule label `Update`.
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash, Default)]
@@ -89,7 +62,7 @@ impl Default for MainScheduleOrder {
             labels: vec![
                 First.intern(),
                 PreUpdate.intern(),
-                RunFixedMainLoop.intern(),
+                BeforeUpdate.intern(),
                 Update.intern(),
                 PostUpdate.intern(),
                 Last.intern(),
@@ -153,70 +126,13 @@ impl Plugin for MainSchedulePlugin {
         // simple "facilitator" schedules benefit from simpler single threaded scheduling
         let mut main_schedule = Schedule::new(Main);
         main_schedule.set_executor(SingleThreadedExecutor::new());
-        let mut fixed_main_schedule = Schedule::new(FixedMain);
-        fixed_main_schedule.set_executor(SingleThreadedExecutor::new());
-        let mut fixed_main_loop_schedule = Schedule::new(RunFixedMainLoop);
-        fixed_main_loop_schedule.set_executor(SingleThreadedExecutor::new());
+        // ANVIL-PATCH: Keep the frame boundary without installing a fixed-timestep runner.
+        let mut before_update = Schedule::new(BeforeUpdate);
+        before_update.set_executor(SingleThreadedExecutor::new());
 
         app.add_schedule(main_schedule)
-            .add_schedule(fixed_main_schedule)
-            .add_schedule(fixed_main_loop_schedule)
+            .add_schedule(before_update)
             .init_resource::<MainScheduleOrder>()
-            .init_resource::<FixedMainScheduleOrder>()
-            .add_systems(Main, Main::run_main)
-            .add_systems(FixedMain, FixedMain::run_fixed_main)
-            .configure_sets(
-                RunFixedMainLoop,
-                (
-                    RunFixedMainLoopSystems::BeforeFixedMainLoop,
-                    RunFixedMainLoopSystems::FixedMainLoop,
-                    RunFixedMainLoopSystems::AfterFixedMainLoop,
-                )
-                    .chain(),
-            );
+            .add_systems(Main, Main::run_main);
     }
-}
-
-/// The schedules [`FixedMain`] runs, in order.
-#[derive(Resource, Debug)]
-pub struct FixedMainScheduleOrder {
-    /// The labels run by [`FixedMain`].
-    pub labels: Vec<InternedScheduleLabel>,
-}
-
-impl Default for FixedMainScheduleOrder {
-    fn default() -> Self {
-        Self {
-            labels: vec![
-                FixedFirst.intern(),
-                FixedPreUpdate.intern(),
-                FixedUpdate.intern(),
-                FixedPostUpdate.intern(),
-                FixedLast.intern(),
-            ],
-        }
-    }
-}
-
-impl FixedMain {
-    /// Runs the fixed timestep's schedules.
-    pub fn run_fixed_main(world: &mut World) {
-        world.resource_scope(|world, order: Mut<FixedMainScheduleOrder>| {
-            for &label in &order.labels {
-                let _ = world.try_run_schedule(label);
-            }
-        });
-    }
-}
-
-/// Ordering sets inside [`RunFixedMainLoop`]. Systems in these sets run exactly once per
-/// frame, under a variable timestep, around the fixed update loop.
-#[derive(Debug, Hash, PartialEq, Eq, Copy, Clone, SystemSet)]
-pub enum RunFixedMainLoopSystems {
-    /// Runs before the fixed update logic.
-    BeforeFixedMainLoop,
-    /// Runs [`FixedMain`] zero or more times; use it only to order against.
-    FixedMainLoop,
-    /// Runs after the fixed update logic.
-    AfterFixedMainLoop,
 }

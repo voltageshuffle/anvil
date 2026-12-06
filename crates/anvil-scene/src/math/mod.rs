@@ -6,8 +6,8 @@
 //!
 //! # Speed over determinism
 //! Results are not bit-identical across platforms. The scalar `f32` methods of
-//! [`Float`](anvil_platform::math::Float) (`sin`, `exp`, `powf`, ...) are fast approximations with documented error
-//! bounds, and so are the rotation constructors (`Quat::from_axis_angle`, `Quat::from_rotation_*`,
+//! [`Float`](anvil_platform::math::Float) (`sin`, `exp`, `powf`, ...) are fast approximations with a documented domain and
+//! error (`Precise` has the correctly rounded kernels), and so are the rotation constructors (`Quat::from_axis_angle`, `Quat::from_rotation_*`,
 //! `Mat4::from_rotation_*`, `Mat4::perspective_*`), which call the fast `sin_cos`; see each type for its accuracy.
 
 mod mat;

@@ -358,7 +358,7 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
         self.query_mut(world).iter_inner()
     }
 
-    /// Runs `func` on each query result in parallel (batches of `batch_size` entities).
+    /// Runs `func` on each query result in parallel (`dispatch` gives the batch size and job limit).
     ///
     /// # Safety
     ///
@@ -369,7 +369,7 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
         &'s self,
         init_accum: INIT,
         world: UnsafeWorldCell<'w>,
-        batch_size: u32,
+        dispatch: (u32, usize),
         func: FN,
         last_run: Tick,
         this_run: Tick,
@@ -381,7 +381,11 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
         use anvil_platform::thread::MAX_THREADS;
         use anvil_tasks::{UnitScope, UnitSlot};
         use arrayvec::ArrayVec;
+        use core::mem::MaybeUninit;
         use core::ops::Range;
+
+        let (batch_size, worker_jobs) = dispatch;
+        let worker_jobs = worker_jobs.min(MAX_THREADS);
 
         /// The next unclaimed batch: `row` is only nonzero inside a storage of at least `batch_size` entities.
         struct Cursor {
@@ -499,12 +503,16 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
             }
         };
 
-        let worker_jobs = anvil_tasks::ComputeTaskPool::get()
-            .thread_num()
-            .min(MAX_THREADS);
-        let mut slots = [const { UnitSlot::new() }; MAX_THREADS];
+        let mut slots = [const { MaybeUninit::<UnitSlot>::uninit() }; MAX_THREADS];
+        for slot in &mut slots[..worker_jobs] {
+            slot.write(UnitSlot::new());
+        }
+        // SAFETY: only the initialized prefix is borrowed; UnitSlot has no drop work.
+        let slots = unsafe {
+            core::slice::from_raw_parts_mut(slots.as_mut_ptr().cast::<UnitSlot>(), worker_jobs)
+        };
         anvil_tasks::ComputeTaskPool::get().run_unit(
-            &mut slots[..worker_jobs],
+            slots,
             true,
             |scope| {
                 for slot in 0..worker_jobs as u32 {

@@ -1,12 +1,13 @@
-//! The `f32` / `f64` fast paths behind [`super::Float`]: hardware instructions (`roundss`, `sqrtss`, FMA) and
-//! polynomial approximations, written for the x86-64-v3 baseline. Rounding, `sqrt`, `mul_add` and the selects go
-//! through `core`'s float maths so LLVM can vectorise a loop over a slice (`vroundps`, `vsqrtps`); `core::arch`
-//! intrinsics are used only where a branch or a lane trick has to be forced. The `f32` transcendentals evaluate in
-//! `f64` and round once. Each function documents its maximum error against the correctly rounded result (`ulp` =
-//! one unit in the last place of the `f32` result), measured over dense samples. The only branches are cold
-//! fallbacks to the `f64` path for arguments outside the fast range (non-finite, subnormal, out of domain), so a hot
-//! loop pays nothing for them, plus the trig functions' shortcut for `|x| < pi/4` and their out-of-line Payne-Hanek
-//! reduction for `|x| >= 2^25`.
+//! The hardware primitives (`roundss`, `sqrtss`, FMA, `fmod`) behind [`super::Float`] and the correctly rounded `f32`
+//! kernels behind [`super::Precise`], written for the x86-64-v3 baseline (the default `f32` transcendentals are in
+//! `approx.rs`). Rounding, `sqrt`, `mul_add` and the selects go through `core`'s float maths so LLVM can vectorise
+//! a loop over a slice (`vroundps`, `vsqrtps`); `core::arch` intrinsics are used only where a branch or a lane
+//! trick has to be forced. The `f32` transcendentals here evaluate in `f64` and round once. Each function
+//! documents its maximum error against the correctly rounded result (`ulp` = one unit in the last place of the
+//! `f32` result), measured over dense samples. The only branches are cold fallbacks to the `f64` path for
+//! arguments outside the fast range (non-finite, subnormal, out of domain), so a hot loop pays nothing for them,
+//! plus the trig functions' shortcut for `|x| < pi/4` and their out-of-line Payne-Hanek reduction for
+//! `|x| >= 2^25`.
 
 // `!(x < limit)` is deliberate: it is also true for NaN, which must take the `f64` fallback. The table constants are
 // printed with the digits that identify the stored `f32` / `f64`.

@@ -1,24 +1,41 @@
 //! Scalar float maths without std: the methods std adds to `f32` / `f64` (`sin`, `sqrt`, `floor`, `powf`, ...),
 //! as a trait, tuned for speed on the x86-64-v3 baseline. **Results are not bit-identical across platforms or to std
 //! (determinism is not a goal)**: where a hardware instruction or a short polynomial is faster, it is used.
+//! The `f32` transcendentals are fast kernels with a documented domain and error; [`Precise`] has the correctly
+//! rounded ones.
 //!
 //! Bring [`Float`] into scope (`use anvil_platform::math::Float as _;`) and call sites stay `x.sin()`. Where std is
 //! linked (unit tests), std's inherent method wins, which is harmless. Methods `core` already has (`abs`, `min`,
 //! `max`, `clamp`, `signum`, `copysign`, `to_radians`, ...) are not repeated.
 //!
 //! # What is used
-//! Error is in ulps of the result type, measured against 200-bit mpmath references on 20 000 samples per domain
-//! (glibc, std's `f32::sin` and the like, measured the same way: its worst case is 0.50-0.56 ulp for `f32`,
-//! 0.50-0.52 for `f64`). Every method below is faster than glibc in an array loop on the x86-64-v3 baseline;
-//! `sqrt`, `mul_add` and the rounding family are single instructions and tie.
+//! The default `f32` methods are the *fastest* kernels, with a documented input domain and maximum error; accuracy
+//! is chosen by the name of the function ([`Precise`]'s `*_precise`), never by a run-time switch.
 //! - **Hardware, exact** (`f32` and `f64`): `sqrt`, `floor`, `ceil`, `trunc`, `round_ties_even`, `round`, `fract`
 //!   (`core`'s float maths, which LLVM turns into `roundps` / `roundpd` over a whole vector in a loop and into
 //!   `roundss` / `roundsd` for a lone call), `mul_add` (one FMA). `rem_euclid` / `div_euclid` use one division and
 //!   one FMA, with std's result, for quotients below 2^22 / 2^51; larger ones use an exact integer long division.
-//! - **`f32`**: `exp`, `exp2`, `ln`, `log2`, `log`, `powf` evaluate 128-entry table kernels in `f64` and round once;
-//!   `sin`, `cos`, `sin_cos`, `tan`, `asin`, `acos`, `atan`, `atan2` evaluate `f64` polynomials after an `f64`
-//!   reduction (Payne-Hanek in `f64` arithmetic beyond `|x| >= 1e5`) and round once; `hypot` is a plain `f64` square
-//!   root. Maximum error, ours (glibc in brackets):
+//! - **`f32`, default** (`math/approx.rs`): native-`f32` FMA polynomial kernels with no data-dependent branches, so
+//!   a loop over a slice runs eight AVX2 lanes (4-11x the [`Precise`] kernels per element in a 4096-element loop).
+//!   Outside its domain a kernel gives an unspecified finite value or NaN (never a trap); NaN, infinities, zeros
+//!   as arguments and the like are the domain of [`Precise`]. Maximum error measured against `f64`:
+//!
+//!   | method | domain | error |
+//!   |---|---|---|
+//!   | `sin`, `cos`, `sin_cos` | `\|x\| <= 8192` | 1.5e-7 absolute |
+//!   | `tan` | `\|x\| <= 8192` | 3e-7 relative (poles included) |
+//!   | `asin`, `acos` | `[-1, 1]` | 4.3e-7 absolute |
+//!   | `atan`, `atan2` | finite; `atan2(0, 0) == 0` | 3.3e-7 absolute |
+//!   | `exp2` | `[-125, 126]`, clamped | 1e-7 relative |
+//!   | `exp` | `[-86, 88]`, clamped | 1e-7 relative |
+//!   | `ln`, `log2`, `log` | positive normal | 3e-7 absolute + 1 ulp of the result |
+//!   | `powf` | `x` positive normal, `y log2 x` in `[-125, 126]` | 1.5e-6 relative (`\|y log2 x\| <= 20`), 1e-5 at 125 |
+//!   | `hypot` | `\|x\|, \|y\|` in `[1e-18, 1e18]` | 1 ulp |
+//! - **`f32`, [`Precise`]**: `exp`, `exp2`, `ln`, `log2`, `log`, `powf` evaluate 128-entry table kernels in `f64` and
+//!   round once; `sin`, `cos`, `sin_cos`, `tan`, `asin`, `acos`, `atan`, `atan2` evaluate `f64` polynomials after an
+//!   `f64` reduction (Payne-Hanek in `f64` arithmetic beyond `|x| >= 1e5`) and round once; `hypot` is a plain `f64`
+//!   square root. Error measured against 200-bit mpmath references on 20 000 samples per domain; ours (glibc in
+//!   brackets: its worst case is 0.50-0.56 ulp for `f32`):
 //!
 //!   | method | error (ulp) |
 //!   |---|---|
@@ -54,6 +71,7 @@
 //! called without runtime detection (a build without the flag still runs here, but calls them out of line and is
 //! slower; another architecture does not compile).
 
+mod approx;
 mod double;
 mod fast;
 
@@ -152,63 +170,63 @@ impl Float for f32 {
     }
     #[inline]
     fn sin(self) -> Self {
-        fast::sin_f32(self)
+        approx::sin_f32(self)
     }
     #[inline]
     fn cos(self) -> Self {
-        fast::cos_f32(self)
+        approx::cos_f32(self)
     }
     #[inline]
     fn tan(self) -> Self {
-        fast::tan_f32(self)
+        approx::tan_f32(self)
     }
     #[inline]
     fn asin(self) -> Self {
-        fast::asin_f32(self)
+        approx::asin_f32(self)
     }
     #[inline]
     fn acos(self) -> Self {
-        fast::acos_f32(self)
+        approx::acos_f32(self)
     }
     #[inline]
     fn atan(self) -> Self {
-        fast::atan_f32(self)
+        approx::atan_f32(self)
     }
     #[inline]
     fn atan2(self, x: Self) -> Self {
-        fast::atan2_f32(self, x)
+        approx::atan2_f32(self, x)
     }
     #[inline]
     fn sin_cos(self) -> (Self, Self) {
-        fast::sin_cos_f32(self)
+        approx::sin_cos_f32(self)
     }
     #[inline]
     fn exp(self) -> Self {
-        fast::exp_f32(self)
+        approx::exp_f32(self)
     }
     #[inline]
     fn exp2(self) -> Self {
-        fast::exp2_f32(self)
+        approx::exp2_f32(self)
     }
     #[inline]
     fn ln(self) -> Self {
-        fast::ln_f32(self)
+        approx::ln_f32(self)
     }
     #[inline]
     fn log2(self) -> Self {
-        fast::log2_f32(self)
+        approx::log2_f32(self)
     }
     #[inline]
     fn log(self, base: Self) -> Self {
-        fast::log_f32(self, base)
+        approx::log_f32(self, base)
     }
     #[inline]
     fn powf(self, n: Self) -> Self {
-        fast::powf_f32(self, n)
+        approx::powf_f32(self, n)
     }
     #[inline]
     fn hypot(self, other: Self) -> Self {
-        fast::hypot_f32(self, other)
+        approx::hypot_f32(self, other)
     }
     #[inline]
     fn floor(self) -> Self {
@@ -233,6 +251,91 @@ impl Float for f32 {
     #[inline]
     fn mul_add(self, a: Self, b: Self) -> Self {
         fast::fma_f32(self, a, b)
+    }
+}
+
+/// The correctly rounded `f32` transcendentals: today's 0.50-0.52 ulp kernels, which handle NaN, infinities, zeros,
+/// negative bases, subnormals and huge arguments like std. Slower than the [`Float`] methods (they evaluate in
+/// `f64`, so about half the lanes in a loop); use them where the domain or the error bound of the default kernels
+/// (see the module docs) does not hold. Implemented for `f32` only.
+pub trait Precise: Copy {
+    fn sin_precise(self) -> Self;
+    fn cos_precise(self) -> Self;
+    fn tan_precise(self) -> Self;
+    fn asin_precise(self) -> Self;
+    fn acos_precise(self) -> Self;
+    fn atan_precise(self) -> Self;
+    fn atan2_precise(self, x: Self) -> Self;
+    fn sin_cos_precise(self) -> (Self, Self);
+    fn exp_precise(self) -> Self;
+    fn exp2_precise(self) -> Self;
+    fn ln_precise(self) -> Self;
+    fn log2_precise(self) -> Self;
+    fn log_precise(self, base: Self) -> Self;
+    fn powf_precise(self, n: Self) -> Self;
+    fn hypot_precise(self, other: Self) -> Self;
+}
+
+impl Precise for f32 {
+    #[inline]
+    fn sin_precise(self) -> Self {
+        fast::sin_f32(self)
+    }
+    #[inline]
+    fn cos_precise(self) -> Self {
+        fast::cos_f32(self)
+    }
+    #[inline]
+    fn tan_precise(self) -> Self {
+        fast::tan_f32(self)
+    }
+    #[inline]
+    fn asin_precise(self) -> Self {
+        fast::asin_f32(self)
+    }
+    #[inline]
+    fn acos_precise(self) -> Self {
+        fast::acos_f32(self)
+    }
+    #[inline]
+    fn atan_precise(self) -> Self {
+        fast::atan_f32(self)
+    }
+    #[inline]
+    fn atan2_precise(self, x: Self) -> Self {
+        fast::atan2_f32(self, x)
+    }
+    #[inline]
+    fn sin_cos_precise(self) -> (Self, Self) {
+        fast::sin_cos_f32(self)
+    }
+    #[inline]
+    fn exp_precise(self) -> Self {
+        fast::exp_f32(self)
+    }
+    #[inline]
+    fn exp2_precise(self) -> Self {
+        fast::exp2_f32(self)
+    }
+    #[inline]
+    fn ln_precise(self) -> Self {
+        fast::ln_f32(self)
+    }
+    #[inline]
+    fn log2_precise(self) -> Self {
+        fast::log2_f32(self)
+    }
+    #[inline]
+    fn log_precise(self, base: Self) -> Self {
+        fast::log_f32(self, base)
+    }
+    #[inline]
+    fn powf_precise(self, n: Self) -> Self {
+        fast::powf_f32(self, n)
+    }
+    #[inline]
+    fn hypot_precise(self, other: Self) -> Self {
+        fast::hypot_f32(self, other)
     }
 }
 

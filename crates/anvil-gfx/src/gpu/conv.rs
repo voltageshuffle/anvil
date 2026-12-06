@@ -51,10 +51,12 @@ pub(super) fn buffer_usage(u: BufferUsages) -> vk::BufferUsageFlags {
     r
 }
 
-/// The Vulkan usage of a texture. Every texture also gets `TRANSFER_DST`: a render target is cleared to zero once,
-/// when it is created, and an uploaded texture is written by copies (no cost on desktop drivers).
+/// The Vulkan usage of a texture: exactly what `u` asks for (`COPY_DST` is `TRANSFER_DST`).
 pub(super) fn image_usage(u: TextureUsages, f: TextureFormat) -> vk::ImageUsageFlags {
-    let mut r = vk::ImageUsageFlags::TRANSFER_DST;
+    let mut r = vk::ImageUsageFlags::empty();
+    if u.contains(TextureUsages::COPY_DST) {
+        r |= vk::ImageUsageFlags::TRANSFER_DST;
+    }
     if u.contains(TextureUsages::COPY_SRC) {
         r |= vk::ImageUsageFlags::TRANSFER_SRC;
     }

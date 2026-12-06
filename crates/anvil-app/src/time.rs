@@ -9,7 +9,7 @@
 //! The message queues age on this clock: [`TimePlugin`] lets them swap once per [`MESSAGE_STEP`] of simulation time
 //! (several frames at a high frame rate), and never while [`Time`] is paused. A message therefore stays readable
 //! across a few frames, and a paused clock keeps the requests it was sent.
-use anvil_appcore::{App, First, Plugin, RunFixedMainLoop};
+use anvil_appcore::{App, BeforeUpdate, First, Plugin};
 use anvil_ecs::message::{MessageRegistry, ShouldUpdateMessages};
 use anvil_ecs::prelude::*;
 use anvil_platform::time::Instant;
@@ -165,7 +165,7 @@ impl Plugin for TimePlugin {
         app.insert_resource(Time::default())
             .insert_resource(RealTime::default())
             .add_systems(First, tick)
-            .add_systems(RunFixedMainLoop, release_message_swap);
+            .add_systems(BeforeUpdate, release_message_swap);
         app.world_mut()
             .resource_mut::<MessageRegistry>()
             .should_update = ShouldUpdateMessages::Waiting;

@@ -32,9 +32,8 @@ impl Aabb {
     /// NaN coordinates are ignored where they would otherwise poison the box (`minps` / `maxps` keep the
     /// accumulator); an all-NaN mesh gives an infinite box.
     pub fn from_positions(positions: &[[f32; 3]]) -> Option<Self> {
-        use core::arch::x86_64::{
-            _mm256_loadu_ps, _mm256_max_ps, _mm256_min_ps, _mm256_set1_ps, _mm256_storeu_ps,
-        };
+        use anvil_platform::simd::{max_ps256, min_ps256};
+        use core::arch::x86_64::{_mm256_loadu_ps, _mm256_set1_ps, _mm256_storeu_ps};
         if positions.is_empty() {
             return None;
         }
@@ -58,12 +57,12 @@ impl Aabb {
                         _mm256_loadu_ps(p.add(8)),
                         _mm256_loadu_ps(p.add(16)),
                     );
-                    lo0 = _mm256_min_ps(a, lo0);
-                    lo1 = _mm256_min_ps(b, lo1);
-                    lo2 = _mm256_min_ps(c, lo2);
-                    hi0 = _mm256_max_ps(a, hi0);
-                    hi1 = _mm256_max_ps(b, hi1);
-                    hi2 = _mm256_max_ps(c, hi2);
+                    lo0 = min_ps256(a, lo0);
+                    lo1 = min_ps256(b, lo1);
+                    lo2 = min_ps256(c, lo2);
+                    hi0 = max_ps256(a, hi0);
+                    hi1 = max_ps256(b, hi1);
+                    hi2 = max_ps256(c, hi2);
                 }
                 let (l, h) = (lanes_lo.as_mut_ptr(), lanes_hi.as_mut_ptr());
                 _mm256_storeu_ps(l, lo0);

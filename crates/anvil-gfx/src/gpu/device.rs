@@ -74,7 +74,9 @@ pub fn create(
         queue: opened.queue,
         queue_family: opened.family,
         limits: opened.limits,
+        #[cfg(feature = "gputime")]
         timestamp_period: opened.timestamp_period,
+        #[cfg(feature = "gputime")]
         timestamp_bits: opened.timestamp_bits,
         bindless: Bindless::new(opened.handle, &opened.fns, opened.max_anisotropy),
         allocator: Mutex::new(Allocator::new(opened.memory, opened.memory_priority)),
@@ -99,7 +101,9 @@ struct Opened {
     queue: vk::Queue,
     family: u32,
     limits: Limits,
+    #[cfg(feature = "gputime")]
     timestamp_period: f32,
+    #[cfg(feature = "gputime")]
     timestamp_bits: u32,
     max_anisotropy: f32,
     memory: vk::PhysicalDeviceMemoryProperties,
@@ -243,7 +247,9 @@ fn open_device(
             max_buffer_size: props13.max_buffer_size,
             max_texture_dimension_2d: l.max_image_dimension2_d,
         },
+        #[cfg(feature = "gputime")]
         timestamp_period: l.timestamp_period,
+        #[cfg(feature = "gputime")]
         timestamp_bits: instance
             .queue_families(phys)
             .get(family as usize)
@@ -281,7 +287,9 @@ pub(super) struct DeviceInner {
     pub(super) queue: vk::Queue,
     pub(super) queue_family: u32,
     pub(super) limits: Limits,
+    #[cfg(feature = "gputime")]
     pub(super) timestamp_period: f32,
+    #[cfg(feature = "gputime")]
     pub(super) timestamp_bits: u32,
     pub(super) bindless: Bindless,
     pub(super) allocator: Mutex<Allocator>,
@@ -487,15 +495,28 @@ impl Drop for DeviceInner {
     }
 }
 
+/// How a new texture's contents start.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Init {
+    /// Zeros (colour 0, depth 0.0), cleared by the next frame's uploads; tracked, starting as a copy destination.
+    Zeroed,
+    /// Written only by the upload path; rests in the shader layout, untracked.
+    Uploaded,
+    /// Undefined until fully overwritten; tracked, starting `UNDEFINED`.
+    Undefined,
+}
+
 impl Device {
     pub fn limits(&self) -> Limits {
         self.0.limits
     }
 
+    #[cfg(feature = "gputime")]
     pub fn timestamp_period(&self) -> f32 {
         self.0.timestamp_period
     }
 
+    #[cfg(feature = "gputime")]
     pub fn supports_timestamps(&self) -> bool {
         self.0.timestamp_bits != 0
     }
@@ -545,18 +566,21 @@ impl Device {
     }
 
     /// A 2D texture (array; cube-compatible when it has 6+ square layers). Its contents start as zeros (colour 0,
-    /// depth 0.0): the next frame's uploads clear it.
+    /// depth 0.0): the next frame's uploads clear it. `TRANSFER_DST` usage is implied (the clear).
     pub fn create_texture(&self, desc: &TextureDescriptor<'_>) -> Texture {
-        self.create_texture_impl(desc, false)
+        self.create_texture_impl(desc, Init::Zeroed)
     }
 
-    /// `uploaded`: the texture is written only by the upload path and lives in the shader layout, outside the
-    /// state tracker (see `upload`).
-    pub(super) fn create_texture_impl(
-        &self,
-        desc: &TextureDescriptor<'_>,
-        uploaded: bool,
-    ) -> Texture {
+    /// Like [`Self::create_texture`], but the contents are undefined until the texture is fully overwritten (a
+    /// pass that clears or covers it, or a copy over every subresource): nothing is cleared, and `TRANSFER_DST`
+    /// usage is only set when `desc.usage` has `COPY_DST`. Reading it before it is overwritten yields garbage.
+    pub fn create_texture_undefined(&self, desc: &TextureDescriptor<'_>) -> Texture {
+        self.create_texture_impl(desc, Init::Undefined)
+    }
+
+    /// `init`: how the contents start (see [`Init`]).
+    pub(super) fn create_texture_impl(&self, desc: &TextureDescriptor<'_>, init: Init) -> Texture {
+        let uploaded = init == Init::Uploaded;
         let d = &*self.0;
         let (w, h, layers) = (
             desc.size.width,
@@ -582,7 +606,13 @@ impl Device {
         info.array_layers = layers;
         info.samples = vk::SampleCountFlags::TYPE_1;
         info.tiling = vk::ImageTiling::OPTIMAL;
-        info.usage = conv::image_usage(desc.usage, desc.format);
+        // Zeroed targets are cleared and uploaded textures are copied into: both need `TRANSFER_DST`.
+        let usage = if init == Init::Undefined {
+            desc.usage
+        } else {
+            desc.usage | TextureUsages::COPY_DST
+        };
+        info.usage = conv::image_usage(usage, desc.format);
         info.sharing_mode = vk::SharingMode::EXCLUSIVE;
         info.initial_layout = vk::ImageLayout::UNDEFINED;
         let mut raw = vk::Image::NULL;
@@ -625,7 +655,11 @@ impl Device {
             "vkBindImageMemory",
         );
         d.name(vk::ObjectType::IMAGE, raw.0, desc.label);
-        let initial = if uploaded { Use::Sampled } else { Use::CopyDst };
+        let initial = match init {
+            Init::Zeroed => Use::CopyDst,
+            Init::Uploaded => Use::Sampled,
+            Init::Undefined => Use::Undefined,
+        };
         let state = d.states.lock().alloc(
             layers,
             desc.mip_level_count,
@@ -644,9 +678,10 @@ impl Device {
             uploaded,
             written: AtomicBool::new(false),
         }));
-        // A render target starts as zeros: the upload path clears it before the frame's commands and the tracker
-        // holds it as a copy destination (an uploaded texture is written by the upload path instead).
-        if !uploaded {
+        // A zeroed render target: the upload path clears it before the frame's commands and the tracker holds it as
+        // a copy destination. An uploaded texture is written by the upload path instead; an undefined one is not
+        // touched until its first use.
+        if init == Init::Zeroed {
             self.1.pending.lock().push_clear(d, &texture);
         }
         texture

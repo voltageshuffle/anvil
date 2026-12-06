@@ -10,14 +10,14 @@
 //! through unchanged. Against a scalar `powf` it is ~20× faster per colour (~40× over a slice).
 //! [`srgb8_to_linear`] is exact (a table of correctly rounded values).
 
+use anvil_platform::simd::{max_ps256, min_ps256};
 use core::arch::x86_64::{
     __m256, _CMP_LE_OQ, _mm_loadu_ps, _mm_storeu_ps, _mm256_add_epi32, _mm256_add_ps,
     _mm256_and_si256, _mm256_blend_ps, _mm256_blendv_ps, _mm256_castps_si256,
     _mm256_castps256_ps128, _mm256_castsi256_ps, _mm256_cmp_ps, _mm256_cvtepi32_ps,
-    _mm256_cvtps_epi32, _mm256_div_ps, _mm256_fmadd_ps, _mm256_loadu_ps, _mm256_max_ps,
-    _mm256_min_ps, _mm256_mul_ps, _mm256_set1_epi32, _mm256_set1_ps, _mm256_setzero_ps,
-    _mm256_slli_epi32, _mm256_srai_epi32, _mm256_storeu_ps, _mm256_sub_epi32, _mm256_sub_ps,
-    _mm256_zextps128_ps256,
+    _mm256_cvtps_epi32, _mm256_div_ps, _mm256_fmadd_ps, _mm256_loadu_ps, _mm256_mul_ps,
+    _mm256_set1_epi32, _mm256_set1_ps, _mm256_setzero_ps, _mm256_slli_epi32, _mm256_srai_epi32,
+    _mm256_storeu_ps, _mm256_sub_epi32, _mm256_sub_ps, _mm256_zextps128_ps256,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -335,10 +335,7 @@ unsafe fn log2_lanes(x: __m256) -> __m256 {
 #[inline(always)]
 unsafe fn exp2_lanes(x: __m256) -> __m256 {
     unsafe {
-        let x = _mm256_max_ps(
-            _mm256_min_ps(x, _mm256_set1_ps(126.0)),
-            _mm256_set1_ps(-126.0),
-        );
+        let x = max_ps256(min_ps256(x, _mm256_set1_ps(126.0)), _mm256_set1_ps(-126.0));
         let i = _mm256_cvtps_epi32(x);
         let f = _mm256_sub_ps(x, _mm256_cvtepi32_ps(i));
         let mut p = _mm256_set1_ps(0.000_154_697_32);

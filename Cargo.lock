@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "anvil-app"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "anvil-appcore",
  "anvil-base",
@@ -18,7 +18,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-appcore"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "anvil-base",
  "anvil-ecs",
@@ -30,7 +30,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-base"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "anvil-platform",
  "bytemuck",
@@ -41,7 +41,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-ecs"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "anvil-base",
  "anvil-ecs-macros",
@@ -52,7 +52,6 @@ dependencies = [
  "arrayvec",
  "bitflags",
  "concurrent-queue",
- "derive_more",
  "fixedbitset",
  "indexmap",
  "log",
@@ -65,16 +64,16 @@ dependencies = [
 
 [[package]]
 name = "anvil-ecs-macros"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.10",
+ "syn",
 ]
 
 [[package]]
 name = "anvil-gfx"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "anvil-app",
  "anvil-appcore",
@@ -93,7 +92,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-platform"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "foldhash",
  "hashbrown",
@@ -102,11 +101,11 @@ dependencies = [
 
 [[package]]
 name = "anvil-ptr"
-version = "0.2.3"
+version = "0.2.4"
 
 [[package]]
 name = "anvil-scene"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "anvil-appcore",
  "anvil-ecs",
@@ -116,7 +115,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-shader-build"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "lz4-sys",
  "serde_json",
@@ -124,7 +123,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-sound"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "anvil-platform",
  "lewton",
@@ -133,7 +132,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-tasks"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "anvil-base",
  "anvil-platform",
@@ -144,7 +143,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-utils"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "anvil-base",
  "disqualified",
@@ -152,11 +151,11 @@ dependencies = [
 
 [[package]]
 name = "anvil-vk"
-version = "0.2.3"
+version = "0.2.4"
 
 [[package]]
 name = "anvil-vkgen"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "anyhow",
  "roxmltree",
@@ -164,7 +163,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-window"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "anvil-platform",
  "libc",
@@ -211,7 +210,7 @@ checksum = "6a1f896587b6f2c069c73d2f0913e2d590c3990285cd2f0b6aa02b786b4c679c"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.10",
+ "syn",
 ]
 
 [[package]]
@@ -234,42 +233,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "convert_case"
-version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "633458d4ef8c78b72454de2d54fd6ab2e60f9e02be22f3c6104cdc8a4e0fceb9"
-dependencies = [
- "unicode-segmentation",
-]
-
-[[package]]
 name = "crossbeam-utils"
 version = "0.8.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
-
-[[package]]
-name = "derive_more"
-version = "2.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d751e9e49156b02b44f9c1815bcb94b984cdcc4396ecc32521c739452808b134"
-dependencies = [
- "derive_more-impl",
-]
-
-[[package]]
-name = "derive_more-impl"
-version = "2.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "799a97264921d8623a957f6c3b9011f3b5492f557bbb7a5a19b7fa6d06ba8dcb"
-dependencies = [
- "convert_case",
- "proc-macro2",
- "quote",
- "rustc_version",
- "syn 2.0.119",
- "unicode-xid",
-]
 
 [[package]]
 name = "disqualified"
@@ -439,21 +406,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ca420ddf5554e546a707e0ecb8bd311d505ee00b40982a7064b8bdc48aa59336"
 
 [[package]]
-name = "rustc_version"
-version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92"
-dependencies = [
- "semver",
-]
-
-[[package]]
-name = "semver"
-version = "1.0.28"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
-
-[[package]]
 name = "serde"
 version = "1.0.229"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -479,14 +431,14 @@ checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.10",
+ "syn",
 ]
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.155"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "55fc80767b026ad62432ef142936098b9297efbfe558536166115ac263415999"
 dependencies = [
  "itoa",
  "memchr",
@@ -524,17 +476,6 @@ checksum = "0134f9043ed38b087ac4f7d4af44c79e2c9e5094421fe3164f435ce585953b10"
 
 [[package]]
 name = "syn"
-version = "2.0.119"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "872831b642d1a07999a962a351ed35b955ea2cfc8f3862091e2a240a84f17297"
-dependencies = [
- "proc-macro2",
- "quote",
- "unicode-ident",
-]
-
-[[package]]
-name = "syn"
 version = "3.0.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4ae9ccbea3a7b0b09443036490c8f34a8b1b760fd345e5c0dae0aac718faea79"
@@ -561,7 +502,7 @@ checksum = "fe5197923287db20a58125f0bc85c062f7f2c892de97b18c356f9efb14b28524"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.10",
+ "syn",
 ]
 
 [[package]]
@@ -575,18 +516,6 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
-
-[[package]]
-name = "unicode-segmentation"
-version = "1.13.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c6f5d3c3b1bf09027a88a6bc961fc00497d651009560b5463668dc81b0fa87a8"
-
-[[package]]
-name = "unicode-xid"
-version = "0.2.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ebc1c04c71510c7f702b52b7c350734c9ff1295c464a03335b00bb84fc54f853"
 
 [[package]]
 name = "unsynn"

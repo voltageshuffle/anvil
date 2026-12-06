@@ -151,7 +151,7 @@ impl Voice3d {
                 let step = playback_step(rate, speed, true)?;
                 #[cfg(feature = "vorbis")]
                 if !dec.is_wav() {
-                    let (rx, state) = starter.start_vorbis(dec, self.looped)?;
+                    let (rx, state) = starter.start_vorbis(dec, self.looped, step)?;
                     return Some(BusVoice {
                         ctl,
                         src: Src::Vorbis(vorbis::VorbisSrc {
@@ -211,8 +211,9 @@ impl VoiceStarter {
         &mut self,
         dec: Decoder,
         looped: bool,
+        step: f64,
     ) -> Option<(Rx<[f32; 2]>, Arc<vorbis::StreamState>)> {
-        vorbis::start(&mut self.worker, dec, looped)
+        vorbis::start(&mut self.worker, dec, looped, step)
     }
 }
 

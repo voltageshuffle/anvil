@@ -2,8 +2,9 @@
 //!
 //! A write copies its bytes straight into the queued uploads' persistently mapped staging buffer (grown x2 from
 //! 4 MiB) and notes a copy. [`super::Surface::end_frame`] swaps the queue into the frame slot and records the copies at
-//! the start of the frame's command buffer, in call order, behind one global barrier that orders them after
-//! everything the earlier frames did to the same memory. Textures made by `create_texture_with_data` are
+//! the start of the frame's command buffer, in call order. Copies into buffers that existed before they were queued
+//! come behind one global barrier that orders them after
+//! everything the earlier frames did to the same memory; a fresh `create_buffer_init` buffer and image-only work skip it. Textures made by `create_texture_with_data` are
 //! *uploaded* textures: they are written only here, live in `SHADER_READ_ONLY_OPTIMAL` (`READ_ONLY_OPTIMAL` for depth) and are not tracked (the
 //! tracker holds them as sampled for good). Each run of writes to one wraps the copies in barriers
 //! `UNDEFINED` (first write) or the sampled layout -> `TRANSFER_DST` -> the sampled layout. Other textures copy
@@ -18,7 +19,7 @@ use anvil_scene::image::checked_image_byte_len;
 
 use super::barriers::Batch;
 use super::conv::{align_up, mip_dim};
-use super::device::{Device, DeviceInner};
+use super::device::{Device, DeviceInner, Init};
 use super::memory::{Allocation, Place};
 use core::sync::atomic::Ordering;
 
@@ -59,6 +60,8 @@ pub(super) struct Uploads {
     /// The render targets created since the last frame: each is cleared to zero (colour all-zero, depth 0.0) and
     /// then sits in the transfer-destination layout, as its tracker state says.
     clears: Vec<PendingClear>,
+    /// Some queued copy writes a buffer that existed before it was queued: `record` needs the global barrier.
+    orders_buffers: bool,
 }
 
 struct PendingClear {
@@ -76,6 +79,7 @@ impl Uploads {
         self.copies.clear();
         self.clears.clear();
         self.len = 0;
+        self.orders_buffers = false;
     }
 
     /// `clear` after the frame was submitted: also counts the staging buffer's use for `Staging::trim`.
@@ -154,7 +158,8 @@ impl Uploads {
         }
     }
 
-    /// `data` for `dst` at `offset`; `copy_size >= data.len()` zero-pads the copy.
+    /// `data` for `dst` at `offset`; `copy_size >= data.len()` zero-pads the copy. `fresh`: `dst` was created by
+    /// the call that queues this write, so nothing earlier used it.
     pub(super) fn push_buffer(
         &mut self,
         d: &DeviceInner,
@@ -162,11 +167,13 @@ impl Uploads {
         offset: u64,
         data: &[u8],
         copy_size: u64,
+        fresh: bool,
     ) {
         debug_assert!(
             offset + copy_size <= dst.size(),
             "write past the end of the buffer"
         );
+        self.orders_buffers |= !fresh;
         let at = self.len;
         if let Some(Pending::Buffer {
             dst: last,
@@ -228,16 +235,19 @@ impl Uploads {
         }
         let fns = &d.fns;
         let staging = &self.staging;
-        // Orders this frame's copies after everything earlier frames did (write-after-read and
-        // write-after-write on buffers; images are ordered by the tracker's barriers).
-        memory_barrier(
-            fns,
-            cb,
-            S::ALL_COMMANDS,
-            A::MEMORY_WRITE,
-            S::COPY,
-            A::TRANSFER_WRITE,
-        );
+        // Orders the buffer copies after everything earlier frames did to the same buffers (write-after-read and
+        // write-after-write). Only copies into buffers that existed before need it: a fresh buffer's first write
+        // has no earlier use, and images are ordered by their own barriers (the tracker's, the upload barriers).
+        if self.orders_buffers {
+            memory_barrier(
+                fns,
+                cb,
+                S::ALL_COMMANDS,
+                A::MEMORY_WRITE,
+                S::COPY,
+                A::TRANSFER_WRITE,
+            );
+        }
         self.record_clears(fns, cb, batch);
         if self.copies.is_empty() {
             return;
@@ -531,7 +541,8 @@ fn upload_barrier(
         b.src_stage_mask = if old == vk::ImageLayout::UNDEFINED {
             S::NONE
         } else {
-            shaders
+            // Whatever may still read the sampled layout (a depth texture also as a read-only attachment).
+            super::barriers::Use::Sampled.params(t.format.is_depth()).1
         };
         b.dst_stage_mask = S::COPY;
         b.dst_access_mask = A::TRANSFER_WRITE;
@@ -713,7 +724,19 @@ impl Device {
         self.1
             .pending
             .lock()
-            .push_buffer(&self.0, dst, offset, data, data.len() as u64);
+            .push_buffer(&self.0, dst, offset, data, data.len() as u64, false);
+    }
+
+    /// Queues `data` for the start of `dst`, zero-padded to a multiple of 4 bytes (the padding is written too).
+    pub(crate) fn write_buffer_padded(&self, dst: &Buffer, data: &[u8]) {
+        if data.is_empty() {
+            return;
+        }
+        let size = (data.len() as u64).next_multiple_of(4);
+        self.1
+            .pending
+            .lock()
+            .push_buffer(&self.0, dst, 0, data, size, false);
     }
 
     /// Queues `data`, `row_bytes` per row of blocks (tightly packed), for `extent` texels of mip `mip_level` of
@@ -744,10 +767,11 @@ impl Device {
             usage: desc.usage | BufferUsages::COPY_DST,
         });
         if size > 0 {
+            // A new buffer: nothing earlier touched it, so the copy needs no dependency on earlier frames.
             self.1
                 .pending
                 .lock()
-                .push_buffer(&self.0, &buffer, 0, desc.contents, size);
+                .push_buffer(&self.0, &buffer, 0, desc.contents, size, true);
         }
         buffer
     }
@@ -776,18 +800,41 @@ impl Device {
                 format: desc.format,
                 usage: desc.usage | super::types::TextureUsages::COPY_DST,
             },
-            true,
+            Init::Uploaded,
         );
-        let (block_w, block_h) = desc.format.block_dimensions();
-        let block_bytes = desc.format.block_copy_size();
+        self.queue_texture_data(&texture, data);
+        texture
+    }
+
+    /// Queues `data` over every layer and mip of `texture` (same layout as [`Self::create_texture_with_data`]),
+    /// under one lock. `data.len()` must be exactly the texture's payload size.
+    pub fn write_texture_data(&self, texture: &Texture, data: &[u8]) {
+        let t = &texture.0;
+        assert_eq!(
+            checked_image_byte_len(
+                t.size.width,
+                t.size.height,
+                t.size.depth_or_array_layers,
+                t.mip_level_count,
+                t.format
+            ),
+            Some(data.len()),
+            "texture data holds {} bytes, which does not match the texture's layout",
+            data.len()
+        );
+        self.queue_texture_data(texture, data);
+    }
+
+    /// The one subresource loop: `data` must already be checked against `texture`'s layout.
+    fn queue_texture_data(&self, texture: &Texture, data: &[u8]) {
+        let t = &texture.0;
+        let (block_w, block_h) = t.format.block_dimensions();
+        let block_bytes = t.format.block_copy_size();
         let mut offset = 0usize;
         let mut up = self.1.pending.lock();
-        for layer in 0..desc.size.depth_or_array_layers {
-            for mip in 0..desc.mip_level_count {
-                let (w, h) = (
-                    mip_dim(desc.size.width, mip),
-                    mip_dim(desc.size.height, mip),
-                );
+        for layer in 0..t.size.depth_or_array_layers {
+            for mip in 0..t.mip_level_count {
+                let (w, h) = (mip_dim(t.size.width, mip), mip_dim(t.size.height, mip));
                 let row_bytes = w.div_ceil(block_w) * block_bytes;
                 let len = row_bytes as usize * h.div_ceil(block_h) as usize;
                 let end = offset + len;
@@ -798,7 +845,7 @@ impl Device {
                 };
                 up.push_image(
                     &self.0,
-                    &texture,
+                    texture,
                     mip,
                     layer,
                     &data[offset..end],
@@ -808,6 +855,5 @@ impl Device {
                 offset = end;
             }
         }
-        texture
     }
 }

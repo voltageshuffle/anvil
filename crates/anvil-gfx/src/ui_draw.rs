@@ -4,7 +4,7 @@
 //! The CPU side (layout + extract → `ExtractedUi`, in `ui::pass`) is CPU-only; this module copies the extracted quads' vertices
 //! and indices into the frame arena (built in place, one allocation) and records the batches into a caller-provided encoder + target view. Textures
 //! are read through their bindless indices (`UiPush`), re-pushed per batch; the render targets the batches
-//! sample are moved to the sampled layout by `draw` itself (`CommandEncoder::read_barrier`).
+//! sample are moved to the sampled layout in the pass's own barrier (`begin_rendering_with_reads`).
 //!
 //! Note: gamma-space blending (the engine's UNORM convention), raw texture sampling. The four
 //! pipelines (over / additive / masked / gradient) match `shaders/ui.slang`; they draw straight
@@ -50,14 +50,14 @@ pub(super) struct UiPush {
     pub(super) _pad: u32,
 }
 
-/// One draw: a run of indices with one texture, mask, pipeline kind and clip. `mask` is 0 for the pipelines
-/// that do not read it.
+/// One draw: a run of indices with one texture, mask, pipeline kind and scissor `[x, y, width, height]`. `mask` is
+/// 0 for the pipelines that do not read it.
 struct UiBatch {
     range: core::ops::Range<u32>,
     tex: u32,
     kind: QuadKind,
     mask: u32,
-    clip: Rect,
+    scissor: [u32; 4],
 }
 
 pub struct UiPipelines {
@@ -157,9 +157,11 @@ impl UiPipelines {
 pub struct UiFrame {
     vertex_range: Option<gpu::BufferRange>,
     index_range: Option<gpu::BufferRange>,
+    /// The target size the quads were collected for (the push constants' viewport).
+    viewport: [f32; 2],
     batches: Vec<UiBatch>,
     /// The images the batches sample that live in the state tracker (render targets), in first-use order: `draw`
-    /// moves them to the sampled layout.
+    /// moves them to the sampled layout in the pass's own barrier.
     tracked_reads: Vec<AssetId<Image>>,
     tracked_seen: HashSet<AssetId<Image>>,
 }
@@ -184,16 +186,6 @@ fn lookup(
     }
 }
 
-/// The scissor rectangle `[x, y, width, height]` of `clip` in a `viewport`, `None` when it covers no pixel.
-/// Each endpoint is clamped to the viewport on its own, then truncated to a pixel.
-fn scissor(clip: Rect, viewport: [f32; 2]) -> Option<[u32; 4]> {
-    let x0 = clip.min.x.max(0.0).min(viewport[0]) as u32;
-    let y0 = clip.min.y.max(0.0).min(viewport[1]) as u32;
-    let x1 = clip.max.x.max(0.0).min(viewport[0]) as u32;
-    let y1 = clip.max.y.max(0.0).min(viewport[1]) as u32;
-    (x1 > x0 && y1 > y0).then(|| [x0, y0, x1 - x0, y1 - y0])
-}
-
 impl UiFrame {
     /// Builds `quads` straight into the frame arena. `textures` must be the cache passed to [`Self::draw`], with
     /// no update in between: `draw` looks up the render targets recorded here.
@@ -208,6 +200,7 @@ impl UiFrame {
         self.tracked_seen.clear();
         self.vertex_range = None;
         self.index_range = None;
+        self.viewport = quads.viewport.to_array();
         let n = quads.draw.len();
         if n == 0 {
             return;
@@ -252,16 +245,17 @@ impl UiFrame {
         let mut last_mask = None;
         for &qi in &quads.draw {
             debug_assert!((qi as usize) < quads.quads.len());
-            // SAFETY: `draw` holds indices into `quads` (`collect_ui` builds both).
+            // SAFETY: `draw` holds indices into `quads` (`UiCollector::collect` builds both).
             let q = unsafe { quads.quads.get_unchecked(qi as usize) };
+            // A gradient (and an untextured quad) has no image: nothing to resolve.
             let (tex_index, uv, image_tracked) = match q.image {
                 None => (0, q.uv, false),
                 Some(id) => {
                     let Some((index, size, tracked)) = lookup(&mut last_image, id, &mut tex) else {
                         continue;
                     };
-                    let r = q.uv;
-                    if r.width() > 1.0 || r.height() > 1.0 {
+                    if q.texels {
+                        let r = q.uv;
                         let n = Vec4::new(r.min.x, r.min.y, r.max.x, r.max.y)
                             / Vec4::new(size.x, size.y, size.x, size.y);
                         // `size` is positive, so an ordered rect stays ordered (no `Rect::new` min/max).
@@ -274,7 +268,7 @@ impl UiFrame {
                             tracked,
                         )
                     } else {
-                        (index, r, tracked)
+                        (index, q.uv, tracked)
                     }
                 }
             };
@@ -340,7 +334,7 @@ impl UiFrame {
                 last.tex == tex_index
                     && last.mask == mask_index
                     && last.kind == q.kind
-                    && last.clip == q.clip
+                    && last.scissor == q.scissor
             });
             if merge {
                 self.batches.last_mut().unwrap().range.end = end;
@@ -350,15 +344,13 @@ impl UiFrame {
                     tex: tex_index,
                     kind: q.kind,
                     mask: mask_index,
-                    clip: q.clip,
+                    scissor: q.scissor,
                 });
-                if q.kind != QuadKind::Gradient {
-                    if let (Some(id), true) = (q.image, image_tracked) {
-                        self.track(id);
-                    }
-                    if let (Some(id), true) = (q.mask, mask_tracked) {
-                        self.track(id);
-                    }
+                if image_tracked && let Some(id) = q.image {
+                    self.track(id);
+                }
+                if mask_tracked && let Some(id) = q.mask {
+                    self.track(id);
                 }
             }
         }
@@ -370,36 +362,36 @@ impl UiFrame {
         }
     }
 
-    /// Record the UI batches over `target` (LoadOp::Load — draws over the finished frame).
+    /// Record the UI batches over `target` (LoadOp::Load — draws over the finished frame). The render targets the
+    /// batches sample move to the sampled layout in the pass's own barrier.
     pub fn draw(
         &self,
         encoder: &mut gpu::CommandEncoder,
         target: &gpu::TextureView,
         p: &UiPipelines,
-        viewport: [f32; 2],
         textures: &GpuTextures,
     ) {
         let (Some(vb), Some(ib)) = (self.vertex_range, self.index_range) else {
             return;
         };
-        if self.batches.is_empty() {
-            return;
-        }
-        encoder.read_barrier(self.tracked_reads.iter().map(|&id| {
-            &textures
-                .get(id)
-                .expect("prepared UI texture is still cached")
-                .texture
-        }));
-        let mut pass = encoder.begin_rendering(&gpu::Rendering {
-            reads: &[],
-            colors: &[gpu::Attachment {
-                view: target,
-                load: gpu::Load::Load,
-                store: true,
-            }],
-            depth: None,
-        });
+        let viewport = self.viewport;
+        let mut pass = encoder.begin_rendering_with_reads(
+            &gpu::Rendering {
+                reads: &[],
+                colors: &[gpu::Attachment {
+                    view: target,
+                    load: gpu::Load::Load,
+                    store: true,
+                }],
+                depth: None,
+            },
+            self.tracked_reads.iter().map(|&id| {
+                &textures
+                    .get(id)
+                    .expect("prepared UI texture is still cached")
+                    .texture
+            }),
+        );
         pass.set_vertex_buffer(0, vb);
         pass.set_index_buffer(ib, gpu::vk::IndexType::UINT32);
         let mut push = UiPush {
@@ -412,9 +404,7 @@ impl UiFrame {
         let mut pushed = false;
         let mut last_scissor: Option<[u32; 4]> = None;
         for batch in &self.batches {
-            let Some(r) = scissor(batch.clip, viewport) else {
-                continue;
-            };
+            let r = batch.scissor;
             let mask = batch.mask;
             let pipeline = match batch.kind {
                 QuadKind::Over => &p.over,

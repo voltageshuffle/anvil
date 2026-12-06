@@ -142,6 +142,20 @@ impl MultiThreadedExecutor {
     }
 
     pub(super) fn init(&mut self, schedule: &SystemSchedule) {
+        // ANVIL-PATCH: A topologically sorted DAG has only one possible order iff every
+        // adjacent pair has a dependency edge. No systems (or their conditions) can overlap.
+        if schedule
+            .system_dependents
+            .iter()
+            .take(schedule.systems.len().saturating_sub(1))
+            .enumerate()
+            .all(|(i, dependents)| dependents.contains(&(i + 1)))
+        {
+            self.parallel = false;
+            self.single.init(schedule);
+            return;
+        }
+
         let state = self.state.get_mut();
         // pre-allocate space
         let sys_count = schedule.system_ids.len();
@@ -229,8 +243,7 @@ impl MultiThreadedExecutor {
 
         state.num_dependencies_remaining = Vec::with_capacity(sys_count);
 
-        // Nothing can overlap unless two `Send`, non-exclusive systems don't conflict. Dependencies are
-        // ignored, which is conservative.
+        // Otherwise, look for a compatible pair. Ignoring dependencies here is conservative.
         let metadata = &state.system_task_metadata;
         self.parallel = (0..sys_count).any(|i| {
             let a = &metadata[i];
@@ -241,7 +254,9 @@ impl MultiThreadedExecutor {
                     b.is_send && !b.is_exclusive && !a.conflicting_systems.contains(j)
                 })
         });
-        self.single.init(schedule);
+        if !self.parallel {
+            self.single.init(schedule);
+        }
     }
 
     pub(super) fn run(

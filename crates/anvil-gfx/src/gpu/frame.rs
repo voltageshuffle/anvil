@@ -1,7 +1,7 @@
 //! The window's swapchain and the two frame slots.
 //!
 //! A slot is a command pool with two command buffers (the frame's uploads and its commands), an acquire semaphore, a
-//! fence, the frame arena and a timestamp query pool (created when timestamps
+//! fence, the frame arena and (`gputime`) a timestamp query pool (created when timestamps
 //! are turned on). The swapchain is B8G8R8A8_UNORM,
 //! else R8G8B8A8_UNORM, in SRGB_NONLINEAR (the frame holds gamma bytes already), with TRANSFER_SRC usage when
 //! supported, 3 images preferred and one render-finished semaphore per image.
@@ -31,6 +31,7 @@ use super::resources::{Texture, TextureInner, TextureView, TextureViewInner};
 use super::types::{Extent3d, PresentMode, TextureFormat, TextureUsages};
 use super::upload::Uploads;
 
+#[cfg(feature = "gputime")]
 pub(super) const TIMESTAMPS: u32 = 64;
 const FRAMES: usize = 2;
 
@@ -41,9 +42,13 @@ struct Slot {
     upload_cb: vk::CommandBuffer,
     acquire: vk::Semaphore,
     fence: vk::Fence,
+    #[cfg(feature = "gputime")]
     query_pool: vk::QueryPool,
+    #[cfg(feature = "gputime")]
     ts_count: u32,
+    #[cfg(feature = "gputime")]
     ts_raw: Vec<u64>,
+    #[cfg(feature = "gputime")]
     ts: Vec<u64>,
     serial: u64,
     uploads: Uploads,
@@ -89,9 +94,13 @@ impl Slot {
             upload_cb: cbs[1],
             acquire,
             fence,
+            #[cfg(feature = "gputime")]
             query_pool: vk::QueryPool::NULL,
+            #[cfg(feature = "gputime")]
             ts_count: 0,
+            #[cfg(feature = "gputime")]
             ts_raw: Vec::new(),
+            #[cfg(feature = "gputime")]
             ts: Vec::new(),
             serial: 0,
             uploads: Uploads::default(),
@@ -140,6 +149,7 @@ pub struct Surface {
     dirty: bool,
     /// The surface rejected the swapchain (out of date, lost): it must be rebuilt.
     stale: bool,
+    #[cfg(feature = "gputime")]
     timestamps_on: bool,
     slots: [Slot; FRAMES],
     frame: u64,
@@ -199,6 +209,7 @@ impl Surface {
             present_mode: PresentMode::AutoVsync,
             dirty: true,
             stale: false,
+            #[cfg(feature = "gputime")]
             timestamps_on: false,
             slots,
             frame: 0,
@@ -235,6 +246,7 @@ impl Surface {
 
     /// Turns the per-frame timestamp queries on or off ([`CommandEncoder::write_timestamp`]); a no-op on a queue
     /// without timestamps.
+    #[cfg(feature = "gputime")]
     pub fn set_timestamps(&mut self, on: bool) {
         self.timestamps_on = on && self.device.supports_timestamps();
     }
@@ -453,6 +465,7 @@ impl Surface {
         d.drain(slot.serial);
         slot.uploads.trim(d);
         slot.arena.as_mut().expect("the slot's arena").reset();
+        #[cfg(feature = "gputime")]
         if self.timestamps_on && slot.query_pool == vk::QueryPool::NULL {
             let mut info = vk::QueryPoolCreateInfo::default();
             info.query_type = vk::QueryType::TIMESTAMP;
@@ -463,6 +476,7 @@ impl Surface {
                 "vkCreateQueryPool",
             );
         }
+        #[cfg(feature = "gputime")]
         if slot.ts_count > 0 {
             let n = slot.ts_count as usize;
             slot.ts_raw.clear();
@@ -556,6 +570,7 @@ impl Surface {
         d.states
             .lock()
             .reset(sw_image.texture.0.state, Use::Acquired);
+        #[cfg(feature = "gputime")]
         let timestamps_on = self.timestamps_on && slot.query_pool != vk::QueryPool::NULL;
         let cb = slot.cb;
         let mut begin = vk::CommandBufferBeginInfo::default();
@@ -565,6 +580,7 @@ impl Surface {
             unsafe { (d.fns.begin_command_buffer)(cb, &begin) },
             "vkBeginCommandBuffer",
         );
+        #[cfg(feature = "gputime")]
         if timestamps_on {
             // SAFETY: `cb` is recording, outside a pass.
             unsafe { (d.fns.cmd_reset_query_pool)(cb, slot.query_pool, 0, TIMESTAMPS) };
@@ -583,17 +599,15 @@ impl Surface {
                 null(),
             )
         };
+        let encoder = CommandEncoder::new(device.clone(), cb, core::mem::take(&mut slot.batch));
+        #[cfg(feature = "gputime")]
+        let encoder = encoder.with_timestamps(slot.query_pool, timestamps_on);
         Some(Frame {
             texture: sw_image.texture.clone(),
             view: sw_image.view.clone(),
-            encoder: CommandEncoder::new(
-                device.clone(),
-                cb,
-                slot.query_pool,
-                timestamps_on,
-                core::mem::take(&mut slot.batch),
-            ),
+            encoder,
             slot: index,
+            #[cfg(feature = "gputime")]
             ts: core::mem::take(&mut slot.ts),
             arena: slot.arena.take().expect("the slot's arena"),
         })
@@ -607,6 +621,7 @@ impl Surface {
             view: _,
             mut encoder,
             slot: index,
+            #[cfg(feature = "gputime")]
             ts,
             arena,
         } = frame;
@@ -634,7 +649,10 @@ impl Surface {
             unsafe { (d.fns.end_command_buffer)(cb) },
             "vkEndCommandBuffer",
         );
+        #[cfg(feature = "gputime")]
         let (timestamps_on, timestamps, mut batch) = encoder.finish();
+        #[cfg(not(feature = "gputime"))]
+        let mut batch = encoder.finish();
         let acquire_stage = core::mem::take(&mut batch.acquire_stage);
         // The writes queued since the last frame become this frame's uploads, recorded into their own command
         // buffer that the submit runs first (none on a frame without uploads). The swap hands the device the
@@ -689,8 +707,11 @@ impl Surface {
         );
 
         slot.serial = d.serial();
-        slot.ts_count = if timestamps_on { timestamps } else { 0 };
-        slot.ts = ts;
+        #[cfg(feature = "gputime")]
+        {
+            slot.ts_count = if timestamps_on { timestamps } else { 0 };
+            slot.ts = ts;
+        }
         slot.arena = Some(arena);
         slot.batch = batch;
         slot.uploads.finish_frame();
@@ -749,6 +770,7 @@ impl Drop for Surface {
                 (d.fns.destroy_command_pool)(d.handle, slot.pool, null());
                 (d.fns.destroy_semaphore)(d.handle, slot.acquire, null());
                 (d.fns.destroy_fence)(d.handle, slot.fence, null());
+                #[cfg(feature = "gputime")]
                 if slot.query_pool != vk::QueryPool::NULL {
                     (d.fns.destroy_query_pool)(d.handle, slot.query_pool, null());
                 }
@@ -794,6 +816,7 @@ pub struct Frame {
     pub view: TextureView,
     pub encoder: CommandEncoder,
     pub slot: usize,
+    #[cfg(feature = "gputime")]
     ts: Vec<u64>,
     /// The frame's bump arena: shader-visible data for this frame only (see [`FrameArena`]). A public field next to
     /// `encoder`, so a drawer can borrow both at once.
@@ -803,6 +826,7 @@ pub struct Frame {
 impl Frame {
     /// The timestamp ticks of the last frame that used this slot (index = timestamp index); empty when it wrote
     /// none or timestamps are off. Multiply by [`Device::timestamp_period`] for nanoseconds.
+    #[cfg(feature = "gputime")]
     pub fn timestamps(&self) -> &[u64] {
         &self.ts
     }

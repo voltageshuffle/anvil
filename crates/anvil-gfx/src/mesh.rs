@@ -122,7 +122,6 @@ pub struct GpuMeshes {
     changed: HashSet<AssetId<Mesh>>,
     vertices: Vec<Vertex>,
     shadow_vertices: Vec<[f32; 5]>,
-    index_padding: Vec<u8>,
 }
 
 impl GpuMeshes {
@@ -155,19 +154,12 @@ impl GpuMeshes {
             changed,
             vertices,
             shadow_vertices,
-            index_padding,
         } = self;
         if !*initialized {
             for (id, mesh) in meshes.iter() {
-                if let Some(gpu) = upload_mesh(
-                    gfx,
-                    mesh,
-                    bounds.get(id),
-                    None,
-                    vertices,
-                    shadow_vertices,
-                    index_padding,
-                ) {
+                if let Some(gpu) =
+                    upload_mesh(gfx, mesh, bounds.get(id), None, vertices, shadow_vertices)
+                {
                     entries.insert(id, gpu);
                 }
             }
@@ -182,31 +174,12 @@ impl GpuMeshes {
         for id in changed.drain() {
             let old = entries.remove(&id);
             if let Some(mesh) = meshes.get(id)
-                && let Some(gpu) = upload_mesh(
-                    gfx,
-                    mesh,
-                    bounds.get(id),
-                    old,
-                    vertices,
-                    shadow_vertices,
-                    index_padding,
-                )
+                && let Some(gpu) =
+                    upload_mesh(gfx, mesh, bounds.get(id), old, vertices, shadow_vertices)
             {
                 entries.insert(id, gpu);
             }
         }
-    }
-}
-
-fn write_aligned(gfx: &GfxDevice, buffer: &gpu::Buffer, bytes: &[u8], padding: &mut Vec<u8>) {
-    let remainder = bytes.len() % 4;
-    if remainder == 0 {
-        gfx.device.write_buffer(buffer, 0, bytes);
-    } else {
-        padding.clear();
-        padding.extend_from_slice(bytes);
-        padding.resize(bytes.len() + 4 - remainder, 0);
-        gfx.device.write_buffer(buffer, 0, padding);
     }
 }
 
@@ -218,7 +191,6 @@ fn fill_buffer(
     label: &'static str,
     usage: gpu::BufferUsages,
     bytes: &[u8],
-    padding: &mut Vec<u8>,
 ) -> gpu::Buffer {
     let padded = (bytes.len() as u64).next_multiple_of(4);
     match old {
@@ -237,7 +209,7 @@ fn fill_buffer(
                     usage,
                 })
             };
-            write_aligned(gfx, &buffer, bytes, padding);
+            gfx.device.write_buffer_padded(&buffer, bytes);
             buffer
         }
     }
@@ -250,7 +222,6 @@ fn upload_mesh(
     old: Option<GpuMesh>,
     vertices: &mut Vec<Vertex>,
     shadow: &mut Vec<[f32; 5]>,
-    padding: &mut Vec<u8>,
 ) -> Option<GpuMesh> {
     if mesh.indices.is_empty() {
         return None;
@@ -270,7 +241,6 @@ fn upload_mesh(
         "anvil_gfx_mesh_vertices",
         gpu::BufferUsages::VERTEX | gpu::BufferUsages::COPY_DST,
         bytemuck::cast_slice(vertices),
-        padding,
     );
     let shadow_buffer = fill_buffer(
         gfx,
@@ -278,7 +248,6 @@ fn upload_mesh(
         "anvil_gfx_mesh_shadow",
         gpu::BufferUsages::VERTEX | gpu::BufferUsages::COPY_DST,
         bytemuck::cast_slice(shadow),
-        padding,
     );
     let (index_bytes, index_format): (&[u8], _) = match &mesh.indices {
         Indices::U16(v) => (bytemuck::cast_slice(v), gpu::vk::IndexType::UINT16),
@@ -290,7 +259,6 @@ fn upload_mesh(
         "anvil_gfx_mesh_indices",
         gpu::BufferUsages::INDEX | gpu::BufferUsages::COPY_DST,
         index_bytes,
-        padding,
     );
     Some(GpuMesh {
         vertex_buffer,

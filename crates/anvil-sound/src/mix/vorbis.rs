@@ -20,6 +20,10 @@ const RING_FRAMES: usize = 32_768;
 const PREFILL_FRAMES: usize = 16_384;
 /// A ring at or above this occupancy is not decoded into.
 const HIGH_WATER: usize = 24_576;
+/// Target occupancy after sleeping, leaving queued audio for callback bursts and decode work.
+const LOW_WATER: usize = HIGH_WATER * 3 / 4;
+/// Bound the time to notice a cancelled voice, even if its ring has stopped draining.
+const MAX_SLEEP: Duration = Duration::from_millis(32);
 /// Frames decoded for one voice per visit.
 const QUANTUM: usize = 1_024;
 
@@ -66,6 +70,8 @@ struct Job {
     state: Arc<StreamState>,
     prefill: Option<Arc<Prefill>>,
     looped: bool,
+    /// Wall time per source frame at the voice's playback speed.
+    seconds_per_frame: f64,
     /// Frames decoded since the start or the last rewind: a pass of none is never rewound.
     frames_this_pass: usize,
 }
@@ -110,6 +116,7 @@ pub(super) fn start(
     worker: &mut Option<Worker>,
     dec: Decoder,
     looped: bool,
+    step: f64,
 ) -> Option<(Rx<[f32; 2]>, Arc<StreamState>)> {
     if worker.is_none() {
         *worker = Some(Worker::new()?);
@@ -130,6 +137,7 @@ pub(super) fn start(
         state: state.clone(),
         prefill: Some(prefill.clone()),
         looped,
+        seconds_per_frame: 1.0 / (f64::from(super::OUT_HZ) * step),
         frames_this_pass: 0,
     });
     loop {
@@ -142,7 +150,7 @@ pub(super) fn start(
 }
 
 enum Visit {
-    Idle,
+    Idle(f64),
     Worked,
     Done,
 }
@@ -153,10 +161,14 @@ fn run(shared: &WorkerShared) {
     while !shared.stop.load(Ordering::Acquire) {
         active.append(&mut shared.pending.lock());
         let mut worked = false;
+        let mut wait = MAX_SLEEP.as_secs_f64();
         let mut i = 0;
         while i < active.len() && !shared.stop.load(Ordering::Relaxed) {
             match visit(&mut active[i], &mut scratch) {
-                Visit::Idle => i += 1,
+                Visit::Idle(seconds) => {
+                    wait = wait.min(seconds);
+                    i += 1;
+                }
                 Visit::Worked => {
                     worked = true;
                     i += 1;
@@ -173,7 +185,7 @@ fn run(shared: &WorkerShared) {
         if active.is_empty() {
             shared.wake.park();
         } else {
-            shared.wake.park_timeout(Duration::from_millis(2));
+            shared.wake.park_timeout(Duration::from_secs_f64(wait));
         }
     }
     active.append(&mut shared.pending.lock());
@@ -194,8 +206,9 @@ fn visit(job: &mut Job, scratch: &mut [f32; 2 * QUANTUM]) -> Visit {
         return Visit::Done;
     }
     let free = job.tx.free_frames();
-    if RING_FRAMES - free >= HIGH_WATER {
-        return Visit::Idle;
+    let queued = RING_FRAMES - free;
+    if queued >= HIGH_WATER {
+        return Visit::Idle((queued - LOW_WATER) as f64 * job.seconds_per_frame);
     }
     let want = QUANTUM.min(free);
     let mut n = 0;

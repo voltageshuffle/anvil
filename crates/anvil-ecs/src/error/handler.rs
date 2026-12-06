@@ -1,9 +1,11 @@
-use core::fmt::Display;
+use core::{
+    fmt::Display,
+    ops::{Deref, DerefMut},
+};
 
 use crate::{change_detection::Tick, error::EngineError, prelude::Resource};
 use anvil_ecs::error::Severity;
 use anvil_utils::prelude::DebugName;
-use derive_more::derive::{Deref, DerefMut};
 
 /// Context for a [`EngineError`] to aid in debugging.
 #[derive(Debug, PartialEq, Eq, Clone)]
@@ -111,8 +113,24 @@ pub type ErrorHandler = fn(EngineError, ErrorContext);
 ///
 /// When updated while a [`Schedule`] is running, it doesn't take effect for
 /// that schedule until it's completed.
-#[derive(Resource, Deref, DerefMut, Copy, Clone)]
+#[derive(Resource, Copy, Clone)]
 pub struct FallbackErrorHandler(pub ErrorHandler);
+
+impl Deref for FallbackErrorHandler {
+    type Target = ErrorHandler;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl DerefMut for FallbackErrorHandler {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
 
 impl Default for FallbackErrorHandler {
     fn default() -> Self {

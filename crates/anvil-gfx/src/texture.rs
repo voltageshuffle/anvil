@@ -197,31 +197,5 @@ fn create_texture(gfx: &GfxDevice, img: &Image) -> GpuTexture {
 }
 
 fn write_texture_data(gfx: &GfxDevice, gpu: &GpuTexture, data: &[u8]) {
-    let (bw, bh) = gpu.format.block_dimensions();
-    let block_bytes = gpu.format.block_copy_size();
-    let mut offset = 0usize;
-    for layer in 0..gpu.size.depth_or_array_layers {
-        let (mut mw, mut mh) = (gpu.size.width, gpu.size.height);
-        for mip in 0..gpu.mip_level_count {
-            let wb = mw.div_ceil(bw);
-            let hb = mh.div_ceil(bh);
-            let row_bytes = wb * block_bytes;
-            let end = offset + row_bytes as usize * hb as usize;
-            gfx.device.write_texture(
-                &gpu.texture,
-                mip,
-                layer,
-                &data[offset..end],
-                row_bytes,
-                Extent3d {
-                    width: mw,
-                    height: mh,
-                    depth_or_array_layers: 1,
-                },
-            );
-            offset = end;
-            mw = (mw / 2).max(1);
-            mh = (mh / 2).max(1);
-        }
-    }
+    gfx.device.write_texture_data(&gpu.texture, data);
 }

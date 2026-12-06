@@ -23,8 +23,6 @@ use crate::{
     world::{DeferredWorld, World, unsafe_world_cell::UnsafeWorldCell},
 };
 
-use derive_more::derive::Into;
-
 use core::{
     fmt::Debug,
     iter,
@@ -305,8 +303,15 @@ impl<B: Bundle> EventPattern for Despawn<B> {
 
 /// Wrapper around [`Entity`] for [`RemovedComponents`].
 /// Internally, `RemovedComponents` uses these as an [`Messages<RemovedComponentEntity>`].
-#[derive(Message, Debug, Clone, Into)]
+#[derive(Message, Debug, Clone)]
 pub struct RemovedComponentEntity(Entity);
+
+impl From<RemovedComponentEntity> for Entity {
+    #[inline]
+    fn from(value: RemovedComponentEntity) -> Self {
+        value.0
+    }
+}
 
 /// Wrapper around a [`MessageCursor<RemovedComponentEntity>`] so that we
 /// can differentiate messages between components.

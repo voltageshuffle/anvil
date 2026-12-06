@@ -18,6 +18,15 @@ use core::ops::{
 #[cfg_attr(test, allow(unused_imports))]
 use anvil_platform::math::Float as _;
 
+/// The sum of all four lanes in every lane.
+#[inline(always)]
+unsafe fn sum_splat(p: __m128) -> __m128 {
+    unsafe {
+        let t = _mm_add_ps(p, _mm_shuffle_ps::<0b10_11_00_01>(p, p));
+        _mm_add_ps(t, _mm_shuffle_ps::<0b01_00_11_10>(t, t))
+    }
+}
+
 const _: () = assert!(
     cfg!(all(target_feature = "avx2", target_feature = "fma")),
     "the engine's baseline is x86-64-v3 (AVX2 + FMA): build with -Ctarget-cpu=x86-64-v3"
@@ -497,14 +506,12 @@ macro_rules! simd_vec {
 
             #[inline]
             pub fn min(self, r: Self) -> Self {
-                // SAFETY: SSE (see the module docs).
-                Self(unsafe { _mm_min_ps(self.0, r.0) })
+                Self(anvil_platform::simd::min_ps(self.0, r.0))
             }
 
             #[inline]
             pub fn max(self, r: Self) -> Self {
-                // SAFETY: as above.
-                Self(unsafe { _mm_max_ps(self.0, r.0) })
+                Self(anvil_platform::simd::max_ps(self.0, r.0))
             }
 
             #[inline]
@@ -547,11 +554,12 @@ macro_rules! simd_vec {
                 1.0 / self.length()
             }
 
-            /// Unit length; zero, infinite and NaN vectors give NaN lanes.
+            /// Unit length; zero, infinite and NaN vectors give NaN lanes. (`rsqrtps` plus a Newton step measured
+            /// 15-20% slower than `sqrtps` + `divps` over a slice, so the exact form is the only one.)
             #[inline]
             pub fn normalize(self) -> Self {
                 // SAFETY: as above.
-                Self(unsafe { _mm_div_ps(self.0, _mm_sqrt_ps(self.dot_splat(self))) })
+                Self(unsafe { _mm_div_ps(self.0, _mm_sqrt_ps(self.len_sq_splat())) })
             }
 
             /// `None` when the length is zero, infinite or NaN.
@@ -761,11 +769,16 @@ impl Vec3A {
         Self(v.0)
     }
 
-    /// `dot(self, r)` in every lane (`dpps`: one instruction, so it pays for `normalize`).
+    /// `length_squared` in every lane (two shuffles and two adds, cheaper than `dpps`).
     #[inline(always)]
-    fn dot_splat(self, r: Self) -> __m128 {
+    fn len_sq_splat(self) -> __m128 {
         // SAFETY: SSE4.1 baseline.
-        unsafe { _mm_dp_ps::<0x7F>(self.0, r.0) }
+        unsafe {
+            sum_splat(_mm_blend_ps::<8>(
+                _mm_mul_ps(self.0, self.0),
+                _mm_setzero_ps(),
+            ))
+        }
     }
 
     /// `(x·x' + y·y') + z·z'` (shuffles and adds: much faster than `dpps` when only the scalar is wanted).
@@ -875,11 +888,11 @@ impl Vec4 {
         unsafe { core::mem::transmute(self.0) }
     }
 
-    /// `dot(self, r)` in every lane (`dpps`: one instruction, so it pays for `normalize`).
+    /// `length_squared` in every lane (two shuffles and two adds, cheaper than `dpps`).
     #[inline(always)]
-    fn dot_splat(self, r: Self) -> __m128 {
+    fn len_sq_splat(self) -> __m128 {
         // SAFETY: SSE4.1 baseline.
-        unsafe { _mm_dp_ps::<0xFF>(self.0, r.0) }
+        unsafe { sum_splat(_mm_mul_ps(self.0, self.0)) }
     }
 
     /// `(x·x' + z·z') + (y·y' + w·w')` (shuffles and adds: much faster than `dpps` when only the scalar is wanted).

@@ -1,4 +1,4 @@
-//! The engine's UI: absolutely positioned quads in physical pixels, collected by [`pass::collect_ui`]
+//! The engine's UI: absolutely positioned quads in physical pixels, collected by [`pass::UiCollector`]
 //! and drawn by [`crate::ui_draw`] over the finished gamma frame. Every rect is
 //! precomputed by the game; this module only lays out, batches, stacks and clips quads.
 //!
@@ -20,7 +20,7 @@
 //! indices in reverse and index order flips. Nodes without a [`UiSeq`] sort before sequenced ones
 //! (key 0), tie-broken by entity index; `Entity`'s own `Ord` never orders UI (it compares the raw
 //! bits, whose index half is bit-inverted by `NonMaxU32`, so it runs newest-first). Batches break on
-//! texture or blend mode; each batch is one indexed quad range in the frame's vertex/index buffers.
+//! texture, blend mode or scissor; each batch is one indexed quad range in the frame's vertex/index buffers.
 use crate::prelude::*;
 use anvil_scene::assets::AssetId;
 
@@ -93,8 +93,8 @@ pub struct Node {
     pub border: UiRect,
 }
 
-/// A textured quad: `image` sampled over `rect` (texture px; `None` = the whole texture), tinted
-/// `color` (sRGB).
+/// A textured quad: `image` sampled over `rect` (texels of the image, any size including 1x1; `None` = the whole
+/// texture), tinted `color` (sRGB).
 #[derive(Component, Clone, Debug, PartialEq)]
 pub struct ImageNode {
     pub image: Handle<Image>,
@@ -282,6 +282,13 @@ pub enum UiSystems {
     Prepare,
 }
 
+/// Whether `r` saw a removal since it last looked, and marks them all seen.
+fn drain<T: Component>(r: &mut RemovedComponents<T>) -> bool {
+    let any = !r.is_empty();
+    r.clear();
+    any
+}
+
 /// Whether any input of [`layout`] changed since the last evaluation: the window size, or a UI component
 /// was added, mutated or removed. Layout is a pure function of these, so an unchanged tree keeps its
 /// [`ComputedNode`]s. Every removal reader is drained (no short-circuit) so none replays next frame.
@@ -307,17 +314,12 @@ fn ui_dirty(
     mut seq: RemovedComponents<UiSeq>,
     mut xf: RemovedComponents<UiTransform>,
 ) -> bool {
-    fn take<T: Component>(r: &mut RemovedComponents<T>) -> bool {
-        let any = !r.is_empty();
-        r.clear();
-        any
-    }
-    let removed = take(&mut node)
-        | take(&mut child_of)
-        | take(&mut global_z)
-        | take(&mut z)
-        | take(&mut seq)
-        | take(&mut xf);
+    let removed = drain(&mut node)
+        | drain(&mut child_of)
+        | drain(&mut global_z)
+        | drain(&mut z)
+        | drain(&mut seq)
+        | drain(&mut xf);
     let resized = *size != window.physical_size();
     *size = window.physical_size();
     resized || removed || changed.iter().next().is_some()
@@ -484,7 +486,8 @@ fn resolve(
         order: key,
     };
     if let Ok(mut c) = computed.get_mut(e) {
-        *c = cn;
+        // Unchanged results keep their change tick, so the collector reuses its quads.
+        c.set_if_neq(cn);
     } else {
         commands.entity(e).put(cn);
     }
@@ -526,22 +529,28 @@ fn intersect(a: Rect, b: Rect) -> Rect {
 
 pub mod pass {
     use super::*;
+    use anvil_ecs::system::SystemParam;
 
-    /// One extracted quad: screen corners, uv rect, sRGB colour, blend/gradient kind, clip, draw order.
+    /// One extracted quad: screen corners, uv rect, sRGB colour, blend/gradient kind, scissor, draw order.
     #[derive(Clone, Copy, Debug)]
     pub struct UiQuad {
         /// Screen corners: top-left, top-right, bottom-right, bottom-left (rotated quads keep shape).
         pub corners: [Vec2; 4],
+        /// The sampled rect: texels of `image` when `texels`, else normalised.
         pub uv: Rect,
+        pub texels: bool,
         pub color: [f32; 4],
+        /// `None` for the untextured kinds and for a gradient (which never reads a texture).
         pub image: Option<AssetId<Image>>,
         pub kind: QuadKind,
-        pub clip: Rect,
+        /// The clip as a non-empty integer scissor `[x, y, width, height]` in the target: each endpoint is
+        /// clamped to the viewport on its own, then truncated to a pixel.
+        pub scissor: [u32; 4],
         /// The node's draw order shifted left 3, plus the quad's index within the node (at most 8 quads each):
         /// unique, so an unstable sort keeps the draw order.
         pub order: u32,
         pub bottom: [f32; 4],
-        /// Mask texture + its uv rect (kind == Masked).
+        /// Mask texture + its screen-space span (kind == Masked).
         pub mask: Option<AssetId<Image>>,
         pub mask_rect: Rect,
     }
@@ -557,12 +566,20 @@ pub mod pass {
     /// The edge width of a [`BorderColor`] node's border quads, px.
     const BORDER_PX: f32 = 2.0;
 
+    /// The collected quads, reused by [`UiCollector::collect`] while its inputs are unchanged. Feed one
+    /// `ExtractedUi` from one collector.
     #[derive(Resource, Default)]
     pub struct ExtractedUi {
-        /// The quads in query order (not draw order; they are large, so they are never moved).
+        /// The quads in query order (not draw order; they are large, so they are never moved). Every quad
+        /// has a non-empty scissor.
         pub quads: Vec<UiQuad>,
         /// Indices into `quads` in draw order (ascending [`UiQuad::order`]).
         pub draw: Vec<u32>,
+        /// The UI target's physical size the quads were collected for.
+        pub viewport: Vec2,
+        layout_size: Vec2,
+        /// `quads` and `draw` are the collection of `viewport` / `layout_size`.
+        valid: bool,
         keys: Vec<u64>,
         scratch: Vec<u64>,
     }
@@ -605,82 +622,157 @@ pub mod pass {
         }
     }
 
-    /// The one-world UI collector (the gfx layer's extract): reads the main world's UI entities
-    /// directly after `super::layout` has resolved them, into the caller-owned `out` (cleared first, so a
-    /// kept `ExtractedUi` allocates nothing in steady state).
-    /// `viewport` is the UI target's physical size: the layout ran against the primary window, so
-    /// every quad is rescaled when the target differs (the gfx scene window).
-    pub fn collect_ui(
-        nodes: &Query<(
-            &ComputedNode,
-            Option<&ImageNode>,
-            Option<&BackgroundColor>,
-            Option<&BackgroundGradient>,
-            Option<&BorderColor>,
-            Option<&UiMaterialQuad>,
-        )>,
-        viewport: Vec2,
-        layout_size: Vec2,
-        out: &mut ExtractedUi,
-    ) {
-        out.quads.clear();
-        for (cn, img, bg, grad, border, mat) in nodes.iter() {
-            let start = out.quads.len();
-            push_node(&mut out.quads, cn, img, bg, grad, border, mat);
-            for (i, q) in out.quads[start..].iter_mut().enumerate() {
-                q.order = q.order << 3 | i as u32;
-            }
-        }
-        if viewport != layout_size && layout_size.x > 0.0 && layout_size.y > 0.0 {
-            let s = viewport / layout_size;
-            for q in &mut out.quads {
-                for c in &mut q.corners {
-                    *c *= s;
-                }
-                q.clip = Rect {
-                    min: q.clip.min * s,
-                    max: q.clip.max * s,
-                };
-            }
-        }
-        let ExtractedUi {
-            quads,
-            draw,
-            keys,
-            scratch,
-        } = out;
-        keys.clear();
-        keys.extend(
-            quads
-                .iter()
-                .enumerate()
-                .map(|(i, q)| (q.order as u64) << 32 | i as u64),
-        );
-        sort_by_order(keys, scratch);
-        draw.clear();
-        draw.extend(keys.iter().map(|&k| k as u32));
+    /// The scissor rectangle `[x, y, width, height]` of `clip` in a `viewport`, `None` when it covers no pixel.
+    /// Each endpoint is clamped to the viewport on its own, then truncated to a pixel.
+    fn scissor(clip: Rect, viewport: Vec2) -> Option<[u32; 4]> {
+        let x0 = clip.min.x.max(0.0).min(viewport.x) as u32;
+        let y0 = clip.min.y.max(0.0).min(viewport.y) as u32;
+        let x1 = clip.max.x.max(0.0).min(viewport.x) as u32;
+        let y1 = clip.max.y.max(0.0).min(viewport.y) as u32;
+        (x1 > x0 && y1 > y0).then(|| [x0, y0, x1 - x0, y1 - y0])
     }
 
+    /// The one-world UI collector (the gfx layer's extract): reads the main world's UI entities
+    /// directly after `super::layout` has resolved them. It runs every frame: each call consumes the
+    /// change ticks and removal events of everything a quad is built from ([`ComputedNode`] and the visual
+    /// components), so a frame in which none changed (and the sizes match) keeps the previous collection.
+    #[derive(SystemParam)]
+    pub struct UiCollector<'w, 's> {
+        nodes: Query<
+            'w,
+            's,
+            (
+                &'static ComputedNode,
+                Option<&'static ImageNode>,
+                Option<&'static BackgroundColor>,
+                Option<&'static BackgroundGradient>,
+                Option<&'static BorderColor>,
+                Option<&'static UiMaterialQuad>,
+            ),
+        >,
+        changed: Query<
+            'w,
+            's,
+            (),
+            Or<(
+                Changed<ComputedNode>,
+                Changed<ImageNode>,
+                Changed<BackgroundColor>,
+                Changed<BackgroundGradient>,
+                Changed<BorderColor>,
+                Changed<UiMaterialQuad>,
+            )>,
+        >,
+        removed_node: RemovedComponents<'w, 's, ComputedNode>,
+        removed_image: RemovedComponents<'w, 's, ImageNode>,
+        removed_bg: RemovedComponents<'w, 's, BackgroundColor>,
+        removed_gradient: RemovedComponents<'w, 's, BackgroundGradient>,
+        removed_border: RemovedComponents<'w, 's, BorderColor>,
+        removed_material: RemovedComponents<'w, 's, UiMaterialQuad>,
+    }
+
+    impl UiCollector<'_, '_> {
+        /// Collects the quads into `out`, returning whether they were rebuilt (false: `out` still holds the
+        /// previous collection, nothing changed). `viewport` is the UI target's physical size: the layout ran
+        /// against the primary window (`layout_size`), so every quad is rescaled when the target differs
+        /// (the gfx scene window). Nodes that are hidden, empty or whose clip covers no pixel add no quad. A
+        /// kept `out` allocates nothing in steady state.
+        pub fn collect(
+            &mut self,
+            viewport: Vec2,
+            layout_size: Vec2,
+            out: &mut ExtractedUi,
+        ) -> bool {
+            // Every reader is drained (no short-circuit) so none replays next frame.
+            let removed = drain(&mut self.removed_node)
+                | drain(&mut self.removed_image)
+                | drain(&mut self.removed_bg)
+                | drain(&mut self.removed_gradient)
+                | drain(&mut self.removed_border)
+                | drain(&mut self.removed_material);
+            let dirty = removed | self.changed.iter().next().is_some();
+            if out.valid && !dirty && out.viewport == viewport && out.layout_size == layout_size {
+                return false;
+            }
+            out.viewport = viewport;
+            out.layout_size = layout_size;
+            out.valid = true;
+            let scale = (viewport != layout_size && layout_size.x > 0.0 && layout_size.y > 0.0)
+                .then(|| viewport / layout_size);
+            out.quads.clear();
+            for (cn, img, bg, grad, border, mat) in self.nodes.iter() {
+                if !cn.visible || cn.rect.width() <= 0.0 || cn.rect.height() <= 0.0 {
+                    continue;
+                }
+                let clip = match scale {
+                    Some(s) => Rect {
+                        min: cn.clip.min * s,
+                        max: cn.clip.max * s,
+                    },
+                    None => cn.clip,
+                };
+                let Some(sc) = scissor(clip, viewport) else {
+                    continue;
+                };
+                let start = out.quads.len();
+                push_node(&mut out.quads, cn, sc, img, bg, grad, border, mat);
+                for (i, q) in out.quads[start..].iter_mut().enumerate() {
+                    q.order = q.order << 3 | i as u32;
+                }
+            }
+            if let Some(s) = scale {
+                for q in &mut out.quads {
+                    for c in &mut q.corners {
+                        *c *= s;
+                    }
+                }
+            }
+            let ExtractedUi {
+                quads,
+                draw,
+                keys,
+                scratch,
+                ..
+            } = out;
+            keys.clear();
+            keys.extend(
+                quads
+                    .iter()
+                    .enumerate()
+                    .map(|(i, q)| (q.order as u64) << 32 | i as u64),
+            );
+            sort_by_order(keys, scratch);
+            draw.clear();
+            draw.extend(keys.iter().map(|&k| k as u32));
+            true
+        }
+    }
+
+    /// Pushes the quads of one visible, non-empty node (`sc`: its scissor).
+    #[allow(clippy::too_many_arguments)]
     fn push_node(
         quads: &mut Vec<UiQuad>,
         cn: &ComputedNode,
+        sc: [u32; 4],
         img: Option<&ImageNode>,
         bg: Option<&BackgroundColor>,
         grad: Option<&BackgroundGradient>,
         border: Option<&BorderColor>,
         mat: Option<&UiMaterialQuad>,
     ) {
-        if !cn.visible || cn.rect.width() <= 0.0 || cn.rect.height() <= 0.0 {
-            return;
-        }
+        const UNIT: Rect = Rect {
+            min: Vec2::new(0.0, 0.0),
+            max: Vec2::new(1.0, 1.0),
+        };
         if let Some(m) = mat {
             quads.push(UiQuad {
                 corners: cn.corners,
                 uv: m.uv,
+                texels: m.uv.width() > 1.0 || m.uv.height() > 1.0,
                 color: m.color.to_srgba().to_f32_array(),
-                image: Some(m.image.id()),
+                image: (m.kind != QuadKind::Gradient).then(|| m.image.id()),
                 kind: m.kind,
-                clip: cn.clip,
+                scissor: sc,
                 order: cn.order,
                 bottom: [0.0; 4],
                 mask: m.mask.as_ref().map(|h| h.id()),
@@ -691,11 +783,12 @@ pub mod pass {
         if let Some(g) = grad {
             quads.push(UiQuad {
                 corners: cn.corners,
-                uv: Rect::new(0.0, 0.0, 1.0, 1.0),
+                uv: UNIT,
+                texels: false,
                 color: g.top.to_srgba().to_f32_array(),
                 image: None,
                 kind: QuadKind::Gradient,
-                clip: cn.clip,
+                scissor: sc,
                 order: cn.order,
                 bottom: g.bottom.to_srgba().to_f32_array(),
                 mask: None,
@@ -707,11 +800,12 @@ pub mod pass {
             if c.alpha > 0.0 {
                 quads.push(UiQuad {
                     corners: cn.corners,
-                    uv: Rect::new(0.0, 0.0, 1.0, 1.0),
+                    uv: UNIT,
+                    texels: false,
                     color: c.to_f32_array(),
                     image: None,
                     kind: QuadKind::Gradient,
-                    clip: cn.clip,
+                    scissor: sc,
                     order: cn.order,
                     bottom: c.to_f32_array(),
                     mask: None,
@@ -722,11 +816,12 @@ pub mod pass {
         if let Some(img) = img {
             quads.push(UiQuad {
                 corners: cn.corners,
-                uv: img.rect.unwrap_or(Rect::new(0.0, 0.0, 1.0, 1.0)),
+                uv: img.rect.unwrap_or(UNIT),
+                texels: img.rect.is_some(),
                 color: img.color.to_srgba().to_f32_array(),
                 image: Some(img.image.id()),
                 kind: QuadKind::Over,
-                clip: cn.clip,
+                scissor: sc,
                 order: cn.order,
                 bottom: [0.0; 4],
                 mask: None,
@@ -752,11 +847,12 @@ pub mod pass {
                             edge.max,
                             Vec2::new(edge.min.x, edge.max.y),
                         ],
-                        uv: Rect::new(0.0, 0.0, 1.0, 1.0),
+                        uv: UNIT,
+                        texels: false,
                         color: c,
                         image: None,
                         kind: QuadKind::Gradient,
-                        clip: cn.clip,
+                        scissor: sc,
                         order: cn.order,
                         bottom: c,
                         mask: None,
@@ -767,6 +863,8 @@ pub mod pass {
         }
     }
 
+    /// A quad drawn with an image (and optionally a mask) instead of a flat or gradient fill. `uv` is
+    /// normalised, or in texels when either extent exceeds 1 (a 1x1 texel rect is ambiguous: use [`ImageNode`]).
     #[derive(Component, Clone, Debug)]
     pub struct UiMaterialQuad {
         pub image: Handle<Image>,

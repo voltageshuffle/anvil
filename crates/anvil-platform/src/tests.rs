@@ -2,7 +2,7 @@
 //! futex lock and parker under real contention, per-thread slots, and the file / time wrappers at their edges.
 
 use crate::heap::Malloc;
-use crate::math::Float;
+use crate::math::{Float, Precise};
 use crate::sync::{Mutex, Parker, PerThread};
 use crate::thread::{self, LocalKey};
 use crate::time::Instant;
@@ -65,20 +65,45 @@ macro_rules! binary {
     };
 }
 
+/// As [`unary!`] / [`binary!`] for the `f32` `Precise` kernels: `name precise_name` pairs.
+macro_rules! unary_precise {
+    ($fails:ident, $tol:expr, $xs:expr; $($m:ident $p:ident)*) => {
+        for &x in $xs.iter() {
+            let x: f32 = black_box(x);
+            $({
+                let (ours, theirs) = (Precise::$p(x), x.$m());
+                if !close(f64::from(ours), f64::from(theirs), $tol) {
+                    $fails.push(format!("f32::{}({}) = {} but std says {}", stringify!($p), x, ours, theirs));
+                }
+            })*
+        }
+    };
+}
+
+macro_rules! binary_precise {
+    ($fails:ident, $tol:expr, $xs:expr; $($m:ident $p:ident)*) => {
+        for &x in $xs.iter() {
+            for &y in $xs.iter() {
+                let (x, y): (f32, f32) = (black_box(x), black_box(y));
+                $({
+                    let (ours, theirs) = (Precise::$p(x, y), x.$m(y));
+                    if !close(f64::from(ours), f64::from(theirs), $tol) {
+                        $fails.push(format!("f32::{}({}, {}) = {} but std says {}", stringify!($p), x, y, ours, theirs));
+                    }
+                })*
+            }
+        }
+    };
+}
+
 macro_rules! float_suite {
     ($fails:ident, $t:ty, $tol:expr, $xs:expr) => {{
         // Correctly rounded (or exact) operations must match to the bit, including the sign of zero.
         unary!($fails, $t, 0.0, $xs; sqrt floor ceil round round_ties_even trunc fract);
-        // `powi` is compared separately below, with tolerance.
-        unary!($fails, $t, $tol, $xs; sin cos tan asin acos atan exp exp2 ln log2);
-        binary!($fails, $t, $tol, $xs; atan2 hypot powf log);
+        // The transcendentals are compared by the caller (the `f32` ones are the `Precise` and the fast kernels).
         binary!($fails, $t, 0.0, $xs; rem_euclid div_euclid);
         for &x in $xs.iter() {
             let x: $t = black_box(x);
-            let (s, c) = Float::sin_cos(x);
-            if !(close(f64::from(s), f64::from(Float::sin(x)), 0.0) && close(f64::from(c), f64::from(Float::cos(x)), 0.0)) {
-                $fails.push(format!("{}::sin_cos({x}) disagrees with sin and cos", stringify!($t)));
-            }
             for &a in &[2.0, -0.5, 0.0] {
                 for &b in &[-1.5, 0.0, 3.0] {
                     let (a, b): ($t, $t) = (black_box(a), black_box(b));
@@ -156,6 +181,14 @@ fn float_shim_matches_the_c_library_at_the_edges() {
     ];
     let mut fails: Vec<String> = Vec::new();
     float_suite!(fails, f64, 1e-12, xs64);
+    unary!(fails, f64, 1e-12, xs64; sin cos tan asin acos atan exp exp2 ln log2);
+    binary!(fails, f64, 1e-12, xs64; atan2 hypot powf log);
+    for &x in xs64.iter() {
+        let (s, c) = Float::sin_cos(black_box(x));
+        if !(close(s, Float::sin(x), 0.0) && close(c, Float::cos(x), 0.0)) {
+            fails.push(format!("f64::sin_cos({x}) disagrees with sin and cos"));
+        }
+    }
     let xs32: [f32; 44] = [
         // mid-range values that take the fast paths (the rest mostly hit the cold fallbacks)
         0.3,
@@ -204,6 +237,87 @@ fn float_shim_matches_the_c_library_at_the_edges() {
         -1e20,
     ];
     float_suite!(fails, f32, 1e-5, xs32);
+    // The `Precise` kernels keep the full edge-case contract (NaN, infinities, huge arguments, negative bases).
+    unary_precise!(fails, 1e-5, xs32; sin sin_precise cos cos_precise tan tan_precise asin asin_precise acos acos_precise atan atan_precise exp exp_precise exp2 exp2_precise ln ln_precise log2 log2_precise);
+    binary_precise!(fails, 1e-5, xs32; atan2 atan2_precise hypot hypot_precise powf powf_precise log log_precise);
+    for &x in xs32.iter() {
+        let (s, c) = Precise::sin_cos_precise(black_box(x));
+        if !(close(f64::from(s), f64::from(x.sin_precise()), 0.0)
+            && close(f64::from(c), f64::from(x.cos_precise()), 0.0))
+        {
+            fails.push(format!(
+                "f32::sin_cos_precise({x}) disagrees with sin_precise and cos_precise"
+            ));
+        }
+    }
+    // The default kernels over their documented domains only (see `math/approx.rs`): in-domain error <= 2e-6.
+    let xs_fast: [f32; 20] = [
+        0.3,
+        0.77,
+        7.7,
+        -45.5,
+        1234.5,
+        -0.9,
+        0.05,
+        -3.3,
+        0.5,
+        1.0,
+        1.5,
+        2.5,
+        3.0,
+        0.1,
+        100.5,
+        88.0,
+        core::f32::consts::PI,
+        core::f32::consts::FRAC_PI_2,
+        1e-3,
+        5000.0,
+    ];
+    let tol = 2e-6;
+    for &x in xs_fast.iter() {
+        let x = black_box(x);
+        let mut check = |name: &str, ours: f32, theirs: f32| {
+            if !close(f64::from(ours), f64::from(theirs), tol) {
+                fails.push(format!("f32::{name}({x}) = {ours} but std says {theirs}"));
+            }
+        };
+        check("sin", Float::sin(x), x.sin());
+        check("cos", Float::cos(x), x.cos());
+        check("sin_cos.0", Float::sin_cos(x).0, x.sin());
+        check("sin_cos.1", Float::sin_cos(x).1, x.cos());
+        check("atan", Float::atan(x), x.atan());
+        if x.abs() <= 1.0 {
+            check("asin", Float::asin(x), x.asin());
+            check("acos", Float::acos(x), x.acos());
+        }
+        if x.abs() < 89.0 {
+            check("exp", Float::exp(x), x.exp());
+        }
+        if (-125.0..=126.0).contains(&x) {
+            check("exp2", Float::exp2(x), x.exp2());
+        }
+        if x > 0.0 {
+            check("ln", Float::ln(x), x.ln());
+            check("log2", Float::log2(x), x.log2());
+        }
+        for &y in xs_fast.iter() {
+            check("atan2", Float::atan2(x, y), x.atan2(y));
+            if x.abs() > 1e-3 && y.abs() > 1e-3 {
+                check("hypot", Float::hypot(x, y), x.hypot(y));
+            }
+            if x > 0.0 && (x == 1.0 || y.abs() * x.log2().abs() < 20.0) {
+                check("powf", Float::powf(x, y), x.powf(y));
+            }
+            if x > 0.0 && y > 0.0 && y != 1.0 {
+                check("log", Float::log(x, y), x.log(y));
+            }
+        }
+        let r = Float::tan(x) as f64;
+        let t = f64::from(x).tan();
+        if (r - t).abs() > 1e-6 * t.abs().max(1.0) {
+            fails.push(format!("f32::tan({x}) = {r} but f64 says {t}"));
+        }
+    }
     assert!(
         fails.is_empty(),
         "{} mismatches:\n{}",

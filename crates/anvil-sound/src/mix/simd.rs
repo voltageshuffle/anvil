@@ -25,7 +25,10 @@ pub(super) fn clamp_into(src: &[f32], dst: &mut [f32]) {
         let mut i = 0;
         while i + 8 <= n {
             let v = _mm256_loadu_ps(s.add(i));
-            _mm256_storeu_ps(d.add(i), _mm256_min_ps(_mm256_max_ps(v, lo), hi));
+            _mm256_storeu_ps(
+                d.add(i),
+                anvil_platform::simd::min_ps256(anvil_platform::simd::max_ps256(v, lo), hi),
+            );
             i += 8;
         }
         while i < n {

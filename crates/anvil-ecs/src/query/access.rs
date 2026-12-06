@@ -4,7 +4,6 @@ use alloc::{format, string::String, vec, vec::Vec};
 use core::iter::FusedIterator;
 use core::mem;
 use core::{fmt, fmt::Debug};
-use derive_more::From;
 use fixedbitset::{FixedBitSet, IntoOnes, Ones};
 
 /// A set of bits that is either a finite set, or the set complement of a finite set.
@@ -345,12 +344,19 @@ impl From<FilteredAccess> for FilteredAccessSet {
 }
 
 /// Records how two accesses conflict with each other
-#[derive(Debug, PartialEq, Eq, From)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum AccessConflicts {
     /// Conflict is for all indices
     All,
     /// There is a conflict for a subset of indices
     Individual(ComponentIdSet),
+}
+
+impl From<ComponentIdSet> for AccessConflicts {
+    #[inline]
+    fn from(value: ComponentIdSet) -> Self {
+        Self::Individual(value)
+    }
 }
 
 impl AccessConflicts {

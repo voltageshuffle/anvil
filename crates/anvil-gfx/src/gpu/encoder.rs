@@ -31,8 +31,11 @@ const MAX_COLOR: usize = 8;
 pub struct CommandEncoder {
     dev: Device,
     cb: vk::CommandBuffer,
+    #[cfg(feature = "gputime")]
     query_pool: vk::QueryPool,
+    #[cfg(feature = "gputime")]
     pub(super) timestamps: u32,
+    #[cfg(feature = "gputime")]
     timestamps_on: bool,
     pub(super) batch: Batch,
     pipeline: vk::Pipeline,
@@ -50,19 +53,16 @@ fn whole(t: &Texture) -> Sub {
 }
 
 impl CommandEncoder {
-    pub(super) fn new(
-        dev: Device,
-        cb: vk::CommandBuffer,
-        query_pool: vk::QueryPool,
-        timestamps_on: bool,
-        batch: Batch,
-    ) -> Self {
+    pub(super) fn new(dev: Device, cb: vk::CommandBuffer, batch: Batch) -> Self {
         Self {
             dev,
             cb,
-            query_pool,
+            #[cfg(feature = "gputime")]
+            query_pool: vk::QueryPool::NULL,
+            #[cfg(feature = "gputime")]
             timestamps: 0,
-            timestamps_on,
+            #[cfg(feature = "gputime")]
+            timestamps_on: false,
             batch,
             pipeline: vk::Pipeline::NULL,
             vertex: [(vk::Buffer::NULL, 0); MAX_VERTEX],
@@ -70,15 +70,37 @@ impl CommandEncoder {
         }
     }
 
+    /// Points the encoder at the slot's query pool; `on` when the frame writes timestamps.
+    #[cfg(feature = "gputime")]
+    pub(super) fn with_timestamps(mut self, query_pool: vk::QueryPool, on: bool) -> Self {
+        self.query_pool = query_pool;
+        self.timestamps_on = on;
+        self
+    }
+
     pub(super) fn cb(&self) -> vk::CommandBuffer {
         self.cb
     }
 
+    #[cfg(feature = "gputime")]
     pub(super) fn finish(self) -> (bool, u32, Batch) {
         (self.timestamps_on, self.timestamps, self.batch)
     }
 
+    #[cfg(not(feature = "gputime"))]
+    pub(super) fn finish(self) -> Batch {
+        self.batch
+    }
+
     pub fn begin_rendering(&mut self, r: &Rendering<'_>) -> RenderPass<'_> {
+        self.begin_rendering_with_reads(r, core::iter::empty())
+    }
+
+    pub(crate) fn begin_rendering_with_reads<'t>(
+        &mut self,
+        r: &Rendering<'t>,
+        reads: impl Iterator<Item = &'t Texture>,
+    ) -> RenderPass<'_> {
         assert!(
             r.colors.len() <= MAX_COLOR,
             "more than {MAX_COLOR} colour attachments"
@@ -139,7 +161,7 @@ impl CommandEncoder {
                     &mut self.batch,
                 );
             }
-            for t in r.reads {
+            for t in r.reads.iter().copied().chain(reads) {
                 states.transition(
                     t.0.state,
                     t.0.raw,
@@ -358,6 +380,7 @@ impl CommandEncoder {
     /// Writes timestamp `index` (< 64) after everything recorded so far; read it with
     /// [`super::Frame::timestamps`] when the slot comes round again. A no-op unless timestamps are on
     /// ([`super::Surface::set_timestamps`]).
+    #[cfg(feature = "gputime")]
     pub fn write_timestamp(&mut self, index: u32) {
         if self.timestamps_on && index < super::frame::TIMESTAMPS {
             // SAFETY: `cb` is recording; the pool exists whenever timestamps are on.

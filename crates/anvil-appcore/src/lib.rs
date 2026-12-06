@@ -26,9 +26,8 @@ pub mod prelude {
         Plugin,
         app::{App, AppExit},
         main_schedule::{
-            First, FixedFirst, FixedLast, FixedPostUpdate, FixedPreUpdate, FixedUpdate, Last, Main,
-            PostStartup, PostUpdate, PreStartup, PreUpdate, RunFixedMainLoop,
-            RunFixedMainLoopSystems, Startup, Update,
+            BeforeUpdate, First, Last, Main, PostStartup, PostUpdate, PreStartup, PreUpdate,
+            Startup, Update,
         },
     };
 }
