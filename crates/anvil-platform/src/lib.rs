@@ -14,7 +14,7 @@
 //! No lock poisoning and no unwinding (every profile aborts on panic); threads get a fixed 2 MiB stack
 //! ([`thread::STACK_SIZE`]). Targets: Linux (libc) and Windows (`extern "system"` declarations in `sys::windows`).
 #![no_std]
-#![feature(core_float_math)]
+#![feature(core_float_math, thread_local)]
 extern crate alloc;
 #[cfg(test)]
 extern crate std;

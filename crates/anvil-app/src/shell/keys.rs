@@ -5,7 +5,6 @@
 //! `KeyCode::Other`. Logical keys carry only typed characters and the edit /
 //! navigation keys of text fields; any other logical key is `Unidentified`.
 use crate::input::{Key, KeyCode, MouseButton};
-use crate::prelude::*;
 use anvil_window::{Button, Logical, NamedKey};
 
 pub fn mouse_button(button: Button) -> MouseButton {
@@ -132,9 +131,9 @@ pub fn key_code(code: u16) -> KeyCode {
     }
 }
 
-pub fn logical_key(key: &Logical) -> Key {
+pub fn logical_key(key: Logical) -> Key {
     match key {
-        Logical::Text(text) => Key::Character(text.as_str().to_owned()),
+        Logical::Text(text) => Key::Character(text),
         Logical::Named(named) => match named {
             NamedKey::Space => Key::Space,
             NamedKey::Enter => Key::Enter,

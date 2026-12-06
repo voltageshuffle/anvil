@@ -26,6 +26,9 @@ pub struct MutexGuard<'a, T: ?Sized> {
     lock: &'a Mutex<T>,
 }
 
+// SAFETY: sharing a guard exposes `&T`, which requires `T: Sync`.
+unsafe impl<T: ?Sized + Sync> Sync for MutexGuard<'_, T> {}
+
 impl<T> Mutex<T> {
     pub const fn new(value: T) -> Self {
         Self {

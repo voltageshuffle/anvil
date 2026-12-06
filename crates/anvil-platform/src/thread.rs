@@ -2,9 +2,10 @@
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
+use core::cell::Cell;
 use core::ffi::c_void;
 use core::marker::PhantomData;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 pub const STACK_SIZE: usize = 2 * 1024 * 1024;
 
@@ -117,12 +118,25 @@ pub fn available_parallelism() -> usize {
     sys::available_parallelism().max(1)
 }
 
-/// An id for the calling thread, unique among live threads.
+/// An id assigned on first use and never reused for the lifetime of the process.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct ThreadId(u64);
 
+#[thread_local]
+static ID: Cell<u64> = Cell::new(0);
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+#[inline]
 pub fn current_id() -> ThreadId {
-    ThreadId(sys::current_id())
+    let id = ID.get();
+    if id != 0 {
+        return ThreadId(id);
+    }
+    let id = NEXT_ID
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+        .expect("thread id space exhausted");
+    ID.set(id);
+    ThreadId(id)
 }
 
 pub fn yield_now() {
@@ -130,7 +144,8 @@ pub fn yield_now() {
 }
 
 static NEXT_INDEX: AtomicUsize = AtomicUsize::new(0);
-static INDEX: LocalKey<usize> = LocalKey::new(next_index);
+#[thread_local]
+static INDEX: Cell<usize> = Cell::new(usize::MAX);
 
 fn next_index() -> usize {
     let i = NEXT_INDEX.fetch_add(1, Ordering::Relaxed);
@@ -142,8 +157,15 @@ fn next_index() -> usize {
 }
 
 /// The calling thread's dense index, assigned on first call (0, 1, 2, ... in first-use order, never reused).
+#[inline]
 pub fn index() -> usize {
-    INDEX.with(|i| *i)
+    let i = INDEX.get();
+    if i != usize::MAX {
+        return i;
+    }
+    let i = next_index();
+    INDEX.set(i);
+    i
 }
 
 pub fn registered() -> usize {
@@ -231,7 +253,10 @@ mod sys {
             if libc::pthread_attr_init(attr.as_mut_ptr()) != 0 {
                 return None;
             }
-            libc::pthread_attr_setstacksize(attr.as_mut_ptr(), stack_size);
+            if libc::pthread_attr_setstacksize(attr.as_mut_ptr(), stack_size) != 0 {
+                libc::pthread_attr_destroy(attr.as_mut_ptr());
+                return None;
+            }
             let mut tid = core::mem::MaybeUninit::<libc::pthread_t>::uninit();
             let r = libc::pthread_create(tid.as_mut_ptr(), attr.as_ptr(), entry, arg);
             libc::pthread_attr_destroy(attr.as_mut_ptr());
@@ -268,11 +293,6 @@ mod sys {
                 1
             }
         }
-    }
-
-    pub fn current_id() -> u64 {
-        // SAFETY: always valid.
-        unsafe { libc::pthread_self() as u64 }
     }
 
     pub fn yield_now() {
@@ -363,11 +383,6 @@ mod sys {
     pub fn available_parallelism() -> usize {
         // SAFETY: always valid.
         unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) as usize }
-    }
-
-    pub fn current_id() -> u64 {
-        // SAFETY: always valid.
-        unsafe { GetCurrentThreadId() as u64 }
     }
 
     pub fn yield_now() {

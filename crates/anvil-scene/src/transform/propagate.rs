@@ -4,6 +4,7 @@ use crate::math::Affine3A;
 use anvil_appcore::{App, Plugin, PostStartup, PostUpdate};
 use anvil_ecs::batching::BatchingStrategy;
 use anvil_ecs::prelude::*;
+use anvil_platform::collections::HashSet;
 use anvil_platform::sync::PerThread;
 
 use super::{GlobalTransform, StaticTransform, Transform};
@@ -58,24 +59,45 @@ fn propagate(
     children: Query<&Children>,
     mut dirty: Local<Vec<Entity>>,
     mut found: Local<PerThread<Vec<Entity>>>,
+    mut removed_roots: Local<HashSet<Entity>>,
 ) {
     dirty.clear();
     let shared = &*found;
     scan.par_iter()
         .batching_strategy(BatchingStrategy::new().min_batch_size(8192))
-        .for_each(|entity| shared.scope(|local| local.push(entity)));
+        // SAFETY: the accumulator is created inside a task and used only by that task's synchronous fold, never
+        // across an await or return; no callback reenters the slot; merging below happens after the scope joins.
+        .for_each_init(
+            || unsafe { shared.get_or_init_ptr(Vec::new) },
+            |local, entity| unsafe { (**local).push(entity) },
+        );
     for local in found.iter_mut() {
         dirty.extend_from_slice(local);
         local.clear();
     }
-    dirty.extend(orphaned.read());
+    removed_roots.clear();
+    for entity in orphaned.read() {
+        if nodes
+            .get(entity)
+            .is_ok_and(|(_, _, parent, fixed)| parent.is_none() && !fixed)
+            && removed_roots.insert(entity)
+            && !scan.contains(entity)
+        {
+            dirty.push(entity);
+        }
+    }
     for &entity in dirty.iter() {
-        place(&mut nodes, &children, entity);
+        place(&mut nodes, &children, entity, &removed_roots);
     }
 }
 
 /// Places `entity` if it is the topmost changed entity of its chain, then everything below it.
-fn place(nodes: &mut Nodes, children: &Query<&Children>, entity: Entity) {
+fn place(
+    nodes: &mut Nodes,
+    children: &Query<&Children>,
+    entity: Entity,
+    removed_roots: &HashSet<Entity>,
+) {
     let Ok((transform, mut global, parent, _)) = nodes.get_mut(entity) else {
         return;
     };
@@ -88,7 +110,7 @@ fn place(nodes: &mut Nodes, children: &Query<&Children>, entity: Entity) {
             return;
         }
     };
-    let Some(above) = settled_world(nodes, parent) else {
+    let Some(above) = settled_world(nodes, parent, removed_roots) else {
         return;
     };
     let Ok((transform, mut global, _, _)) = nodes.get_mut(entity) else {
@@ -100,10 +122,14 @@ fn place(nodes: &mut Nodes, children: &Query<&Children>, entity: Entity) {
 }
 
 /// The world transform of `parent`, if it is up to date: the chain from it to its root has [`Transform`]s and
-/// [`GlobalTransform`]s all through and nothing in it changed (a changed link is placed by its own scan entry,
-/// which places the whole subtree under it). A [`StaticTransform`] link is up to date as it stands, with the chain
-/// above it.
-fn settled_world(nodes: &Nodes, parent: Entity) -> Option<Affine3A> {
+/// [`GlobalTransform`]s all through and nothing in it changed (a changed link, or a root that lost its `ChildOf`,
+/// is placed by its own entry, which places the whole subtree under it). A [`StaticTransform`] link's own changes
+/// do not count, but the chain above it is still checked: a moving ancestor places the subtree through it.
+fn settled_world(
+    nodes: &Nodes,
+    parent: Entity,
+    removed_roots: &HashSet<Entity>,
+) -> Option<Affine3A> {
     let mut world = None;
     let mut link = parent;
     loop {
@@ -111,10 +137,10 @@ fn settled_world(nodes: &Nodes, parent: Entity) -> Option<Affine3A> {
         if world.is_none() {
             world = Some(global.affine());
         }
-        if fixed {
-            return world;
+        if !removed_roots.is_empty() && removed_roots.contains(&link) {
+            return None;
         }
-        if transform.is_changed() || up.as_ref().is_some_and(|up| up.is_changed()) {
+        if !fixed && (transform.is_changed() || up.as_ref().is_some_and(|up| up.is_changed())) {
             return None;
         }
         match up {

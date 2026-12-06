@@ -37,6 +37,17 @@ impl<T: Send> PerThread<T> {
         f(unsafe { &mut *self.slots[thread::index()].0.get() }.get_or_insert_with(init))
     }
 
+    /// The calling thread's value, created with `init` the first time, as a raw pointer.
+    ///
+    /// # Safety
+    /// The caller must not hold another reference into this thread's slot while using the pointer, nor let it
+    /// outlive `&self`.
+    #[inline]
+    pub unsafe fn get_or_init_ptr(&self, init: impl FnOnce() -> T) -> *mut T {
+        // SAFETY: only the owning thread reaches its slot.
+        unsafe { (*self.slots[thread::index()].0.get()).get_or_insert_with(init) }
+    }
+
     /// [`scope_or`](Self::scope_or) creating the value with `T::default()`.
     pub fn scope<R>(&self, f: impl FnOnce(&mut T) -> R) -> R
     where

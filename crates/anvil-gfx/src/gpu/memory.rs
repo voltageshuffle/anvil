@@ -161,6 +161,12 @@ impl OffsetAllocator {
     }
 
     fn remove_free(&mut self, n: u32) {
+        self.unlink_free(n);
+        self.free_nodes.push(n);
+    }
+
+    /// Takes free node `n` out of its bin (its storage no longer counts as free); the node itself stays.
+    fn unlink_free(&mut self, n: u32) {
         let node = self.nodes[n as usize];
         if node.bin_prev != NONE {
             self.nodes[node.bin_prev as usize].bin_next = node.bin_next;
@@ -177,7 +183,6 @@ impl OffsetAllocator {
                 self.clear_bin_bit(bin);
             }
         }
-        self.free_nodes.push(n);
         self.free_storage -= node.size;
     }
 
@@ -198,27 +203,36 @@ impl OffsetAllocator {
         if min_top < 32 && self.used_bins_top & (1 << min_top) != 0 {
             leaf = lowest_set_bit_from(u32::from(self.used_bins[min_top as usize]), min_leaf);
         }
-        if leaf == NONE {
+        let n = if leaf == NONE {
             top = lowest_set_bit_from(self.used_bins_top, min_top + 1);
-            if top == NONE {
-                return None;
+            if top != NONE {
+                let leaf = self.used_bins[top as usize].trailing_zeros();
+                self.bin_heads[((top << MANTISSA_BITS) | leaf) as usize]
+            } else {
+                // No bin above the rounded-up one is filed: a range in the rounded-down bin may still hold
+                // `size` (its members span a range of sizes), so walk that one chain.
+                let down = bin_round_down(size) as usize;
+                let mut n = if down < NUM_BINS {
+                    self.bin_heads[down]
+                } else {
+                    NONE
+                };
+                while n != NONE && self.nodes[n as usize].size < size {
+                    n = self.nodes[n as usize].bin_next;
+                }
+                if n == NONE {
+                    return None;
+                }
+                n
             }
-            leaf = self.used_bins[top as usize].trailing_zeros();
-        }
-        let bin = ((top << MANTISSA_BITS) | leaf) as usize;
-        let n = self.bin_heads[bin];
+        } else {
+            self.bin_heads[((top << MANTISSA_BITS) | leaf) as usize]
+        };
         let node = self.nodes[n as usize];
         let total = node.size;
+        self.unlink_free(n);
         self.nodes[n as usize].size = size;
         self.nodes[n as usize].used = true;
-        self.bin_heads[bin] = node.bin_next;
-        if node.bin_next != NONE {
-            self.nodes[node.bin_next as usize].bin_prev = NONE;
-        }
-        self.free_storage -= total;
-        if self.bin_heads[bin] == NONE {
-            self.clear_bin_bit(bin);
-        }
         let rest = total - size;
         if rest > 0 {
             let r = self.insert_free(rest, node.offset + size);
@@ -498,7 +512,7 @@ impl Allocator {
                 let (off, node) = fresh
                     .allocator
                     .allocate(units)
-                    .ok_or(vk::VkResult::ERROR_UNKNOWN)?;
+                    .expect("fresh block holds requested units");
                 let pool = &mut self.pools[ty as usize][pool_index];
                 pool.next_size = (pool.next_size * 2).min(MAX_BLOCK);
                 let i = match pool.blocks.iter().position(Option::is_none) {

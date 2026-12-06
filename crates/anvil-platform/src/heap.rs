@@ -8,10 +8,10 @@ const MIN_ALIGN: usize = 16;
 
 pub struct Malloc;
 
-/// Whether plain `malloc` / `free` serve this layout (the rule std uses).
+/// Both supported x86-64 CRTs guarantee 16-byte alignment regardless of allocation size.
 #[inline]
 fn simple(l: &Layout) -> bool {
-    l.align() <= MIN_ALIGN && l.align() <= l.size()
+    l.align() <= MIN_ALIGN
 }
 
 // SAFETY: forwards to the C allocator, which returns blocks of the requested size and alignment or null.
@@ -60,10 +60,10 @@ unsafe impl GlobalAlloc for Malloc {
     unsafe fn realloc(&self, p: *mut u8, l: Layout, new_size: usize) -> *mut u8 {
         // SAFETY: `p` came from `alloc` with `l`; `new_size` is non-zero and the new layout is valid.
         unsafe {
-            let new = Layout::from_size_align_unchecked(new_size, l.align());
-            if simple(&l) && simple(&new) {
+            if simple(&l) {
                 return libc::realloc(p.cast::<c_void>(), new_size).cast();
             }
+            let new = Layout::from_size_align_unchecked(new_size, l.align());
             let q = self.alloc(new);
             if !q.is_null() {
                 core::ptr::copy_nonoverlapping(p, q, l.size().min(new_size));

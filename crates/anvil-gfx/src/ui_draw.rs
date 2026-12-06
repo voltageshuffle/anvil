@@ -2,9 +2,9 @@
 //! target the caller hands in.
 //!
 //! The CPU side (layout + extract → `ExtractedUi`, in `ui::pass`) is CPU-only; this module copies the extracted quads' vertices
-//! and indices into the frame arena and records the batches into a caller-provided encoder + target view. Textures
-//! are read through their bindless indices (`UiPush`), re-pushed per batch; the render targets they may
-//! name are moved to the sampled layout by the driver's `read_barrier`.
+//! and indices into the frame arena (built in place, one allocation) and records the batches into a caller-provided encoder + target view. Textures
+//! are read through their bindless indices (`UiPush`), re-pushed per batch; the render targets the batches
+//! sample are moved to the sampled layout by `draw` itself (`CommandEncoder::read_barrier`).
 //!
 //! Note: gamma-space blending (the engine's UNORM convention), raw texture sampling. The four
 //! pipelines (over / additive / masked / gradient) match `shaders/ui.slang`; they draw straight
@@ -12,6 +12,7 @@
 
 use alloc::vec::Vec;
 
+use anvil_platform::collections::HashSet;
 use anvil_scene::assets::AssetId;
 use anvil_scene::image::Image;
 use anvil_scene::math::{Rect, Vec2, Vec4};
@@ -49,13 +50,13 @@ pub(super) struct UiPush {
     pub(super) _pad: u32,
 }
 
-/// One draw: a run of indices with one texture, mask, pipeline kind and clip. `mask` is `None` when
-/// the quad's mask texture is missing (the batch is skipped).
+/// One draw: a run of indices with one texture, mask, pipeline kind and clip. `mask` is 0 for the pipelines
+/// that do not read it.
 struct UiBatch {
     range: core::ops::Range<u32>,
     tex: u32,
     kind: QuadKind,
-    mask: Option<u32>,
+    mask: u32,
     clip: Rect,
 }
 
@@ -154,15 +155,17 @@ impl UiPipelines {
 
 #[derive(Default)]
 pub struct UiFrame {
-    vertices: Vec<UiVertex>,
-    indices: Vec<u32>,
     vertex_range: Option<gpu::BufferRange>,
     index_range: Option<gpu::BufferRange>,
     batches: Vec<UiBatch>,
+    /// The images the batches sample that live in the state tracker (render targets), in first-use order: `draw`
+    /// moves them to the sampled layout.
+    tracked_reads: Vec<AssetId<Image>>,
+    tracked_seen: HashSet<AssetId<Image>>,
 }
 
-/// A texture's bindless view index and size in texels.
-type TexInfo = (u32, Vec2);
+/// A texture's bindless view index, size in texels, and whether the state tracker owns it (a render target).
+type TexInfo = (u32, Vec2, bool);
 
 /// `id`'s texture through `tex`, remembering the last lookup: consecutive quads mostly share a texture.
 #[inline]
@@ -181,46 +184,80 @@ fn lookup(
     }
 }
 
+/// The scissor rectangle `[x, y, width, height]` of `clip` in a `viewport`, `None` when it covers no pixel.
+/// Each endpoint is clamped to the viewport on its own, then truncated to a pixel.
+fn scissor(clip: Rect, viewport: [f32; 2]) -> Option<[u32; 4]> {
+    let x0 = clip.min.x.max(0.0).min(viewport[0]) as u32;
+    let y0 = clip.min.y.max(0.0).min(viewport[1]) as u32;
+    let x1 = clip.max.x.max(0.0).min(viewport[0]) as u32;
+    let y1 = clip.max.y.max(0.0).min(viewport[1]) as u32;
+    (x1 > x0 && y1 > y0).then(|| [x0, y0, x1 - x0, y1 - y0])
+}
+
 impl UiFrame {
+    /// Builds `quads` straight into the frame arena. `textures` must be the cache passed to [`Self::draw`], with
+    /// no update in between: `draw` looks up the render targets recorded here.
     pub fn prepare(
         &mut self,
         arena: &mut gpu::FrameArena,
         quads: &ExtractedUi,
         textures: &GpuTextures,
     ) {
-        self.build(quads, |id| {
-            textures
-                .get(id)
-                .map(|t| (t.view.index(), t.size_2d().as_vec2()))
+        self.batches.clear();
+        self.tracked_reads.clear();
+        self.tracked_seen.clear();
+        self.vertex_range = None;
+        self.index_range = None;
+        let n = quads.draw.len();
+        if n == 0 {
+            return;
+        }
+        let vertex_bytes = n * 4 * size_of::<UiVertex>();
+        let index_bytes = n * 6 * size_of::<u32>();
+        let (bytes, range) = arena.alloc(vertex_bytes + index_bytes);
+        let (vertices, indices) = bytes.split_at_mut(vertex_bytes);
+        self.build(quads, vertices, indices, |id| {
+            textures.get(id).map(|t| {
+                (
+                    t.view.index(),
+                    t.size_2d().as_vec2(),
+                    !t.texture.is_uploaded(),
+                )
+            })
         });
-        self.vertex_range =
-            (!self.vertices.is_empty()).then(|| arena.push_slice(&self.vertices).range);
-        self.index_range =
-            (!self.indices.is_empty()).then(|| arena.push_slice(&self.indices).range);
+        if !self.batches.is_empty() {
+            self.vertex_range = Some(range.range);
+            self.index_range = Some(range.range.at(vertex_bytes as u64));
+        }
     }
 
-    /// The vertices, indices and batches of `quads` in draw order. `tex` names a texture's view index and size;
-    /// a quad whose image has none is skipped, a quad whose mask has none keeps its vertices and loses its batch.
+    /// The vertices and indices of `quads` in draw order, written into the two scratch spans (room for four
+    /// vertices and six indices per quad), and their batches. `tex` names a texture's view index, size and
+    /// whether it is tracked; a quad whose image has none, or whose required mask has none, is skipped.
     fn build(
         &mut self,
         quads: &ExtractedUi,
+        vertex_bytes: &mut [u8],
+        index_bytes: &mut [u8],
         mut tex: impl FnMut(AssetId<Image>) -> Option<TexInfo>,
     ) {
-        self.vertices.clear();
-        self.indices.clear();
-        self.batches.clear();
-        self.vertices.reserve(quads.draw.len() * 4);
-        self.indices.reserve(quads.draw.len() * 6);
+        debug_assert!(vertex_bytes.len() >= quads.draw.len() * 4 * size_of::<UiVertex>());
+        debug_assert!(index_bytes.len() >= quads.draw.len() * 6 * size_of::<u32>());
+        debug_assert!(vertex_bytes.as_ptr().cast::<UiVertex>().is_aligned());
+        debug_assert!(index_bytes.as_ptr().cast::<u32>().is_aligned());
+        let vp = vertex_bytes.as_mut_ptr().cast::<UiVertex>();
+        let ip = index_bytes.as_mut_ptr().cast::<u32>();
+        let (mut vertex_count, mut index_count) = (0u32, 0u32);
         let mut last_image = None;
         let mut last_mask = None;
         for &qi in &quads.draw {
             debug_assert!((qi as usize) < quads.quads.len());
             // SAFETY: `draw` holds indices into `quads` (`collect_ui` builds both).
             let q = unsafe { quads.quads.get_unchecked(qi as usize) };
-            let (tex_index, uv) = match q.image {
-                None => (0, q.uv),
+            let (tex_index, uv, image_tracked) = match q.image {
+                None => (0, q.uv, false),
                 Some(id) => {
-                    let Some((index, size)) = lookup(&mut last_image, id, &mut tex) else {
+                    let Some((index, size, tracked)) = lookup(&mut last_image, id, &mut tex) else {
                         continue;
                     };
                     let r = q.uv;
@@ -234,13 +271,23 @@ impl UiFrame {
                                 min: Vec2::new(n.x, n.y),
                                 max: Vec2::new(n.z, n.w),
                             },
+                            tracked,
                         )
                     } else {
-                        (index, r)
+                        (index, r, tracked)
                     }
                 }
             };
-            // The mask uv is read by the masked pipeline only.
+            // The mask is read by the masked pipeline only; a masked quad without one is not drawn.
+            let (mask_index, mask_tracked) = if q.kind == QuadKind::Masked {
+                let Some(id) = q.mask else { continue };
+                let Some((index, _, tracked)) = lookup(&mut last_mask, id, &mut tex) else {
+                    continue;
+                };
+                (index, tracked)
+            } else {
+                (0, false)
+            };
             let mut muv = [[0.0; 2]; 4];
             if q.kind == QuadKind::Masked {
                 let span = if q.mask_rect.width() > 0.0 && q.mask_rect.height() > 0.0 {
@@ -258,7 +305,6 @@ impl UiFrame {
                     *m = ((pt - span.min) / size).to_array();
                 }
             }
-            let base = self.vertices.len() as u32;
             let color = pack::unorm8x4(q.color);
             let bottom = pack::unorm8x4(q.bottom);
             let uvs = [
@@ -267,18 +313,13 @@ impl UiFrame {
                 [uv.max.x, uv.max.y],
                 [uv.min.x, uv.max.y],
             ];
-            // `reserve` above made room for every quad's four vertices and six indices; writing in place avoids
-            // building the vertices on the stack (the wide copy out of it stalls on store forwarding).
-            debug_assert!(self.vertices.capacity() - self.vertices.len() >= 4);
-            let vp = self
-                .vertices
-                .spare_capacity_mut()
-                .as_mut_ptr()
-                .cast::<UiVertex>();
+            // Writing in place avoids building the vertices on the stack (the wide copy out of it stalls on
+            // store forwarding).
             for i in 0..4 {
-                // SAFETY: capacity for four more vertices (see above).
+                // SAFETY: the spans hold four vertices and six indices for every quad of `draw`, and a quad
+                // reaches here at most once.
                 unsafe {
-                    vp.add(i).write(UiVertex {
+                    vp.add(vertex_count as usize + i).write(UiVertex {
                         position: q.corners[i].to_array(),
                         uv: uvs[i],
                         mask_uv: muv[i],
@@ -287,26 +328,17 @@ impl UiFrame {
                     });
                 }
             }
-            // SAFETY: the four vertices were just written.
-            unsafe { self.vertices.set_len(self.vertices.len() + 4) };
-            let start = self.indices.len() as u32;
-            debug_assert!(self.indices.capacity() - self.indices.len() >= 6);
-            let ip = self.indices.spare_capacity_mut().as_mut_ptr().cast::<u32>();
             for (i, v) in [0, 1, 2, 0, 2, 3].into_iter().enumerate() {
-                // SAFETY: capacity for six more indices (see above).
-                unsafe { ip.add(i).write(base + v) };
+                // SAFETY: as above.
+                unsafe { ip.add(index_count as usize + i).write(vertex_count + v) };
             }
-            // SAFETY: the six indices were just written.
-            unsafe { self.indices.set_len(self.indices.len() + 6) };
-            let end = start + 6;
-            // Texture indices (0 when absent); a masked quad's missing mask leaves `mask` None.
-            let mask = match q.mask {
-                None => Some(0),
-                Some(id) => lookup(&mut last_mask, id, &mut tex).map(|t| t.0),
-            };
+            let start = index_count;
+            vertex_count += 4;
+            index_count += 6;
+            let end = index_count;
             let merge = self.batches.last().is_some_and(|last| {
                 last.tex == tex_index
-                    && last.mask == mask
+                    && last.mask == mask_index
                     && last.kind == q.kind
                     && last.clip == q.clip
             });
@@ -317,10 +349,24 @@ impl UiFrame {
                     range: start..end,
                     tex: tex_index,
                     kind: q.kind,
-                    mask,
+                    mask: mask_index,
                     clip: q.clip,
                 });
+                if q.kind != QuadKind::Gradient {
+                    if let (Some(id), true) = (q.image, image_tracked) {
+                        self.track(id);
+                    }
+                    if let (Some(id), true) = (q.mask, mask_tracked) {
+                        self.track(id);
+                    }
+                }
             }
+        }
+    }
+
+    fn track(&mut self, id: AssetId<Image>) {
+        if self.tracked_seen.insert(id) {
+            self.tracked_reads.push(id);
         }
     }
 
@@ -331,6 +377,7 @@ impl UiFrame {
         target: &gpu::TextureView,
         p: &UiPipelines,
         viewport: [f32; 2],
+        textures: &GpuTextures,
     ) {
         let (Some(vb), Some(ib)) = (self.vertex_range, self.index_range) else {
             return;
@@ -338,6 +385,12 @@ impl UiFrame {
         if self.batches.is_empty() {
             return;
         }
+        encoder.read_barrier(self.tracked_reads.iter().map(|&id| {
+            &textures
+                .get(id)
+                .expect("prepared UI texture is still cached")
+                .texture
+        }));
         let mut pass = encoder.begin_rendering(&gpu::Rendering {
             reads: &[],
             colors: &[gpu::Attachment {
@@ -359,8 +412,10 @@ impl UiFrame {
         let mut pushed = false;
         let mut last_scissor: Option<[u32; 4]> = None;
         for batch in &self.batches {
-            // A masked quad whose mask texture is missing is not drawn.
-            let Some(mask) = batch.mask else { continue };
+            let Some(r) = scissor(batch.clip, viewport) else {
+                continue;
+            };
+            let mask = batch.mask;
             let pipeline = match batch.kind {
                 QuadKind::Over => &p.over,
                 QuadKind::Additive => &p.additive,
@@ -383,12 +438,6 @@ impl UiFrame {
                 pass.push(0, &push);
                 pushed = true;
             }
-            let c = batch.clip;
-            let x = c.min.x.max(0.0).min(viewport[0]) as u32;
-            let y = c.min.y.max(0.0).min(viewport[1]) as u32;
-            let w = (c.width().max(0.0) as u32).min(viewport[0] as u32 - x);
-            let h = (c.height().max(0.0) as u32).min(viewport[1] as u32 - y);
-            let r = [x, y, w.max(1), h.max(1)];
             if last_scissor != Some(r) {
                 pass.set_scissor_rect(r[0], r[1], r[2], r[3]);
                 last_scissor = Some(r);

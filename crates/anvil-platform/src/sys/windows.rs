@@ -12,6 +12,7 @@ pub type BOOL = i32;
 pub type DWORD = u32;
 
 pub const INFINITE: DWORD = 0xFFFF_FFFF;
+pub const WAIT_OBJECT_0: DWORD = 0;
 pub const FLS_OUT_OF_INDEXES: DWORD = 0xFFFF_FFFF;
 pub const ALL_PROCESSOR_GROUPS: u16 = 0xFFFF;
 pub const STACK_SIZE_PARAM_IS_A_RESERVATION: DWORD = 0x0001_0000;
@@ -33,6 +34,92 @@ pub const GET_FILE_EX_INFO_STANDARD: i32 = 0;
 pub const STD_ERROR_HANDLE: DWORD = 0xFFFF_FFF4;
 pub const ERROR_HANDLE_EOF: DWORD = 38;
 pub const ERROR_NO_MORE_FILES: DWORD = 18;
+pub const ERROR_INVALID_NAME: DWORD = 123;
+pub const ERROR_DIRECTORY: DWORD = 267;
+pub const DELETE: DWORD = 0x10000;
+pub const SYNCHRONIZE: DWORD = 0x100000;
+pub const FILE_LIST_DIRECTORY: DWORD = 1;
+pub const FILE_READ_ATTRIBUTES: DWORD = 0x80;
+pub const FILE_SHARE_READ: DWORD = 1;
+pub const FILE_SHARE_WRITE: DWORD = 2;
+pub const FILE_FLAG_BACKUP_SEMANTICS: DWORD = 0x02000000;
+pub const FILE_FLAG_OPEN_REPARSE_POINT: DWORD = 0x00200000;
+pub const FILE_ATTRIBUTE_REPARSE_POINT: DWORD = 0x400;
+pub const FILE_OPEN_REPARSE_POINT: DWORD = 0x00200000;
+pub const FILE_OPEN_FOR_BACKUP_INTENT: DWORD = 0x4000;
+pub const FILE_SYNCHRONOUS_IO_NONALERT: DWORD = 0x20;
+pub const FILE_DISPOSITION_INFO: i32 = 4;
+pub const FILE_ATTRIBUTE_TAG_INFO: i32 = 9;
+pub const FILE_FULL_DIRECTORY_RESTART_INFO: i32 = 15;
+
+#[repr(C)]
+pub struct FileAttributeTagInfo {
+    pub attributes: u32,
+    pub tag: u32,
+}
+
+#[repr(C)]
+pub struct FileDispositionInfo {
+    pub delete_file: u8,
+}
+
+#[repr(C)]
+pub struct FileFullDirInfo {
+    pub next_entry_offset: u32,
+    pub file_index: u32,
+    pub creation_time: i64,
+    pub last_access_time: i64,
+    pub last_write_time: i64,
+    pub change_time: i64,
+    pub end_of_file: i64,
+    pub allocation_size: i64,
+    pub attributes: u32,
+    pub file_name_length: u32,
+    pub ea_size: u32,
+    pub file_name: [u16; 1],
+}
+
+#[repr(C)]
+pub struct UnicodeString {
+    pub length: u16,
+    pub maximum_length: u16,
+    pub buffer: *const u16,
+}
+
+#[repr(C)]
+pub struct ObjectAttributes {
+    pub length: u32,
+    pub root_directory: HANDLE,
+    pub object_name: *const UnicodeString,
+    pub attributes: u32,
+    pub security_descriptor: *const c_void,
+    pub security_quality_of_service: *const c_void,
+}
+
+#[repr(C)]
+pub struct IoStatusBlock {
+    pub status_or_pointer: usize,
+    pub information: usize,
+}
+
+#[link(name = "pathcch")]
+unsafe extern "system" {
+    pub fn PathCchSkipRoot(path: *const u16, root_end: *mut *const u16) -> i32;
+}
+
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    pub fn NtOpenFile(
+        out: *mut HANDLE,
+        access: u32,
+        attrs: *const ObjectAttributes,
+        io: *mut IoStatusBlock,
+        share: u32,
+        options: u32,
+    ) -> i32;
+    pub fn RtlNtStatusToDosError(status: i32) -> u32;
+}
+
 /// Seconds between 1601-01-01 and 1970-01-01, in 100 ns FILETIME ticks.
 pub const FILETIME_UNIX_EPOCH: u64 = 116_444_736_000_000_000;
 
@@ -105,6 +192,7 @@ unsafe extern "system" {
         resume: BOOL,
     ) -> BOOL;
     pub fn WaitForSingleObject(handle: HANDLE, ms: DWORD) -> DWORD;
+    pub fn Sleep(ms: DWORD);
     pub fn CloseHandle(handle: HANDLE) -> BOOL;
     pub fn CreateThread(
         attrs: *const c_void,
@@ -116,7 +204,6 @@ unsafe extern "system" {
     ) -> HANDLE;
     pub fn SetThreadDescription(thread: HANDLE, name: *const u16) -> i32;
     pub fn GetActiveProcessorCount(group: u16) -> DWORD;
-    pub fn GetCurrentThreadId() -> DWORD;
     pub fn SwitchToThread() -> BOOL;
     pub fn FlsAlloc(callback: Option<FlsCallback>) -> DWORD;
     pub fn FlsGetValue(index: DWORD) -> *mut c_void;
@@ -153,7 +240,24 @@ unsafe extern "system" {
     pub fn MoveFileExW(from: *const u16, to: *const u16, flags: DWORD) -> BOOL;
     pub fn CreateDirectoryW(name: *const u16, attrs: *const c_void) -> BOOL;
     pub fn DeleteFileW(name: *const u16) -> BOOL;
-    pub fn RemoveDirectoryW(name: *const u16) -> BOOL;
+    pub fn GetFileInformationByHandleEx(
+        file: HANDLE,
+        class: i32,
+        out: *mut c_void,
+        size: DWORD,
+    ) -> BOOL;
+    pub fn SetFileInformationByHandle(
+        file: HANDLE,
+        class: i32,
+        info: *const c_void,
+        size: DWORD,
+    ) -> BOOL;
+    pub fn GetFullPathNameW(
+        path: *const u16,
+        size: DWORD,
+        out: *mut u16,
+        file_part: *mut *mut u16,
+    ) -> DWORD;
     pub fn FindFirstFileExW(
         name: *const u16,
         info_level: i32,

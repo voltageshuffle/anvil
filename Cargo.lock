@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "anvil-app"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anvil-appcore",
  "anvil-base",
@@ -18,7 +18,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-appcore"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anvil-base",
  "anvil-ecs",
@@ -30,7 +30,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-base"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anvil-platform",
  "bytemuck",
@@ -41,7 +41,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-ecs"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anvil-base",
  "anvil-ecs-macros",
@@ -65,7 +65,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-ecs-macros"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -74,7 +74,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-gfx"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anvil-app",
  "anvil-appcore",
@@ -93,7 +93,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-platform"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "foldhash",
  "hashbrown",
@@ -102,11 +102,11 @@ dependencies = [
 
 [[package]]
 name = "anvil-ptr"
-version = "0.2.1"
+version = "0.2.2"
 
 [[package]]
 name = "anvil-scene"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anvil-appcore",
  "anvil-ecs",
@@ -116,7 +116,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-shader-build"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "lz4-sys",
  "serde_json",
@@ -124,7 +124,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-sound"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anvil-platform",
  "lewton",
@@ -133,7 +133,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-tasks"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anvil-base",
  "anvil-platform",
@@ -144,7 +144,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-utils"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anvil-base",
  "disqualified",
@@ -152,11 +152,11 @@ dependencies = [
 
 [[package]]
 name = "anvil-vk"
-version = "0.2.1"
+version = "0.2.2"
 
 [[package]]
 name = "anvil-vkgen"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "roxmltree",
@@ -164,7 +164,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-window"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anvil-platform",
  "libc",
@@ -377,9 +377,9 @@ checksum = "f56455fff36934a9500d69062aec1c77037179b6f0669e4d5d6b72b84722d6a3"
 
 [[package]]
 name = "memchr"
-version = "2.8.3"
+version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "mutants"

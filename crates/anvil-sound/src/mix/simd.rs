@@ -70,7 +70,6 @@ pub(super) fn interp(
     dr: f32,
 ) {
     debug_assert!(out.len() >= 16 * chunks);
-    debug_assert!(((pos + (chunks * 8 - 1) as f64 * step) as usize + 2) * channels <= s.len());
     // SAFETY: the invariant above keeps every load inside `s` and every store inside `out`; AVX2 + FMA are the
     // build baseline.
     unsafe {
@@ -78,12 +77,18 @@ pub(super) fn interp(
         let p = s.as_ptr();
         if step == 1.0 && pos == (pos as u64) as f64 {
             let i = pos as usize;
+            // Whole frames: no second tap, the span only needs its own frames.
+            debug_assert!((i + chunks * 8) * channels <= s.len());
             match channels {
                 1 => unit_mono(p.add(i), chunks, o, gl, gr, dl, dr),
                 2 => unit_stereo(p.add(2 * i), chunks, o, gl, gr, dl, dr),
                 _ => gather_stereo::<true>(p, channels, pos, step, chunks, o, gl, gr, dl, dr),
             }
         } else {
+            debug_assert!(
+                (last_lane(pos, step, chunks) as usize + 2) * channels <= s.len()
+                    && last_lane(pos, step, chunks) < f64::from(i32::MAX)
+            );
             match channels {
                 1 => gather_mono(p, s.len(), pos, step, chunks, o, gl, gr, dl, dr),
                 2 => gather_stereo::<false>(p, 2, pos, step, chunks, o, gl, gr, dl, dr),
@@ -91,6 +96,20 @@ pub(super) fn interp(
             }
         }
     }
+}
+
+/// `a * b + c`, fused (the kernels' position arithmetic).
+#[inline(always)]
+fn fma(a: f64, b: f64, c: f64) -> f64 {
+    // SAFETY: FMA is the build baseline.
+    unsafe { _mm_cvtsd_f64(_mm_fmadd_sd(_mm_set_sd(a), _mm_set_sd(b), _mm_set_sd(c))) }
+}
+
+/// The position of the last lane of the last chunk of a fractional dispatch of `chunks` (> 0) chunks from `pos`,
+/// by the kernels' own two-level FMA expression: what a caller checks before the unsafe dispatch.
+#[inline]
+pub(super) fn last_lane(pos: f64, step: f64, chunks: usize) -> f64 {
+    fma(7.0, step, fma(8.0 * (chunks - 1) as f64, step, pos))
 }
 
 /// Per-lane ramp gains: `g + d * [1, .., 8]`.
@@ -226,8 +245,8 @@ unsafe fn gather_mono(
     let (dl8, dr8) = (_mm256_set1_ps(8.0 * dl), _mm256_set1_ps(8.0 * dr));
     // Lanes of `shuffle_ps(Q, R, ..)` below hold frames 0 1 4 5 2 3 6 7 (its own inverse).
     let swz = _mm256_setr_epi32(0, 1, 4, 5, 2, 3, 6, 7);
-    let mut p = pos;
     for c in 0..chunks {
+        let p = fma(8.0 * c as f64, step, pos);
         let (idx, t) = taps(p, step);
         let i0 = p as usize;
         let l = if step <= 1.0 && i0 + 9 <= len {
@@ -255,7 +274,6 @@ unsafe fn gather_mono(
         );
         gl_v = _mm256_add_ps(gl_v, dl8);
         gr_v = _mm256_add_ps(gr_v, dr8);
-        p += 8.0 * step;
     }
 }
 
@@ -289,8 +307,8 @@ unsafe fn gather_stereo<const WIDE: bool>(
     );
     // After `unpack_pd` the frames of a group of four sit in the order 0 2 1 3.
     let dup = _mm256_setr_epi32(0, 0, 2, 2, 1, 1, 3, 3);
-    let mut p = pos;
     for c in 0..chunks {
+        let p = fma(8.0 * c as f64, step, pos);
         let (idx, t) = taps(p, step);
         let ix = lanes(idx);
         // [aL aR bL bR] of frame k.
@@ -325,6 +343,5 @@ unsafe fn gather_stereo<const WIDE: bool>(
         group(4, _mm256_extractf128_ps::<1>(t), g1, out.add(16 * c + 8));
         g0 = _mm256_add_ps(g0, d8);
         g1 = _mm256_add_ps(g1, d8);
-        p += 8.0 * step;
     }
 }

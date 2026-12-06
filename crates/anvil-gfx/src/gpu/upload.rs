@@ -4,15 +4,17 @@
 //! 4 MiB) and notes a copy. [`super::Surface::end_frame`] swaps the queue into the frame slot and records the copies at
 //! the start of the frame's command buffer, in call order, behind one global barrier that orders them after
 //! everything the earlier frames did to the same memory. Textures made by `create_texture_with_data` are
-//! *uploaded* textures: they are written only here, live in `SHADER_READ_ONLY_OPTIMAL` and are not tracked (the
+//! *uploaded* textures: they are written only here, live in `SHADER_READ_ONLY_OPTIMAL` (`READ_ONLY_OPTIMAL` for depth) and are not tracked (the
 //! tracker holds them as sampled for good). Each run of writes to one wraps the copies in barriers
-//! `UNDEFINED` (first write) or `SHADER_READ_ONLY` -> `TRANSFER_DST` -> `SHADER_READ_ONLY`. Other textures copy
+//! `UNDEFINED` (first write) or the sampled layout -> `TRANSFER_DST` -> the sampled layout. Other textures copy
 //! through the state tracker. Rows are tightly packed, so `bufferRowLength` is the row's texels; staging offsets of
 //! texture data are 16-aligned.
 
 use alloc::vec::Vec;
 
 use anvil_vk as vk;
+
+use anvil_scene::image::checked_image_byte_len;
 
 use super::barriers::Batch;
 use super::conv::{align_up, mip_dim};
@@ -23,11 +25,11 @@ use core::sync::atomic::Ordering;
 use super::resources::{Buffer, Texture, TextureInner};
 use super::types::{
     BufferAddress, BufferDescriptor, BufferInitDescriptor, BufferUsages, Extent3d,
-    TextureDescriptor,
+    TextureDescriptor, TextureFormat,
 };
 
 const UPLOAD_CHUNK: u64 = 4 << 20;
-/// A staging buffer larger than this is released after the frame (one huge load must not pin memory).
+/// A staging buffer larger than this is released once the workload stops needing it (`Staging::trim`).
 const KEEP: u64 = 64 << 20;
 
 enum Pending {
@@ -56,7 +58,13 @@ pub(super) struct Uploads {
     copies: Vec<Pending>,
     /// The render targets created since the last frame: each is cleared to zero (colour all-zero, depth 0.0) and
     /// then sits in the transfer-destination layout, as its tracker state says.
-    clears: Vec<Texture>,
+    clears: Vec<PendingClear>,
+}
+
+struct PendingClear {
+    dst: Texture,
+    /// Block compressed formats cannot be cleared: the staging offset of the zero block span to copy instead.
+    compressed_src: Option<u64>,
 }
 
 impl Uploads {
@@ -70,13 +78,52 @@ impl Uploads {
         self.len = 0;
     }
 
+    /// `clear` after the frame was submitted: also counts the staging buffer's use for `Staging::trim`.
+    pub(super) fn finish_frame(&mut self) {
+        self.staging.small_uses = if self.len > KEEP {
+            0
+        } else {
+            self.staging.small_uses.saturating_add(1)
+        };
+        self.clear();
+    }
+
     /// Releases an oversized staging buffer. Only valid when the GPU is done with it.
     pub(super) fn trim(&mut self, d: &DeviceInner) {
         self.staging.trim(d);
     }
 
-    pub(super) fn push_clear(&mut self, texture: &Texture) {
-        self.clears.push(texture.clone());
+    pub(super) fn push_clear(&mut self, d: &DeviceInner, texture: &Texture) {
+        let t = &texture.0;
+        let compressed_src = if t.format.is_compressed() {
+            let (block_w, block_h) = t.format.block_dimensions();
+            let block_bytes = t.format.block_copy_size();
+            let blocks = u64::from(t.size.width.div_ceil(block_w))
+                * u64::from(t.size.height.div_ceil(block_h));
+            let n = blocks * u64::from(block_bytes);
+            let at = align_up(self.len, 16);
+            let p = self.reserve(d, 16, n);
+            // BC1 transparent black: equal zero endpoints, every selector 3 (the transparent entry). BC2 and BC3
+            // zero blocks decode to transparent black.
+            const BC1: [u8; 8] = [0, 0, 0, 0, 255, 255, 255, 255];
+            // SAFETY: `p` is valid for `n` bytes of mapped staging; `n` is a multiple of the block size.
+            unsafe {
+                if t.format == TextureFormat::Bc1RgbaUnorm {
+                    for i in 0..blocks as usize {
+                        core::ptr::copy_nonoverlapping(BC1.as_ptr(), p.add(i * 8), 8);
+                    }
+                } else {
+                    core::ptr::write_bytes(p, 0, n as usize);
+                }
+            }
+            Some(at)
+        } else {
+            None
+        };
+        self.clears.push(PendingClear {
+            dst: texture.clone(),
+            compressed_src,
+        });
     }
 
     /// `n` bytes of staging at `align`, growing (and copying the used bytes over) when they do not fit. The
@@ -200,7 +247,9 @@ impl Uploads {
 
         // Buffers: runs of ascending regions of one buffer are one copy command.
         let mut regions = core::mem::take(&mut batch.buffer_regions);
-        let mut run: Option<(vk::Buffer, u64)> = None;
+        let mut spans = core::mem::take(&mut batch.buffer_write_spans);
+        // The open run: its buffer, first offset and end.
+        let mut run: Option<(vk::Buffer, u64, u64)> = None;
         for c in &self.copies {
             let Pending::Buffer {
                 dst,
@@ -212,35 +261,51 @@ impl Uploads {
                 continue;
             };
             let raw = dst.raw();
-            match run {
-                Some((buf, max_end)) if buf == raw && *dst_offset >= max_end => {}
-                Some((buf, _)) => {
-                    copy_buffer_run(fns, cb, staging.buffer, buf, &mut regions);
-                    if buf == raw {
-                        // An overlapping or backwards write to the same buffer: the later one must win.
-                        memory_barrier(
-                            fns,
-                            cb,
-                            S::COPY,
-                            A::TRANSFER_WRITE,
-                            S::COPY,
-                            A::TRANSFER_WRITE,
-                        );
-                    }
-                }
-                None => {}
+            let end = dst_offset + size;
+            if let Some((buf, start, max_end)) = run
+                && !(buf == raw && *dst_offset >= max_end)
+            {
+                copy_buffer_run(fns, cb, staging.buffer, buf, &mut regions);
+                let span = spans.entry(buf).or_insert((start, max_end));
+                span.0 = span.0.min(start);
+                span.1 = span.1.max(max_end);
+                run = None;
             }
-            run = Some((raw, dst_offset + size));
+            // An overlapping or backwards write to a buffer written since the last copy barrier: the later write
+            // must win, so it waits for everything before it (the span is the bounding range, a superset).
+            if let Some(&(s, e)) = spans.get(&raw)
+                && *dst_offset < e
+                && s < end
+            {
+                if let Some((buf, _, _)) = run.take() {
+                    copy_buffer_run(fns, cb, staging.buffer, buf, &mut regions);
+                }
+                memory_barrier(
+                    fns,
+                    cb,
+                    S::COPY,
+                    A::TRANSFER_WRITE,
+                    S::COPY,
+                    A::TRANSFER_WRITE,
+                );
+                spans.clear();
+            }
+            run = Some(match run {
+                Some((buf, start, _)) => (buf, start, end),
+                None => (raw, *dst_offset, end),
+            });
             let mut r = vk::BufferCopy2::default();
             r.src_offset = *src_offset;
             r.dst_offset = *dst_offset;
             r.size = *size;
             regions.push(r);
         }
-        if let Some((buf, _)) = run {
+        if let Some((buf, _, _)) = run {
             copy_buffer_run(fns, cb, staging.buffer, buf, &mut regions);
             buffer_writes_barrier(fns, cb);
         }
+        spans.clear();
+        batch.buffer_write_spans = spans;
 
         // Textures: runs of one texture are one copy command behind one barrier batch. Writing a subresource
         // again ends the run first, so the second write waits for the first.
@@ -261,7 +326,28 @@ impl Uploads {
                 continue;
             };
             let t = &dst.0;
-            if run_image != t.raw || written.contains(&(*mip, *layer)) {
+            if run_image == t.raw && written.contains(&(*mip, *layer)) {
+                // Writing a subresource again: the second write waits for the first, inside one transfer-layout
+                // run (the layout opening and closing stay around the whole run).
+                copy_image_run(
+                    fns,
+                    cb,
+                    staging.buffer,
+                    run_image,
+                    batch,
+                    &mut image_regions,
+                    None,
+                );
+                memory_barrier(
+                    fns,
+                    cb,
+                    S::COPY,
+                    A::TRANSFER_WRITE,
+                    S::COPY,
+                    A::TRANSFER_WRITE,
+                );
+                written.clear();
+            } else if run_image != t.raw {
                 copy_image_run(
                     fns,
                     cb,
@@ -275,10 +361,11 @@ impl Uploads {
                 run_image = t.raw;
                 if t.uploaded {
                     let first = !t.written.swap(true, Ordering::Relaxed);
+                    let sampled = sampled_layout(t);
                     let old = if first {
                         vk::ImageLayout::UNDEFINED
                     } else {
-                        vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL
+                        sampled
                     };
                     batch.images.push(upload_barrier(
                         t,
@@ -288,7 +375,7 @@ impl Uploads {
                     run_close = Some(upload_barrier(
                         t,
                         vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                        vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                        sampled,
                     ));
                 }
             }
@@ -337,9 +424,9 @@ impl Uploads {
         if self.clears.is_empty() {
             return;
         }
-        for t in &self.clears {
+        for c in &self.clears {
             let mut b = upload_barrier(
-                &t.0,
+                &c.dst.0,
                 vk::ImageLayout::UNDEFINED,
                 vk::ImageLayout::TRANSFER_DST_OPTIMAL,
             );
@@ -348,8 +435,43 @@ impl Uploads {
             batch.images.push(b);
         }
         batch.flush(fns, cb);
-        for t in &self.clears {
-            let t = &t.0;
+        for c in &self.clears {
+            let t = &c.dst.0;
+            if let Some(src_offset) = c.compressed_src {
+                // Compressed formats cannot be cleared: copy the staged zero blocks into every layer and mip
+                // (smaller mips read a prefix of identical blocks).
+                let mut regions = core::mem::take(&mut batch.image_regions);
+                for layer in 0..t.size.depth_or_array_layers {
+                    for mip in 0..t.mip_level_count {
+                        let mut r = vk::BufferImageCopy2::default();
+                        r.buffer_offset = src_offset;
+                        r.image_subresource = vk::ImageSubresourceLayers {
+                            aspect_mask: vk::ImageAspectFlags::COLOR,
+                            mip_level: mip,
+                            base_array_layer: layer,
+                            layer_count: 1,
+                        };
+                        r.image_extent = vk::Extent3D {
+                            width: mip_dim(t.size.width, mip),
+                            height: mip_dim(t.size.height, mip),
+                            depth: 1,
+                        };
+                        regions.push(r);
+                    }
+                }
+                let mut info = vk::CopyBufferToImageInfo2::default();
+                info.src_buffer = self.staging.buffer;
+                info.dst_image = t.raw;
+                info.dst_image_layout = vk::ImageLayout::TRANSFER_DST_OPTIMAL;
+                info.region_count = regions.len() as u32;
+                info.p_regions = regions.as_ptr();
+                // SAFETY: `cb` is recording outside a pass; the image is in `TRANSFER_DST_OPTIMAL` after the
+                // batch; the regions outlive the call.
+                unsafe { (fns.cmd_copy_buffer_to_image2)(cb, &info) };
+                regions.clear();
+                batch.image_regions = regions;
+                continue;
+            }
             let range = vk::ImageSubresourceRange {
                 aspect_mask: super::conv::aspect(t.format),
                 base_mip_level: 0,
@@ -385,6 +507,15 @@ impl Uploads {
                 }
             }
         }
+    }
+}
+
+/// The layout an uploaded texture rests in.
+fn sampled_layout(t: &TextureInner) -> vk::ImageLayout {
+    if t.format.is_depth() {
+        vk::ImageLayout::READ_ONLY_OPTIMAL
+    } else {
+        vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL
     }
 }
 
@@ -511,6 +642,8 @@ pub(super) struct Staging {
     pub(super) buffer: vk::Buffer,
     pub(super) alloc: Option<Allocation>,
     size: u64,
+    /// Consecutive uses of this allocation that stayed within `KEEP`.
+    small_uses: u8,
 }
 
 impl Default for Staging {
@@ -525,6 +658,7 @@ impl Staging {
             buffer: vk::Buffer::NULL,
             alloc: None,
             size: 0,
+            small_uses: 0,
         }
     }
 
@@ -545,6 +679,7 @@ impl Staging {
             buffer,
             alloc: Some(alloc),
             size,
+            small_uses: 0,
         }
     }
 
@@ -557,10 +692,11 @@ impl Staging {
         }
         self.buffer = vk::Buffer::NULL;
         self.size = 0;
+        self.small_uses = 0;
     }
 
     pub(super) fn trim(&mut self, d: &DeviceInner) {
-        if self.size > KEEP {
+        if self.size > KEEP && self.small_uses >= 3 {
             self.release(d);
         }
     }
@@ -574,8 +710,8 @@ impl Device {
         if data.is_empty() {
             return;
         }
-        self.0
-            .uploads
+        self.1
+            .pending
             .lock()
             .push_buffer(&self.0, dst, offset, data, data.len() as u64);
     }
@@ -592,8 +728,8 @@ impl Device {
         row_bytes: u32,
         extent: Extent3d,
     ) {
-        self.0
-            .uploads
+        self.1
+            .pending
             .lock()
             .push_image(&self.0, texture, mip_level, layer, data, row_bytes, extent);
     }
@@ -608,8 +744,8 @@ impl Device {
             usage: desc.usage | BufferUsages::COPY_DST,
         });
         if size > 0 {
-            self.0
-                .uploads
+            self.1
+                .pending
                 .lock()
                 .push_buffer(&self.0, &buffer, 0, desc.contents, size);
         }
@@ -619,6 +755,19 @@ impl Device {
     /// A texture with `data` queued as its contents: layer-major, each layer's mip chain largest first, rows
     /// of blocks tightly packed. `COPY_DST` is added to the usage.
     pub fn create_texture_with_data(&self, desc: &TextureDescriptor<'_>, data: &[u8]) -> Texture {
+        // The whole payload is checked before anything is created or queued: the loop below relies on it.
+        assert_eq!(
+            checked_image_byte_len(
+                desc.size.width,
+                desc.size.height,
+                desc.size.depth_or_array_layers,
+                desc.mip_level_count,
+                desc.format
+            ),
+            Some(data.len()),
+            "texture data holds {} bytes, which does not match the descriptor's layout",
+            data.len()
+        );
         let texture = self.create_texture_impl(
             &TextureDescriptor {
                 label: desc.label,
@@ -632,7 +781,7 @@ impl Device {
         let (block_w, block_h) = desc.format.block_dimensions();
         let block_bytes = desc.format.block_copy_size();
         let mut offset = 0usize;
-        let mut up = self.0.uploads.lock();
+        let mut up = self.1.pending.lock();
         for layer in 0..desc.size.depth_or_array_layers {
             for mip in 0..desc.mip_level_count {
                 let (w, h) = (
@@ -642,11 +791,6 @@ impl Device {
                 let row_bytes = w.div_ceil(block_w) * block_bytes;
                 let len = row_bytes as usize * h.div_ceil(block_h) as usize;
                 let end = offset + len;
-                assert!(
-                    end <= data.len(),
-                    "texture data holds {} bytes, layer {layer} mip {mip} ends at {end}",
-                    data.len()
-                );
                 let extent = Extent3d {
                     width: w,
                     height: h,

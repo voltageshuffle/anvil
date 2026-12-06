@@ -117,6 +117,10 @@ struct Inner {
     fullscreen: bool,
     exposed: bool,
     dead: bool,
+    /// The window has the input focus (from the focus events and the startup query).
+    focused: bool,
+    /// Events seen while mapping, delivered by the first `pump`.
+    startup_events: Vec<Event>,
     monitors: Vec<MonitorInfo>,
     monitors_dirty: bool,
     // Keyboard.
@@ -187,7 +191,7 @@ impl Window {
     pub fn create_cursor(&mut self, rgba: &[u8], width: u32, height: u32) -> Option<CursorId> {
         self.0.create_cursor(rgba, width, height)
     }
-    pub fn set_cursor(&mut self, cursor: CursorId) {
+    pub fn set_cursor(&mut self, cursor: Option<CursorId>) {
         self.0.set_cursor(cursor);
     }
 }
@@ -256,6 +260,8 @@ impl Inner {
             fullscreen: false,
             exposed: false,
             dead: false,
+            focused: false,
+            startup_events: Vec::new(),
             monitors: Vec::new(),
             monitors_dirty: false,
             kbd_device: 0,
@@ -650,8 +656,9 @@ impl Inner {
         xc!(self, xcb_flush());
         let start = Instant::now();
         let limit = Duration::from_secs(2);
+        let mut batch = alloc::vec![Event::Focused(false)];
         while !self.exposed {
-            self.drain(&mut |_| {});
+            self.drain(&mut |event| batch.push(event));
             let left = limit.saturating_sub(start.elapsed());
             if self.exposed || left.is_zero() || self.dead {
                 break;
@@ -661,8 +668,29 @@ impl Inner {
         let cookie = xc!(self, xcb_get_geometry(self.window));
         if let Some(g) = reply(self.conn, self.core.xcb_get_geometry_reply, cookie) {
             // xcb_get_geometry_reply_t: depth, root, x, y, width, height.
-            self.size = (u32::from(g.u16(16)), u32::from(g.u16(18)));
+            let size = (u32::from(g.u16(16)), u32::from(g.u16(18)));
+            if size != self.size {
+                self.size = size;
+                batch.push(Event::Resized {
+                    width: size.0,
+                    height: size.1,
+                });
+            }
         }
+        // The focus events may predate the mapping (or never come on an unfocused launch): ask the server.
+        let cookie = xc!(self, xcb_get_input_focus());
+        if let Some(f) = reply(self.conn, self.core.xcb_get_input_focus_reply, cookie) {
+            // xcb_get_input_focus_reply_t: revert_to, sequence, length, focus.
+            let focused = f.u32(8) == self.window;
+            if focused != self.focused {
+                self.focused = focused;
+                if !focused {
+                    self.down = [0; 4];
+                }
+                batch.push(Event::Focused(focused));
+            }
+        }
+        self.startup_events = batch;
     }
 
     pub fn raw(&self) -> RawWindow {
@@ -706,13 +734,17 @@ impl Inner {
     }
 
     pub fn request_size(&mut self, physical: (u32, u32)) -> Option<(u32, u32)> {
+        if self.fullscreen {
+            return None;
+        }
+        // `self.size` stays what the server confirmed (`ConfigureNotify`); the request may be clamped or refused.
         let values = [physical.0.max(1), physical.1.max(1)];
         xc!(
             self,
             xcb_configure_window(self.window, 0x0c, values.as_ptr().cast())
         );
         xc!(self, xcb_flush());
-        (!self.fullscreen).then_some((values[0], values[1]))
+        None
     }
 
     pub fn set_cursor_position(&mut self, x: f64, y: f64) -> Result<(), Error> {
@@ -788,10 +820,19 @@ impl Inner {
         Some(CursorId(cursor))
     }
 
-    pub fn set_cursor(&mut self, cursor: CursorId) {
-        if self.cursors.contains(&cursor.0) {
-            self.current_cursor = cursor.0;
-            self.apply_cursor();
+    /// `None` returns to the inherited (default) cursor.
+    pub fn set_cursor(&mut self, cursor: Option<CursorId>) {
+        match cursor {
+            None => {
+                self.current_cursor = 0;
+                self.apply_cursor();
+            }
+            Some(cursor) => {
+                if self.cursors.contains(&cursor.0) {
+                    self.current_cursor = cursor.0;
+                    self.apply_cursor();
+                }
+            }
         }
     }
 
@@ -1000,6 +1041,16 @@ impl Inner {
     }
 
     pub fn pump(&mut self, timeout: Option<Duration>, sink: &mut impl FnMut(Event)) {
+        if !self.startup_events.is_empty() {
+            for event in core::mem::take(&mut self.startup_events) {
+                sink(event);
+            }
+            if !self.dead {
+                xc!(self, xcb_flush());
+                self.drain(sink);
+            }
+            return;
+        }
         if self.dead {
             return;
         }
@@ -1116,6 +1167,7 @@ impl Inner {
                 let (detail, mode) = (ev.u8(1), ev.u8(8));
                 if matches!(mode, 0 | 3) && detail <= 4 {
                     let focused = kind == EV_FOCUS_IN;
+                    self.focused = focused;
                     if !focused {
                         self.down = [0; 4];
                     }
@@ -1154,7 +1206,8 @@ impl Inner {
                 }
             }
             EV_GENERIC => {
-                if Some(ev.u8(1)) == self.xi_opcode
+                if self.focused
+                    && Some(ev.u8(1)) == self.xi_opcode
                     && ev.u16(8) == XI_RAW_MOTION
                     && let Some((dx, dy)) = raw_motion(ev)
                     && (dx != 0.0 || dy != 0.0)

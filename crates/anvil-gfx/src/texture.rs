@@ -46,6 +46,8 @@ pub struct GpuTextures {
 struct Entry {
     gpu: GpuTexture,
     shape: Shape,
+    /// Length of the validated CPU payload (0 without CPU data).
+    byte_len: usize,
 }
 
 #[derive(Clone, PartialEq)]
@@ -128,6 +130,11 @@ impl GpuTextures {
             if entry.shape == shape {
                 // Same texture: re-upload CPU data if present (the per-frame mutable images).
                 if let Some(data) = &img.data {
+                    assert_eq!(
+                        data.len(),
+                        entry.byte_len,
+                        "image payload length differs from its layout"
+                    );
                     write_texture_data(gfx, &entry.gpu, data);
                 }
                 return;
@@ -135,6 +142,7 @@ impl GpuTextures {
             // Shape changed (resize): recreate.
             entry.gpu = create_texture(gfx, img);
             entry.shape = shape;
+            entry.byte_len = img.data.as_ref().map_or(0, |d| d.len());
             self.target_ids.retain(|t| *t != id);
             if img.data.is_none() {
                 self.target_ids.push(id);
@@ -142,7 +150,15 @@ impl GpuTextures {
             return;
         }
         let gpu = create_texture(gfx, img);
-        self.entries.insert(id, Entry { gpu, shape });
+        let byte_len = img.data.as_ref().map_or(0, |d| d.len());
+        self.entries.insert(
+            id,
+            Entry {
+                gpu,
+                shape,
+                byte_len,
+            },
+        );
         if img.data.is_none() {
             self.target_ids.push(id);
         }
@@ -189,19 +205,17 @@ fn write_texture_data(gfx: &GfxDevice, gpu: &GpuTexture, data: &[u8]) {
         for mip in 0..gpu.mip_level_count {
             let wb = mw.div_ceil(bw);
             let hb = mh.div_ceil(bh);
-            let end = offset + (wb * hb * block_bytes) as usize;
-            let Some(level) = data.get(offset..end) else {
-                return;
-            };
+            let row_bytes = wb * block_bytes;
+            let end = offset + row_bytes as usize * hb as usize;
             gfx.device.write_texture(
                 &gpu.texture,
                 mip,
                 layer,
-                level,
-                wb * block_bytes,
+                &data[offset..end],
+                row_bytes,
                 Extent3d {
-                    width: wb * bw,
-                    height: hb * bh,
+                    width: mw,
+                    height: mh,
                     depth_or_array_layers: 1,
                 },
             );

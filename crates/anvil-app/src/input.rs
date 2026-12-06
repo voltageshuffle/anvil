@@ -6,11 +6,11 @@
 //! frame's messages made (they are cleared at the start of the next fold, so a press is visible for exactly the
 //! frame it was folded in). A key the table does not list is [`KeyCode::Other`], one shared bit; its message
 //! still carries the typed character. The logical key ([`Key`]) names only what the text fields match on.
-use crate::{AddMsg, InitDefault};
-use alloc::string::String;
+use crate::{InitDefault, add_frame_msg};
 use anvil_appcore::{App, Plugin, PreUpdate};
 use anvil_ecs::prelude::*;
 use anvil_scene::math::Vec2;
+use anvil_window::TextBuf;
 use core::marker::PhantomData;
 
 pub trait Button: Copy + Send + Sync + 'static {
@@ -174,9 +174,9 @@ pub enum ButtonState {
     Released,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Key {
-    Character(String),
+    Character(TextBuf),
     Space,
     Enter,
     Escape,
@@ -190,7 +190,7 @@ pub enum Key {
     Unidentified,
 }
 
-#[derive(Message, Clone)]
+#[derive(Message, Clone, Copy)]
 pub struct KeyboardInput {
     pub key_code: KeyCode,
     pub logical_key: Key,
@@ -233,8 +233,10 @@ pub struct AccumulatedMouseMotion {
 
 #[derive(Resource, Default)]
 pub struct AccumulatedMouseScroll {
-    pub unit: MouseScrollUnit,
-    pub delta: Vec2,
+    /// Total of the frame's `MouseScrollUnit::Line` wheel messages.
+    pub line_delta: Vec2,
+    /// Total of the frame's `MouseScrollUnit::Pixel` wheel messages.
+    pub pixel_delta: Vec2,
 }
 
 /// The system that folds the frame's input messages into the sets, in `PreUpdate`: what reads the sets
@@ -246,12 +248,12 @@ pub struct InputPlugin;
 
 impl Plugin for InputPlugin {
     fn build(&self, app: &mut App) {
-        app.add_msg::<KeyboardInput>()
-            .add_msg::<KeyboardFocusLost>()
-            .add_msg::<MouseButtonInput>()
-            .add_msg::<MouseMotion>()
-            .add_msg::<MouseWheel>()
-            .init_default::<ButtonInput<KeyCode>>()
+        add_frame_msg::<KeyboardInput>(app);
+        add_frame_msg::<KeyboardFocusLost>(app);
+        add_frame_msg::<MouseButtonInput>(app);
+        add_frame_msg::<MouseMotion>(app);
+        add_frame_msg::<MouseWheel>(app);
+        app.init_default::<ButtonInput<KeyCode>>()
             .init_default::<ButtonInput<MouseButton>>()
             .init_default::<AccumulatedMouseMotion>()
             .init_default::<AccumulatedMouseScroll>()
@@ -265,7 +267,6 @@ fn fold_input(
     mut motion: ResMut<AccumulatedMouseMotion>,
     mut scroll: ResMut<AccumulatedMouseScroll>,
     mut typed: MessageReader<KeyboardInput>,
-    mut focus_lost: MessageReader<KeyboardFocusLost>,
     mut clicks: MessageReader<MouseButtonInput>,
     mut moves: MessageReader<MouseMotion>,
     mut wheel: MessageReader<MouseWheel>,
@@ -277,11 +278,6 @@ fn fold_input(
             ButtonState::Released => keys.release(e.key_code),
         }
     }
-    // Held keys would stay stuck across a switch to another window.
-    if !focus_lost.is_empty() {
-        keys.release_all();
-        focus_lost.clear();
-    }
     buttons.bypass_change_detection().clear();
     for e in clicks.read() {
         match e.state {
@@ -290,12 +286,14 @@ fn fold_input(
         }
     }
     motion.delta = moves.read().fold(Vec2::ZERO, |sum, e| sum + e.delta);
-    let mut unit = MouseScrollUnit::Line;
-    let mut delta = Vec2::ZERO;
+    let mut line = Vec2::ZERO;
+    let mut pixel = Vec2::ZERO;
     for e in wheel.read() {
-        unit = e.unit;
-        delta += Vec2::new(e.x, e.y);
+        match e.unit {
+            MouseScrollUnit::Line => line += Vec2::new(e.x, e.y),
+            MouseScrollUnit::Pixel => pixel += Vec2::new(e.x, e.y),
+        }
     }
-    scroll.unit = unit;
-    scroll.delta = delta;
+    scroll.line_delta = line;
+    scroll.pixel_delta = pixel;
 }

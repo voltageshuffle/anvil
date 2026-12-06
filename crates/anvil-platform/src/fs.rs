@@ -23,6 +23,7 @@ pub type Result<T> = core::result::Result<T, Error>;
 impl Error {
     pub const UNEXPECTED_EOF: Error = Error(-1);
     pub const INVALID_UTF8: Error = Error(-2);
+    pub const WRITE_ZERO: Error = Error(-3);
 
     pub fn code(&self) -> i32 {
         self.0
@@ -42,6 +43,7 @@ impl fmt::Display for Error {
         match self.0 {
             -1 => f.write_str("unexpected end of file"),
             -2 => f.write_str("invalid UTF-8"),
+            -3 => f.write_str("write made no progress"),
             c => write!(f, "os error {c}"),
         }
     }
@@ -54,7 +56,8 @@ pub struct DirEntry {
     pub name: String,
     /// Whether the entry is a directory, resolving a symlink to its target.
     pub is_dir: bool,
-    /// Whether the entry itself is a symlink (never traversed by `remove_dir_all`).
+    /// Whether the entry is a symlink or a Windows reparse point.
+    /// `remove_dir_all` removes these without traversing them.
     pub is_link: bool,
 }
 
@@ -115,6 +118,9 @@ impl File {
     pub fn write_all(&mut self, mut data: &[u8]) -> Result<()> {
         while !data.is_empty() {
             let n = sys::write(&self.0, data)?;
+            if n == 0 {
+                return Err(Error::WRITE_ZERO);
+            }
             data = &data[n..];
         }
         Ok(())
@@ -188,17 +194,9 @@ pub fn remove_file(path: &str) -> Result<()> {
     sys::remove_file(path)
 }
 
-/// Removes `path` and everything under it.
+/// Removes `path` and everything under it without following links inside the tree.
 pub fn remove_dir_all(path: &str) -> Result<()> {
-    for e in read_dir(path)? {
-        let child = crate::path::join(path, &e.name);
-        if e.is_dir && !e.is_link {
-            remove_dir_all(&child)?
-        } else {
-            remove_file(&child)?
-        }
-    }
-    sys::remove_dir(path)
+    sys::remove_dir_all(path)
 }
 
 /// The entries of the directory `path`, in no particular order.
@@ -340,9 +338,78 @@ mod sys {
         check(with_cstr(path, |p| unsafe { libc::unlink(p) })?)
     }
 
-    pub fn remove_dir(path: &str) -> Result<()> {
-        // SAFETY: NUL-terminated path.
-        check(with_cstr(path, |p| unsafe { libc::rmdir(p) })?)
+    pub fn remove_dir_all(path: &str) -> Result<()> {
+        let path = path.trim_end_matches('/');
+        let (parent, name) = match path.rsplit_once('/') {
+            Some(("", name)) => ("/", name),
+            Some(parts) => parts,
+            None => (".", path),
+        };
+        if matches!(name, "" | "." | "..") {
+            return Err(Error(libc::EINVAL));
+        }
+        with_cstr(name, |name| {
+            let parent = with_cstr(parent, |p| {
+                // SAFETY: NUL-terminated path.
+                let fd =
+                    unsafe { libc::open(p, libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) };
+                if fd < 0 {
+                    Err(Error::last())
+                } else {
+                    Ok(File(fd))
+                }
+            })??;
+            // SAFETY: `with_cstr` keeps the name alive and NUL-terminated.
+            remove_tree_at(parent.0, unsafe { CStr::from_ptr(name) }, true)
+        })?
+    }
+
+    fn remove_tree_at(parent: Raw, name: &CStr, root: bool) -> Result<()> {
+        let flags = match mode_at(parent, name, libc::AT_SYMLINK_NOFOLLOW)? {
+            libc::S_IFDIR => {
+                // SAFETY: parent is live; name is NUL-terminated. Do not follow a replacement link.
+                let fd = unsafe {
+                    libc::openat(
+                        parent,
+                        name.as_ptr(),
+                        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                    )
+                };
+                if fd < 0 {
+                    return Err(Error::last());
+                }
+                // SAFETY: fd is an open directory; ownership transfers only on success.
+                let dir = unsafe { libc::fdopendir(fd) };
+                if dir.is_null() {
+                    let err = Error::last();
+                    close(&fd);
+                    return Err(err);
+                }
+                clear_dir(&Dir(dir))?;
+                libc::AT_REMOVEDIR
+            }
+            libc::S_IFLNK => 0,
+            _ if root => return Err(Error(libc::ENOTDIR)),
+            _ => 0,
+        };
+        // SAFETY: parent remains open and name is NUL-terminated.
+        check(unsafe { libc::unlinkat(parent, name.as_ptr(), flags) })
+    }
+
+    fn clear_dir(dir: &Dir) -> Result<()> {
+        // SAFETY: the guard keeps the directory open.
+        let parent = unsafe { libc::dirfd(dir.0) };
+        loop {
+            let ent = next_entry(dir)?;
+            if ent.is_null() {
+                return Ok(());
+            }
+            // SAFETY: recursion uses a separate directory stream and does not invalidate this name.
+            let name = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) };
+            if !matches!(name.to_bytes(), b"." | b"..") {
+                remove_tree_at(parent, name, false)?;
+            }
+        }
     }
 
     fn stat_of(p: *const libc::c_char) -> Result<libc::stat> {
@@ -363,55 +430,76 @@ mod sys {
         })
     }
 
-    pub fn read_dir(path: &str) -> Result<Vec<DirEntry>> {
-        // SAFETY: NUL-terminated path.
-        let dir = with_cstr(path, |p| unsafe { libc::opendir(p) })?;
-        if dir.is_null() {
-            return Err(Error::last());
+    struct Dir(*mut libc::DIR);
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            // SAFETY: this guard owns the open directory.
+            unsafe { libc::closedir(self.0) };
         }
+    }
+
+    fn next_entry(dir: &Dir) -> Result<*mut libc::dirent> {
+        // SAFETY: the directory is open and errno is thread-local.
+        unsafe {
+            let errno = libc::__errno_location();
+            *errno = 0;
+            let ent = libc::readdir(dir.0);
+            if ent.is_null() && *errno != 0 {
+                Err(Error(*errno))
+            } else {
+                Ok(ent)
+            }
+        }
+    }
+
+    fn mode_at(parent: Raw, name: &CStr, flags: libc::c_int) -> Result<libc::mode_t> {
+        let mut st = core::mem::MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: the name is NUL-terminated and the output slot is writable.
+        check(unsafe { libc::fstatat(parent, name.as_ptr(), st.as_mut_ptr(), flags) })?;
+        // SAFETY: fstatat succeeded.
+        Ok(unsafe { st.assume_init() }.st_mode & libc::S_IFMT)
+    }
+
+    pub fn read_dir(path: &str) -> Result<Vec<DirEntry>> {
+        let dir = with_cstr(path, |p| {
+            // SAFETY: NUL-terminated path.
+            let dir = unsafe { libc::opendir(p) };
+            if dir.is_null() {
+                Err(Error::last())
+            } else {
+                Ok(Dir(dir))
+            }
+        })??;
+        // SAFETY: the guard keeps the directory open.
+        let fd = unsafe { libc::dirfd(dir.0) };
         let mut out = Vec::new();
         loop {
-            // SAFETY: `dir` is open; the entry is read before the next call.
-            let ent = unsafe { libc::readdir(dir) };
+            let ent = next_entry(&dir)?;
             if ent.is_null() {
                 break;
             }
-            // SAFETY: readdir returned a valid entry whose name is NUL-terminated.
+            // SAFETY: the entry and its NUL-terminated name live until the next readdir.
             let (name, ty) = unsafe { (CStr::from_ptr((*ent).d_name.as_ptr()), (*ent).d_type) };
-            let name = name.to_bytes();
-            if name == b"." || name == b".." {
+            if matches!(name.to_bytes(), b"." | b"..") {
                 continue;
             }
-            let name = String::from_utf8_lossy(name).into_owned();
-            let full = crate::path::join(path, &name);
             let (is_link, is_dir) = match ty {
                 libc::DT_DIR => (false, true),
-                libc::DT_REG => (false, false),
-                // Symlinks: a directory only through the link's target.
-                libc::DT_LNK => (true, metadata(&full).is_ok_and(|m| m.is_dir)),
-                // Filesystems without d_type: ask without following, then through the link.
-                _ => {
-                    // SAFETY: zeroed `stat` is a valid out buffer; NUL-terminated path.
-                    let mut st: libc::stat = unsafe { core::mem::zeroed() };
-                    let ok = with_cstr(&full, |p| unsafe { libc::lstat(p, &mut st) })
-                        .is_ok_and(|r| r == 0);
-                    let link = ok && st.st_mode & libc::S_IFMT == libc::S_IFLNK;
-                    let dir = if link {
-                        metadata(&full).is_ok_and(|m| m.is_dir)
-                    } else {
-                        ok && st.st_mode & libc::S_IFMT == libc::S_IFDIR
-                    };
-                    (link, dir)
-                }
+                libc::DT_LNK => (true, mode_at(fd, name, 0) == Ok(libc::S_IFDIR)),
+                libc::DT_UNKNOWN => match mode_at(fd, name, libc::AT_SYMLINK_NOFOLLOW) {
+                    Ok(libc::S_IFLNK) => (true, mode_at(fd, name, 0) == Ok(libc::S_IFDIR)),
+                    Ok(libc::S_IFDIR) => (false, true),
+                    _ => (false, false),
+                },
+                _ => (false, false),
             };
             out.push(DirEntry {
-                name,
+                name: name.to_string_lossy().into_owned(),
                 is_dir,
                 is_link,
             });
         }
-        // SAFETY: `dir` is open, closed once.
-        unsafe { libc::closedir(dir) };
         Ok(out)
     }
 }
@@ -441,8 +529,29 @@ mod sys {
         }
     }
 
-    pub fn wide(path: &str) -> Vec<u16> {
-        path.encode_utf16().chain(core::iter::once(0)).collect()
+    fn with_wide<R>(path: &str, suffix: &str, f: impl FnOnce(*const u16) -> R) -> Result<R> {
+        if path.as_bytes().contains(&0) || suffix.as_bytes().contains(&0) {
+            return Err(Error(ERROR_INVALID_NAME as i32));
+        }
+        let mut units = path
+            .encode_utf16()
+            .chain(suffix.encode_utf16())
+            .chain(core::iter::once(0));
+        let mut stack = [0u16; 512];
+        for dst in &mut stack {
+            let Some(unit) = units.next() else {
+                return Ok(f(stack.as_ptr()));
+            };
+            *dst = unit;
+        }
+        let Some(unit) = units.next() else {
+            return Ok(f(stack.as_ptr()));
+        };
+        let mut heap = Vec::with_capacity(path.len() + suffix.len() + 1);
+        heap.extend_from_slice(&stack);
+        heap.push(unit);
+        heap.extend(units);
+        Ok(f(heap.as_ptr()))
     }
 
     fn check(ok: BOOL) -> Result<()> {
@@ -455,24 +564,25 @@ mod sys {
         } else {
             (GENERIC_READ, OPEN_EXISTING)
         };
-        let w = wide(path);
-        // SAFETY: NUL-terminated path.
-        let h = unsafe {
-            CreateFileW(
-                w.as_ptr(),
-                access,
-                FILE_SHARE_ALL,
-                null(),
-                disp,
-                FILE_ATTRIBUTE_NORMAL,
-                null_mut(),
-            )
-        };
-        if invalid(h) {
-            Err(Error::last())
-        } else {
-            Ok(File(Raw(h)))
-        }
+        with_wide(path, "", |p| {
+            // SAFETY: NUL-terminated path.
+            let h = unsafe {
+                CreateFileW(
+                    p,
+                    access,
+                    FILE_SHARE_ALL,
+                    null(),
+                    disp,
+                    FILE_ATTRIBUTE_NORMAL,
+                    null_mut(),
+                )
+            };
+            if invalid(h) {
+                Err(Error::last())
+            } else {
+                Ok(File(Raw(h)))
+            }
+        })?
     }
 
     pub fn close(f: &Raw) {
@@ -527,36 +637,219 @@ mod sys {
     }
 
     pub fn rename(from: &str, to: &str) -> Result<()> {
-        let (f, t) = (wide(from), wide(to));
-        // SAFETY: NUL-terminated paths.
-        check(unsafe { MoveFileExW(f.as_ptr(), t.as_ptr(), MOVEFILE_REPLACE_EXISTING) })
+        with_wide(from, "", |f| {
+            with_wide(to, "", |t| {
+                // SAFETY: both paths are NUL-terminated for the duration of the call.
+                check(unsafe { MoveFileExW(f, t, MOVEFILE_REPLACE_EXISTING) })
+            })?
+        })?
     }
 
     pub fn create_dir(path: &str) -> Result<()> {
-        // SAFETY: NUL-terminated path.
-        check(unsafe { CreateDirectoryW(wide(path).as_ptr(), null()) })
+        with_wide(path, "", |p| {
+            // SAFETY: NUL-terminated path.
+            check(unsafe { CreateDirectoryW(p, null()) })
+        })?
     }
 
     pub fn remove_file(path: &str) -> Result<()> {
-        // SAFETY: NUL-terminated path.
-        check(unsafe { DeleteFileW(wide(path).as_ptr()) })
+        with_wide(path, "", |p| {
+            // SAFETY: NUL-terminated path.
+            check(unsafe { DeleteFileW(p) })
+        })?
     }
 
-    pub fn remove_dir(path: &str) -> Result<()> {
-        // SAFETY: NUL-terminated path.
-        check(unsafe { RemoveDirectoryW(wide(path).as_ptr()) })
+    const TREE_ACCESS: DWORD = DELETE | FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+    const TREE_SHARE: DWORD = FILE_SHARE_READ | FILE_SHARE_WRITE;
+
+    struct TreeHandle(HANDLE);
+
+    impl Drop for TreeHandle {
+        fn drop(&mut self) {
+            // SAFETY: this guard owns the open handle.
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    pub fn remove_dir_all(path: &str) -> Result<()> {
+        if path.is_empty() {
+            return Err(Error(ERROR_INVALID_NAME as i32));
+        }
+        with_wide(path, "", |p| {
+            let mut stack = [0u16; 512];
+            let mut heap = Vec::new();
+            let mut buf = &mut stack[..];
+            let len = loop {
+                // SAFETY: p is NUL-terminated and buf is writable.
+                let n = unsafe {
+                    GetFullPathNameW(p, buf.len() as DWORD, buf.as_mut_ptr(), null_mut())
+                };
+                if n == 0 {
+                    return Err(Error::last());
+                }
+                if (n as usize) < buf.len() {
+                    break n as usize;
+                }
+                heap.resize(n as usize, 0);
+                buf = &mut heap;
+            };
+            let mut end = null();
+            // SAFETY: the successful call left a NUL-terminated absolute path.
+            if unsafe { PathCchSkipRoot(buf.as_ptr(), &mut end) } < 0 {
+                return Err(Error(ERROR_INVALID_NAME as i32));
+            }
+            // SAFETY: PathCchSkipRoot returned a pointer within buf.
+            let root_len = unsafe { end.offset_from(buf.as_ptr()) } as usize;
+            let mut len = len;
+            while len > root_len && matches!(buf[len - 1], 47 | 92) {
+                len -= 1;
+            }
+            if len <= root_len {
+                return Err(Error(ERROR_DIRECTORY as i32));
+            }
+            buf[len] = 0;
+            // SAFETY: the trimmed path is NUL-terminated.
+            let h = unsafe {
+                CreateFileW(
+                    buf.as_ptr(),
+                    TREE_ACCESS,
+                    TREE_SHARE,
+                    null(),
+                    OPEN_EXISTING,
+                    FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+                    null_mut(),
+                )
+            };
+            if invalid(h) {
+                return Err(Error::last());
+            }
+            remove_opened(&TreeHandle(h), true)
+        })?
+    }
+
+    fn remove_opened(handle: &TreeHandle, root: bool) -> Result<()> {
+        let mut info = core::mem::MaybeUninit::<FileAttributeTagInfo>::uninit();
+        // SAFETY: live handle and a writable slot for the requested info class.
+        check(unsafe {
+            GetFileInformationByHandleEx(
+                handle.0,
+                FILE_ATTRIBUTE_TAG_INFO,
+                info.as_mut_ptr().cast(),
+                core::mem::size_of::<FileAttributeTagInfo>() as DWORD,
+            )
+        })?;
+        // SAFETY: the query succeeded.
+        let attributes = unsafe { info.assume_init() }.attributes;
+        if attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+            if attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+                clear_dir(handle.0)?;
+            } else if root {
+                return Err(Error(ERROR_DIRECTORY as i32));
+            }
+        }
+        let info = FileDispositionInfo { delete_file: 1 };
+        // SAFETY: live handle and the disposition record for the requested class.
+        check(unsafe {
+            SetFileInformationByHandle(
+                handle.0,
+                FILE_DISPOSITION_INFO,
+                (&raw const info).cast(),
+                core::mem::size_of::<FileDispositionInfo>() as DWORD,
+            )
+        })
+    }
+
+    fn clear_dir(handle: HANDLE) -> Result<()> {
+        let mut buf = [0u64; 512];
+        loop {
+            // SAFETY: live directory handle and an aligned, writable enumeration buffer.
+            let ok = unsafe {
+                GetFileInformationByHandleEx(
+                    handle,
+                    FILE_FULL_DIRECTORY_RESTART_INFO,
+                    buf.as_mut_ptr().cast(),
+                    core::mem::size_of_val(&buf) as DWORD,
+                )
+            };
+            if ok == 0 {
+                let err = last_error();
+                return if err as DWORD == ERROR_NO_MORE_FILES {
+                    Ok(())
+                } else {
+                    Err(Error(err))
+                };
+            }
+            let mut record = buf.as_ptr().cast::<FileFullDirInfo>();
+            let mut removed = false;
+            loop {
+                // SAFETY: successful enumeration returned aligned records with inline UTF-16 names.
+                let (name, next) = unsafe {
+                    let name = core::slice::from_raw_parts(
+                        (&raw const (*record).file_name).cast::<u16>(),
+                        (*record).file_name_length as usize / 2,
+                    );
+                    (name, (*record).next_entry_offset)
+                };
+                if !matches!(name, [46] | [46, 46]) {
+                    remove_opened(&open_child(handle, name)?, false)?;
+                    removed = true;
+                }
+                if next == 0 {
+                    break;
+                }
+                // SAFETY: a nonzero offset points to the next returned record.
+                record = unsafe { record.byte_add(next as usize) };
+            }
+            if !removed {
+                return Ok(());
+            }
+        }
+    }
+
+    fn open_child(parent: HANDLE, name: &[u16]) -> Result<TreeHandle> {
+        let bytes = core::mem::size_of_val(name) as u16;
+        let name = UnicodeString {
+            length: bytes,
+            maximum_length: bytes,
+            buffer: name.as_ptr(),
+        };
+        let attrs = ObjectAttributes {
+            length: core::mem::size_of::<ObjectAttributes>() as u32,
+            root_directory: parent,
+            object_name: &name,
+            attributes: 0,
+            security_descriptor: null(),
+            security_quality_of_service: null(),
+        };
+        let mut io = core::mem::MaybeUninit::<IoStatusBlock>::uninit();
+        let mut h = null_mut();
+        // SAFETY: the parent is live and the counted name and outputs live through the synchronous open.
+        let status = unsafe {
+            NtOpenFile(
+                &mut h,
+                TREE_ACCESS,
+                &attrs,
+                io.as_mut_ptr(),
+                TREE_SHARE,
+                FILE_OPEN_REPARSE_POINT
+                    | FILE_OPEN_FOR_BACKUP_INTENT
+                    | FILE_SYNCHRONOUS_IO_NONALERT,
+            )
+        };
+        if status < 0 {
+            // SAFETY: converts an NTSTATUS value to a Win32 error.
+            Err(Error(unsafe { RtlNtStatusToDosError(status) } as i32))
+        } else {
+            Ok(TreeHandle(h))
+        }
     }
 
     pub fn metadata(path: &str) -> Result<Metadata> {
         let mut d = core::mem::MaybeUninit::<WIN32_FILE_ATTRIBUTE_DATA>::uninit();
-        // SAFETY: NUL-terminated path, valid out pointer.
-        check(unsafe {
-            GetFileAttributesExW(
-                wide(path).as_ptr(),
-                GET_FILE_EX_INFO_STANDARD,
-                d.as_mut_ptr(),
-            )
-        })?;
+        with_wide(path, "", |p| {
+            // SAFETY: NUL-terminated path, valid out pointer.
+            check(unsafe { GetFileAttributesExW(p, GET_FILE_EX_INFO_STANDARD, d.as_mut_ptr()) })
+        })??;
         // SAFETY: the call succeeded.
         let d = unsafe { d.assume_init() };
         Ok(Metadata {
@@ -567,22 +860,30 @@ mod sys {
     }
 
     pub fn read_dir(path: &str) -> Result<Vec<DirEntry>> {
-        let pattern = wide(&crate::path::join(path, "*"));
-        let mut data = core::mem::MaybeUninit::<WIN32_FIND_DATAW>::uninit();
-        // SAFETY: NUL-terminated pattern, valid out pointer.
-        let h = unsafe {
-            FindFirstFileExW(
-                pattern.as_ptr(),
-                FIND_EX_INFO_BASIC,
-                data.as_mut_ptr(),
-                FIND_EX_SEARCH_NAME_MATCH,
-                null(),
-                FIND_FIRST_EX_LARGE_FETCH,
-            )
+        let suffix = if path.is_empty() || path.ends_with(['/', '\\']) {
+            "*"
+        } else {
+            "/*"
         };
-        if invalid(h) {
-            return Err(Error::last());
-        }
+        let mut data = core::mem::MaybeUninit::<WIN32_FIND_DATAW>::uninit();
+        let h = with_wide(path, suffix, |p| {
+            // SAFETY: NUL-terminated pattern, valid out pointer.
+            let h = unsafe {
+                FindFirstFileExW(
+                    p,
+                    FIND_EX_INFO_BASIC,
+                    data.as_mut_ptr(),
+                    FIND_EX_SEARCH_NAME_MATCH,
+                    null(),
+                    FIND_FIRST_EX_LARGE_FETCH,
+                )
+            };
+            if invalid(h) {
+                Err(Error::last())
+            } else {
+                Ok(h)
+            }
+        })??;
         let mut out = Vec::new();
         loop {
             // SAFETY: the last find call filled `data`.
@@ -597,7 +898,7 @@ mod sys {
                 out.push(DirEntry {
                     name,
                     is_dir: d.attributes & FILE_ATTRIBUTE_DIRECTORY != 0,
-                    is_link: false,
+                    is_link: d.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0,
                 });
             }
             // SAFETY: `h` is a live find handle, valid out pointer.

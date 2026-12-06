@@ -21,7 +21,7 @@ use crate::transform::{GlobalTransform, Transform};
 use crate::window::Window;
 
 #[derive(Component, Clone, Debug)]
-#[require(Transform, RenderTarget, Projection, Frustum)]
+#[require(Transform, RenderTarget, Projection, Frustum, CachedProjection)]
 pub struct Camera {
     pub is_active: bool,
     pub order: isize,
@@ -167,14 +167,38 @@ impl Projection {
     }
 
     pub fn compute_frustum(&self, camera_transform: &GlobalTransform) -> Frustum {
-        let clip_from_world = self.get_clip_from_view() * camera_transform.affine().inverse();
-        Frustum(ViewFrustum::from_clip_from_world_custom_far(
-            &clip_from_world,
-            &camera_transform.translation(),
-            &camera_transform.back(),
-            self.far,
-        ))
+        frustum_from_cached_clip(self.get_clip_from_view(), camera_transform, self.far)
     }
+}
+
+/// The projection matrix of the camera's [`Projection`], rebuilt only when `fov`, `aspect_ratio` or `near` change
+/// (`far` is not part of it).
+#[derive(Component, Default)]
+pub(crate) struct CachedProjection {
+    key: Option<[f32; 3]>,
+    clip_from_view: Mat4,
+}
+
+fn cached_clip(cache: &mut Mut<'_, CachedProjection>, projection: &Projection) -> Mat4 {
+    let key = [projection.fov, projection.aspect_ratio, projection.near];
+    if cache.key != Some(key) {
+        let cache = &mut **cache;
+        cache.key = Some(key);
+        cache.clip_from_view = projection.get_clip_from_view();
+    }
+    cache.clip_from_view
+}
+
+fn frustum_from_cached_clip(
+    clip_from_view: Mat4,
+    camera_transform: &GlobalTransform,
+    far: f32,
+) -> Frustum {
+    let clip_from_world = clip_from_view * camera_transform.affine().inverse();
+    Frustum(ViewFrustum::from_clip_from_world_custom_far(
+        &clip_from_world,
+        far,
+    ))
 }
 
 /// An image camera's exposure; a marker view may use it with `ev100` 0.
@@ -192,7 +216,12 @@ impl Exposure {
 /// Mirrors the primary window's size and scale into the window cameras and refits their projection.
 pub(crate) fn update_window_cameras(
     window: Option<Res<Window>>,
-    mut cameras: Query<(&mut Camera, &mut Projection, &RenderTarget)>,
+    mut cameras: Query<(
+        &mut Camera,
+        &mut Projection,
+        &RenderTarget,
+        &mut CachedProjection,
+    )>,
 ) {
     let Some(window) = window else {
         return;
@@ -202,15 +231,15 @@ pub(crate) fn update_window_cameras(
         return;
     }
     let logical = size.as_vec2() / scale;
-    for (mut camera, mut projection, target) in &mut cameras {
+    let aspect = logical.x / logical.y;
+    for (mut camera, mut projection, target, mut cache) in &mut cameras {
         if *target != RenderTarget::PrimaryWindow {
             continue;
         }
-        let aspect = logical.x / logical.y;
         if projection.aspect_ratio != aspect {
             projection.update(logical.x, logical.y);
         }
-        let clip = projection.get_clip_from_view();
+        let clip = cached_clip(&mut cache, &projection);
         if camera.target_size != size
             || camera.target_scale != scale
             || camera.clip_from_view != clip
@@ -225,11 +254,20 @@ pub(crate) fn update_window_cameras(
 /// Recomputes the [`Frustum`] of every camera whose transform or projection changed.
 pub(crate) fn update_frusta(
     mut cameras: Query<
-        (&GlobalTransform, &Projection, &mut Frustum),
+        (
+            &GlobalTransform,
+            &Projection,
+            &mut Frustum,
+            &mut CachedProjection,
+        ),
         Or<(Changed<GlobalTransform>, Changed<Projection>)>,
     >,
 ) {
-    for (transform, projection, mut frustum) in &mut cameras {
-        *frustum = projection.compute_frustum(transform);
+    for (transform, projection, mut frustum, mut cache) in &mut cameras {
+        *frustum = frustum_from_cached_clip(
+            cached_clip(&mut cache, projection),
+            transform,
+            projection.far,
+        );
     }
 }

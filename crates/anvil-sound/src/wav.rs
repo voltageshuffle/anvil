@@ -102,19 +102,49 @@ pub struct Wav {
     pub data: Range<usize>,
 }
 
+/// `KSDATAFORMAT_SUBTYPE_PCM` / `_IEEE_FLOAT`: the tag, then the fixed `0000-0010-8000-00AA00389B71` suffix.
+const GUID_TAIL: [u8; 14] = [0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71];
+
 /// The PCM layout of a RIFF WAVE (integer 8 / 16 / 24 / 32 bit or 32-bit float, plain or `WAVE_FORMAT_EXTENSIBLE`);
-/// `None` for anything else, a file with no samples, or no `data` chunk.
+/// `None` for anything else, a file with no samples, or no `data` chunk. Chunks are searched only inside the
+/// RIFF form the header declares (an outer size of `u32::MAX`, as streamed files have, means the whole input).
 pub fn parse(bytes: &[u8]) -> Option<Wav> {
-    let fmt_bytes = fmt_chunk(bytes)?;
+    if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return None;
+    }
+    let size = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+    let form = if size == u32::MAX {
+        bytes
+    } else {
+        bytes.get(..bytes.len().min(8usize.saturating_add(size as usize)))?
+    };
+    if form.len() < 12 {
+        return None;
+    }
+    let fmt_bytes = fmt_chunk(form)?;
     let fmt = fmt_bytes.get(..16)?;
     let mut tag = u16::from_le_bytes([fmt[0], fmt[1]]);
     let channels = u16::from_le_bytes([fmt[2], fmt[3]]);
     let rate = u32::from_le_bytes([fmt[4], fmt[5], fmt[6], fmt[7]]);
+    let align = u16::from_le_bytes([fmt[12], fmt[13]]);
     let bits = u16::from_le_bytes([fmt[14], fmt[15]]);
     if tag == 0xFFFE {
-        // WAVE_FORMAT_EXTENSIBLE: the format tag opens the sub-format GUID at byte 24 of the chunk.
-        let sub = fmt_bytes.get(24..26)?;
-        tag = u16::from_le_bytes([sub[0], sub[1]]);
+        // WAVE_FORMAT_EXTENSIBLE: cbSize, valid bits, channel mask, then the sub-format GUID.
+        let cb = u16::from_le_bytes(fmt_bytes.get(16..18)?.try_into().ok()?) as usize;
+        if cb < 22 {
+            return None;
+        }
+        let ext = fmt_bytes.get(..18 + cb)?;
+        let valid = u16::from_le_bytes([ext[18], ext[19]]);
+        tag = u16::from_le_bytes([ext[24], ext[25]]);
+        if ext[26..40] != GUID_TAIL {
+            return None;
+        }
+        match tag {
+            1 if (1..=bits).contains(&valid) => {}
+            3 if valid == 32 => {}
+            _ => return None,
+        }
     }
     let encoding = match (tag, bits) {
         (1, 8) => Encoding::U8,
@@ -127,9 +157,12 @@ pub fn parse(bytes: &[u8]) -> Option<Wav> {
     if channels == 0 || rate == 0 {
         return None;
     }
-    let (start, size) = chunk(bytes, b"data")?;
-    let end = start.saturating_add(size).min(bytes.len());
     let frame = encoding.width() * channels as usize;
+    if align as usize != frame {
+        return None;
+    }
+    let (start, size) = chunk(form, b"data")?;
+    let end = start.saturating_add(size).min(form.len());
     let end = start + end.checked_sub(start)? / frame * frame;
     (end > start).then_some(Wav {
         channels,
@@ -139,20 +172,18 @@ pub fn parse(bytes: &[u8]) -> Option<Wav> {
     })
 }
 
-fn fmt_chunk(bytes: &[u8]) -> Option<&[u8]> {
-    let (start, size) = chunk(bytes, b"fmt ")?;
+fn fmt_chunk(form: &[u8]) -> Option<&[u8]> {
+    let (start, size) = chunk(form, b"fmt ")?;
     // Only the chunk's own bytes: a short chunk must not read into the next one.
-    bytes.get(start..start.saturating_add(size).min(bytes.len()))
+    form.get(start..start.saturating_add(size).min(form.len()))
 }
 
-fn chunk(bytes: &[u8], id: &[u8; 4]) -> Option<(usize, usize)> {
-    if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
-        return None;
-    }
+/// The body offset and declared size of the first chunk `id` of `form` (a validated RIFF/WAVE prefix included).
+fn chunk(form: &[u8], id: &[u8; 4]) -> Option<(usize, usize)> {
     let mut i = 12;
-    while i + 8 <= bytes.len() {
-        let size = u32::from_le_bytes(bytes[i + 4..i + 8].try_into().ok()?) as usize;
-        if &bytes[i..i + 4] == id {
+    while i + 8 <= form.len() {
+        let size = u32::from_le_bytes(form[i + 4..i + 8].try_into().ok()?) as usize;
+        if &form[i..i + 4] == id {
             return Some((i + 8, size));
         }
         i = i.checked_add(size.checked_add(8 + (size & 1))?)?;

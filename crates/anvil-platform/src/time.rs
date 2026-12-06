@@ -66,13 +66,29 @@ impl Sub<Instant> for Instant {
 
 #[cfg(target_os = "linux")]
 fn now_ns() -> u64 {
-    let mut ts = core::mem::MaybeUninit::<libc::timespec>::uninit();
-    // SAFETY: `ts` is a valid out pointer; CLOCK_MONOTONIC always exists.
-    let ts = unsafe {
-        libc::clock_gettime(libc::CLOCK_MONOTONIC, ts.as_mut_ptr());
-        ts.assume_init()
-    };
+    let ts = clock_time(libc::CLOCK_MONOTONIC);
     ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+}
+
+#[cfg(target_os = "linux")]
+#[inline]
+fn clock_time(clock: libc::clockid_t) -> libc::timespec {
+    let mut ts = core::mem::MaybeUninit::<libc::timespec>::uninit();
+    // SAFETY: ts is writable, and clock_gettime initializes it on success.
+    unsafe {
+        if libc::clock_gettime(clock, ts.as_mut_ptr()) != 0 {
+            clock_failed(clock);
+        }
+        ts.assume_init()
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[cold]
+fn clock_failed(clock: libc::clockid_t) -> ! {
+    // SAFETY: errno is thread-local and the failed call just set it.
+    let errno = unsafe { *libc::__errno_location() };
+    panic!("clock_gettime({clock}) failed (errno {errno})");
 }
 
 /// Sleeps at least `d`, resuming after signals.
@@ -116,37 +132,60 @@ fn now_ns() -> u64 {
     (c / f) * 1_000_000_000 + (c % f) * 1_000_000_000 / f
 }
 
-/// Sleeps at least `d` on a high-resolution waitable timer (about 0.5 ms granularity).
+/// Sleeps at least `d`, preferring a high-resolution waitable timer.
 #[cfg(windows)]
 pub fn sleep(d: Duration) {
     use crate::sys::windows::*;
-    // SAFETY: plain Win32 calls; the timer handle is closed before returning.
-    unsafe {
-        let timer = CreateWaitableTimerExW(
-            core::ptr::null(),
-            core::ptr::null(),
-            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-            TIMER_ALL_ACCESS,
-        );
-        if timer.is_null() {
+    if d.is_zero() {
+        return;
+    }
+    let start = Instant::now();
+    let ticks = d.as_nanos().div_ceil(100);
+    if ticks <= i64::MAX as u128 {
+        // SAFETY: plain Win32 calls; the timer is closed on every path after creation.
+        unsafe {
+            let timer = CreateWaitableTimerExW(
+                core::ptr::null(),
+                core::ptr::null(),
+                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                TIMER_ALL_ACCESS,
+            );
+            if !timer.is_null() {
+                let due = -(ticks as i64);
+                let signaled =
+                    SetWaitableTimer(timer, &due, 0, core::ptr::null(), core::ptr::null(), 0) != 0
+                        && WaitForSingleObject(timer, INFINITE) == WAIT_OBJECT_0;
+                CloseHandle(timer);
+                if signaled && start.elapsed() >= d {
+                    return;
+                }
+            }
+        }
+    }
+    sleep_remaining(start, d);
+}
+
+#[cfg(windows)]
+fn sleep_remaining(start: Instant, d: Duration) {
+    use crate::sys::windows::{INFINITE, Sleep};
+    loop {
+        let remaining = d.saturating_sub(start.elapsed());
+        if remaining.is_zero() {
             return;
         }
-        let due = -((d.as_nanos() / 100).min(i64::MAX as u128) as i64).max(1);
-        SetWaitableTimer(timer, &due, 0, core::ptr::null(), core::ptr::null(), 0);
-        WaitForSingleObject(timer, INFINITE);
-        CloseHandle(timer);
+        let ms = remaining
+            .as_nanos()
+            .div_ceil(1_000_000)
+            .min(u128::from(INFINITE - 1));
+        // SAFETY: always valid; ms is a finite wait.
+        unsafe { Sleep(ms as u32) };
     }
 }
 
 /// The wall clock: time since the Unix epoch (not monotonic; for seeds and timestamps only).
 #[cfg(target_os = "linux")]
 pub fn unix_now() -> Duration {
-    let mut ts = core::mem::MaybeUninit::<libc::timespec>::uninit();
-    // SAFETY: `ts` is a valid out pointer; CLOCK_REALTIME always exists.
-    let ts = unsafe {
-        libc::clock_gettime(libc::CLOCK_REALTIME, ts.as_mut_ptr());
-        ts.assume_init()
-    };
+    let ts = clock_time(libc::CLOCK_REALTIME);
     Duration::new(ts.tv_sec.max(0) as u64, ts.tv_nsec as u32)
 }
 

@@ -2,7 +2,7 @@
 //!
 //! The `default` PCM is configured by `snd_pcm_set_params` (float LE, interleaved, stereo, [`OUT_HZ`], software
 //! resampling allowed, 50 ms of buffering) and fed from a thread that fills 256-frame blocks and writes them
-//! with `snd_pcm_writei`, recovering from underruns and suspends with `snd_pcm_recover`. ALSA lists no devices
+//! with `snd_pcm_writei`, the PCM is opened non-blocking and every wait and recovery step is bounded and checks for shutdown. ALSA lists no devices
 //! here: only the default one exists.
 
 use super::{Fill, OUT_HZ};
@@ -18,6 +18,11 @@ use core::time::Duration;
 const SND_PCM_STREAM_PLAYBACK: c_int = 0;
 const SND_PCM_FORMAT_FLOAT_LE: c_int = 14;
 const SND_PCM_ACCESS_RW_INTERLEAVED: c_int = 3;
+const SND_PCM_NONBLOCK: c_int = 1;
+const EINTR: c_int = 4;
+const EAGAIN: c_int = 11;
+const EPIPE: c_int = 32;
+const ESTRPIPE: c_int = 86;
 const BLOCK: usize = 256;
 const LATENCY_US: c_uint = 50_000;
 
@@ -26,7 +31,9 @@ struct Api {
     snd_pcm_set_params:
         unsafe extern "C" fn(*mut c_void, c_int, c_int, c_uint, c_uint, c_int, c_uint) -> c_int,
     snd_pcm_writei: unsafe extern "C" fn(*mut c_void, *const c_void, c_ulong) -> c_long,
-    snd_pcm_recover: unsafe extern "C" fn(*mut c_void, c_int, c_int) -> c_int,
+    snd_pcm_wait: unsafe extern "C" fn(*mut c_void, c_int) -> c_int,
+    snd_pcm_prepare: unsafe extern "C" fn(*mut c_void) -> c_int,
+    snd_pcm_resume: unsafe extern "C" fn(*mut c_void) -> c_int,
     snd_pcm_close: unsafe extern "C" fn(*mut c_void) -> c_int,
     _lib: Library,
 }
@@ -40,7 +47,9 @@ impl Api {
                 snd_pcm_open: super::function(&lib, c"snd_pcm_open")?,
                 snd_pcm_set_params: super::function(&lib, c"snd_pcm_set_params")?,
                 snd_pcm_writei: super::function(&lib, c"snd_pcm_writei")?,
-                snd_pcm_recover: super::function(&lib, c"snd_pcm_recover")?,
+                snd_pcm_wait: super::function(&lib, c"snd_pcm_wait")?,
+                snd_pcm_prepare: super::function(&lib, c"snd_pcm_prepare")?,
+                snd_pcm_resume: super::function(&lib, c"snd_pcm_resume")?,
                 snd_pcm_close: super::function(&lib, c"snd_pcm_close")?,
                 _lib: lib,
             })
@@ -67,8 +76,14 @@ pub fn open(fill: Fill) -> Option<Stream> {
     let api = Arc::new(Api::load()?);
     let mut pcm: *mut c_void = ptr::null_mut();
     // SAFETY: valid out pointer and NUL-terminated name.
-    let r =
-        unsafe { (api.snd_pcm_open)(&mut pcm, c"default".as_ptr(), SND_PCM_STREAM_PLAYBACK, 0) };
+    let r = unsafe {
+        (api.snd_pcm_open)(
+            &mut pcm,
+            c"default".as_ptr(),
+            SND_PCM_STREAM_PLAYBACK,
+            SND_PCM_NONBLOCK,
+        )
+    };
     if r < 0 || pcm.is_null() {
         return None;
     }
@@ -109,6 +124,8 @@ pub fn open(fill: Fill) -> Option<Stream> {
     }
 }
 
+/// Writes every block, never waiting unboundedly in the library: each wait, retry and recovery step is bounded and
+/// followed by a check of `stop`. Returns when stopped or when the device is unrecoverable.
 fn write_loop(api: &Api, pcm: Pcm, mut fill: Fill, stop: &AtomicBool) {
     let pcm = pcm.0;
     let mut block = vec![0.0f32; BLOCK * 2];
@@ -124,17 +141,54 @@ fn write_loop(api: &Api, pcm: Pcm, mut fill: Fill, stop: &AtomicBool) {
                     (BLOCK - done) as c_ulong,
                 )
             };
-            if n >= 0 {
+            let err = if n > 0 {
                 done += n as usize;
-            } else {
-                // SAFETY: `n` is the negative errno `writei` returned.
-                let r = unsafe { (api.snd_pcm_recover)(pcm, n as c_int, 1) };
-                if r < 0 {
-                    // Not recoverable right now (device gone): wait instead of spinning.
-                    anvil_platform::time::sleep(Duration::from_millis(10));
+                continue;
+            } else if n == 0 || n == -(EAGAIN as c_long) {
+                // Buffer full: wait (bounded) for room.
+                // SAFETY: `pcm` is open.
+                let w = unsafe { (api.snd_pcm_wait)(pcm, 10) };
+                if w >= 0 {
+                    continue;
                 }
+                w
+            } else {
+                n as c_int
+            };
+            if !recover(api, pcm, err, stop) {
+                return;
             }
         }
+    }
+}
+
+/// Handles a negative ALSA result; false when the writer must end.
+fn recover(api: &Api, pcm: *mut c_void, err: c_int, stop: &AtomicBool) -> bool {
+    match -err {
+        EINTR => true,
+        EPIPE => {
+            // SAFETY: `pcm` is open.
+            unsafe { (api.snd_pcm_prepare)(pcm) >= 0 }
+        }
+        ESTRPIPE => {
+            loop {
+                if stop.load(Relaxed) {
+                    return true;
+                }
+                // SAFETY: `pcm` is open.
+                let r = unsafe { (api.snd_pcm_resume)(pcm) };
+                if r >= 0 {
+                    return true;
+                }
+                if r == -EAGAIN {
+                    anvil_platform::time::sleep(Duration::from_millis(10));
+                    continue;
+                }
+                // SAFETY: `pcm` is open.
+                return unsafe { (api.snd_pcm_prepare)(pcm) >= 0 };
+            }
+        }
+        _ => false,
     }
 }
 

@@ -376,7 +376,7 @@ impl Surface {
                 );
                 let state = d.states.lock().alloc(1, 1, false, Use::Undefined);
                 let texture = Texture(Arc::new(TextureInner {
-                    dev: device.clone(),
+                    dev: Arc::clone(&device.0),
                     raw: image,
                     alloc: None,
                     state,
@@ -635,10 +635,11 @@ impl Surface {
             "vkEndCommandBuffer",
         );
         let (timestamps_on, timestamps, mut batch) = encoder.finish();
+        let acquire_stage = core::mem::take(&mut batch.acquire_stage);
         // The writes queued since the last frame become this frame's uploads, recorded into their own command
         // buffer that the submit runs first (none on a frame without uploads). The swap hands the device the
         // slot's previous uploads, whose staging the GPU finished with at this slot's fence wait.
-        core::mem::swap(&mut *d.uploads.lock(), &mut slot.uploads);
+        core::mem::swap(&mut *device.1.pending.lock(), &mut slot.uploads);
         let uploading = !slot.uploads.is_empty();
         let upload_cb = slot.upload_cb;
         if uploading {
@@ -662,7 +663,7 @@ impl Surface {
         });
         let mut wait = vk::SemaphoreSubmitInfo::default();
         wait.semaphore = slot.acquire;
-        wait.stage_mask = vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT;
+        wait.stage_mask = acquire_stage;
         let mut signal = vk::SemaphoreSubmitInfo::default();
         signal.semaphore = done;
         signal.stage_mask = vk::PipelineStageFlags2::ALL_COMMANDS;
@@ -692,7 +693,7 @@ impl Surface {
         slot.ts = ts;
         slot.arena = Some(arena);
         slot.batch = batch;
-        slot.uploads.clear();
+        slot.uploads.finish_frame();
         self.last = Some(index);
 
         let Some(sw) = self.swapchain.as_ref() else {
@@ -757,6 +758,11 @@ impl Drop for Surface {
                 arena.release();
             }
         }
+        // Writes queued but never submitted: release them here so nothing pending outlives the surface's drain.
+        let mut pending = core::mem::take(&mut *device.1.pending.lock());
+        pending.clear();
+        pending.staging.release(d);
+        drop(pending);
         // SAFETY: the swapchain is gone.
         unsafe { (d.instance.fns.destroy_surface_khr)(d.instance.handle, self.surface, null()) };
         d.drain(u64::MAX);

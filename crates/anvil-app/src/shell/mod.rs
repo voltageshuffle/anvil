@@ -28,8 +28,8 @@ mod window;
 pub use cursor::{CursorImage, WantedCursor};
 
 use crate::input::{
-    ButtonState, Key, KeyCode, KeyboardFocusLost, KeyboardInput, MouseButtonInput, MouseMotion,
-    MouseScrollUnit, MouseWheel,
+    Button, ButtonState, Key, KeyCode, KeyboardFocusLost, KeyboardInput, MouseButtonInput,
+    MouseMotion, MouseScrollUnit, MouseWheel,
 };
 use crate::prelude::*;
 use anvil_appcore::{AppExit, PluginsState};
@@ -60,10 +60,10 @@ impl Plugin for ShellPlugin {
         ))
         .init_default::<Monitors>()
         .init_default::<WantedCursor>()
-        .add_msg::<WindowFocused>()
-        .add_msg::<WindowCloseRequested>()
         .set_runner(run)
         .add_systems(Last, exit_after_close);
+        crate::add_frame_msg::<WindowFocused>(app);
+        crate::add_frame_msg::<WindowCloseRequested>(app);
     }
 }
 
@@ -102,7 +102,7 @@ fn run(mut app: App) -> AppExit {
         exit: None,
         main,
         monitors_stale: false,
-        pressed: Vec::new(),
+        pressed: 0,
         modifiers: None,
         event_received: false,
         next_tick: Instant::now(),
@@ -130,7 +130,8 @@ struct Shell {
     exit: Option<AppExit>,
     main: MainWindow,
     monitors_stale: bool,
-    pressed: Vec<KeyCode>,
+    /// Held keys, one bit per `KeyCode` discriminant (the table has at most 128).
+    pressed: u128,
     /// The latest modifier state (shift, control, alt, super), reconciled with `pressed` before the next
     /// update.
     modifiers: Option<[ModState; 4]>,
@@ -190,6 +191,8 @@ impl Shell {
                 if focused {
                     self.monitors_stale = true;
                 } else {
+                    // A modifier snapshot taken before the loss must not resurrect a released modifier.
+                    self.modifiers = None;
                     self.release_keys();
                 }
             }
@@ -200,7 +203,7 @@ impl Shell {
                 repeat,
             } => self.key(KeyboardInput {
                 key_code: keys::key_code(code),
-                logical_key: keys::logical_key(&logical),
+                logical_key: keys::logical_key(logical),
                 state: if pressed {
                     ButtonState::Pressed
                 } else {
@@ -213,7 +216,11 @@ impl Shell {
                 control,
                 alt,
                 super_,
-            } => self.modifiers = Some([shift, control, alt, super_]),
+            } => {
+                if self.focused() {
+                    self.modifiers = Some([shift, control, alt, super_]);
+                }
+            }
             Event::PointerMoved { x, y } => {
                 self.main
                     .on_pointer(self.app.world_mut(), Some(DVec2::new(x, y)));
@@ -254,13 +261,10 @@ impl Shell {
     }
 
     fn key(&mut self, event: KeyboardInput) {
+        let bit = 1u128 << event.key_code as u32;
         match event.state {
-            ButtonState::Pressed => {
-                if !self.pressed.contains(&event.key_code) {
-                    self.pressed.push(event.key_code);
-                }
-            }
-            ButtonState::Released => self.pressed.retain(|code| *code != event.key_code),
+            ButtonState::Pressed => self.pressed |= bit,
+            ButtonState::Released => self.pressed &= !bit,
         }
         self.app.world_mut().write_message(event);
     }
@@ -275,8 +279,11 @@ impl Shell {
     }
 
     fn release_keys(&mut self) {
-        for code in core::mem::take(&mut self.pressed) {
-            self.synthesized_key(code, ButtonState::Released);
+        let mut held = core::mem::take(&mut self.pressed);
+        while held != 0 {
+            let index = held.trailing_zeros() as usize;
+            held &= held - 1;
+            self.synthesized_key(KeyCode::ALL[index], ButtonState::Released);
         }
         self.app.world_mut().write_message(KeyboardFocusLost);
     }
@@ -318,7 +325,7 @@ impl Shell {
         for (sides, group_held) in groups {
             let any_down = sides.iter().any(|&(_, down)| down);
             for (code, down) in sides {
-                let held = self.pressed.contains(&code);
+                let held = self.pressed & (1u128 << code as u32) != 0;
                 let released = !group_held || (!down && any_down);
                 if down && !held {
                     self.synthesized_key(code, ButtonState::Pressed);

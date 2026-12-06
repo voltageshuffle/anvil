@@ -508,7 +508,7 @@ fn assets_recycle_slots_without_reviving_ids_and_report_each_edit_once() {
 fn image_byte_len_follows_block_and_mip_rules() {
     use TextureFormat::*;
     let size = |w, h, layers, mips, format| {
-        Image::layered(w, h, layers, mips, format, alloc::vec![]).byte_len()
+        crate::image::checked_image_byte_len(w, h, layers, mips, format).unwrap()
     };
     assert_eq!(
         size(5, 3, 1, 3, Rgba8Unorm),
@@ -520,7 +520,11 @@ fn image_byte_len_follows_block_and_mip_rules() {
         6 * 72,
         "layers are whole mip chains"
     );
-    assert_eq!(size(5, 3, 1, 0, Rgba8Unorm), 60, "zero levels count as one");
+    assert_eq!(
+        crate::image::checked_image_byte_len(5, 3, 1, 0, Rgba8Unorm),
+        None,
+        "zero levels"
+    );
     assert_eq!(
         size(6, 6, 1, 3, Bc1RgbaUnorm),
         32 + 8 + 8,
@@ -545,7 +549,7 @@ fn image_byte_len_follows_block_and_mip_rules() {
             .chunks(4)
             .all(|t| t == [1, 2, 3, 4])
     );
-    img.mip_levels = 3;
+    img.mip_levels = 2;
     img.resize(2, 2);
     assert_eq!(
         img.data.as_ref().unwrap().len(),
@@ -609,7 +613,7 @@ fn mesh_builders_are_consistent_and_skin_bounds_ignore_zero_weights() {
         indices: Indices::U16(alloc::vec![0, 1, 2, 2, 3, 0]),
         ..Mesh::default()
     };
-    assert!(mesh.generate_skin_bounds());
+    assert!(mesh.generate_skin_bounds(&mut crate::mesh::SkinBoundsScratch::default()));
     let boxes: Vec<(u16, Vec3, Vec3)> = mesh
         .skin_bounds
         .iter()
@@ -632,13 +636,15 @@ fn mesh_builders_are_consistent_and_skin_bounds_ignore_zero_weights() {
     );
     mesh.indices = Indices::U16(alloc::vec![0, 1, 4]);
     assert!(
-        !mesh.generate_skin_bounds() && mesh.skin_bounds.is_empty(),
+        !mesh.generate_skin_bounds(&mut crate::mesh::SkinBoundsScratch::default())
+            && mesh.skin_bounds.is_empty(),
         "an index past the vertices"
     );
     mesh.indices = Indices::U32(alloc::vec![0, 1, 2]);
     mesh.weights.pop();
     assert!(
-        !mesh.generate_skin_bounds() && mesh.skin_bounds.is_empty(),
+        !mesh.generate_skin_bounds(&mut crate::mesh::SkinBoundsScratch::default())
+            && mesh.skin_bounds.is_empty(),
         "a weight array shorter than the positions"
     );
 }
@@ -670,7 +676,7 @@ fn dynamic_skin_bounds_pose_joint_boxes_by_world_times_inverse_bind() {
             indices: Indices::U16(alloc::vec![0, 1, 2, 2, 3, 0]),
             ..Mesh::default()
         };
-        assert!(m.generate_skin_bounds());
+        assert!(m.generate_skin_bounds(&mut crate::mesh::SkinBoundsScratch::default()));
         m
     };
     let bind_boxes = [

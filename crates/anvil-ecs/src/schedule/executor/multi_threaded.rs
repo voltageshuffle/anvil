@@ -1,6 +1,6 @@
 use alloc::vec::Vec;
 use anvil_base::cell::SyncUnsafeCell;
-use anvil_tasks::{ComputeTaskPool, Scope, TaskPool};
+use anvil_tasks::{ComputeTaskPool, TaskPool, UnitScope, UnitSlot};
 use concurrent_queue::ConcurrentQueue;
 use fixedbitset::FixedBitSet;
 // ANVIL-PATCH: no std: the futex mutex from anvil_base (and no `catch_unwind`: every profile aborts on panic).
@@ -14,9 +14,13 @@ use crate::{
     world::{World, unsafe_world_cell::UnsafeWorldCell},
 };
 
+/// Set in a dispatch index for an exclusive system; the rest of the bits are the system index.
+const EXCLUSIVE: u32 = 1 << 31;
+
 /// Borrowed data used by the [`MultiThreadedExecutor`].
 struct Environment<'env, 'sys> {
-    executor: &'env MultiThreadedExecutor,
+    state: &'env Mutex<ExecutorState>,
+    system_completion: &'env ConcurrentQueue<usize>,
     systems: &'sys [SyncUnsafeCell<SystemWithAccess>],
     conditions: SyncUnsafeCell<Conditions<'sys>>,
     world_cell: UnsafeWorldCell<'env>,
@@ -31,12 +35,14 @@ struct Conditions<'a> {
 
 impl<'env, 'sys> Environment<'env, 'sys> {
     fn new(
-        executor: &'env MultiThreadedExecutor,
+        state: &'env Mutex<ExecutorState>,
+        system_completion: &'env ConcurrentQueue<usize>,
         schedule: &'sys mut SystemSchedule,
         world: &'env mut World,
     ) -> Self {
         Environment {
-            executor,
+            state,
+            system_completion,
             systems: SyncUnsafeCell::from_mut(schedule.systems.as_mut_slice()).as_slice_of_cells(),
             conditions: SyncUnsafeCell::new(Conditions {
                 system_conditions: &mut schedule.system_conditions,
@@ -76,6 +82,8 @@ pub(in crate::schedule) struct MultiThreadedExecutor {
     starting_systems: FixedBitSet,
     /// Runs the schedule when no two systems can overlap.
     single: SingleThreadedExecutor,
+    /// One dispatch slot per system, reused every run.
+    unit_slots: Vec<UnitSlot>,
     /// Whether any two systems can run at the same time.
     parallel: bool,
 }
@@ -113,12 +121,11 @@ struct ExecutorState {
 
 /// References to data required by the executor.
 /// This is copied to each system task so that can invoke the executor when they complete.
-// These all need to outlive 'scope in order to be sent to new tasks,
-// and keeping them all in a struct means we can use lifetime elision.
+// The scope and environment lifetimes are independent: the scope is borrowed only while the schedule runs.
 #[derive(Copy, Clone)]
 struct Context<'scope, 'env, 'sys> {
     environment: &'env Environment<'env, 'sys>,
-    scope: &'scope Scope<'scope, 'env, ()>,
+    scope: &'scope UnitScope<'scope>,
     error_handler: ErrorHandler,
 }
 
@@ -130,6 +137,7 @@ impl MultiThreadedExecutor {
             starting_systems: FixedBitSet::new(),
             single: SingleThreadedExecutor::new(),
             parallel: false,
+            unit_slots: Vec::new(),
         }
     }
 
@@ -148,6 +156,14 @@ impl MultiThreadedExecutor {
         state.completed_systems = FixedBitSet::with_capacity(sys_count);
         state.skipped_systems = FixedBitSet::with_capacity(sys_count);
         state.unapplied_systems = FixedBitSet::with_capacity(sys_count);
+
+        // Bit 31 of a dispatch index marks exclusive work, so system indices must fit below it.
+        assert!(
+            sys_count <= EXCLUSIVE as usize,
+            "too many systems in one schedule"
+        );
+        self.unit_slots.clear();
+        self.unit_slots.resize_with(sys_count, UnitSlot::new);
 
         state.system_task_metadata = Vec::with_capacity(sys_count);
         for index in 0..sys_count {
@@ -249,19 +265,32 @@ impl MultiThreadedExecutor {
             .clone_from(&schedule.system_dependencies);
         state.ready_systems.clone_from(&self.starting_systems);
 
-        let environment = &Environment::new(self, schedule, world);
+        let environment = &Environment::new(&self.state, &self.system_completion, schedule, world);
 
-        ComputeTaskPool::get_or_init(TaskPool::default).scope_with_executor(false, None, |scope| {
-            let context = Context {
-                environment,
-                scope,
-                error_handler,
-            };
+        // ANVIL-PATCH: systems run as unit jobs in per-system slots instead of spawned futures.
+        ComputeTaskPool::get_or_init(TaskPool::default).run_unit(
+            &mut self.unit_slots,
+            false,
+            |scope| {
+                let context = Context {
+                    environment,
+                    scope,
+                    error_handler,
+                };
 
-            // The first tick won't need to process finished systems, but we still need to run the loop in
-            // tick_executor() in case a system completes while the first tick still holds the mutex.
-            context.tick_executor();
-        });
+                // The first tick won't need to process finished systems, but we still need to run the loop in
+                // tick_executor() in case a system completes while the first tick still holds the mutex.
+                context.tick_executor();
+            },
+            |scope, dispatch| {
+                Context {
+                    environment,
+                    scope,
+                    error_handler,
+                }
+                .run_system(dispatch);
+            },
+        );
 
         // End the borrows of self and world in environment by copying out the reference to systems.
         let systems = environment.systems;
@@ -279,11 +308,61 @@ impl MultiThreadedExecutor {
     }
 }
 
-impl<'scope, 'env: 'scope, 'sys> Context<'scope, 'env, 'sys> {
+impl<'scope, 'env, 'sys> Context<'scope, 'env, 'sys> {
+    /// Runs one dispatched system; bit 31 of `dispatch` marks an exclusive system, the rest is the system index.
+    fn run_system(&self, dispatch: u32) {
+        let system_index = (dispatch & !EXCLUSIVE) as usize;
+        let system = &self.environment.systems[system_index];
+        if dispatch & EXCLUSIVE == 0 {
+            // SAFETY: this system is not running, no other reference exists
+            let system = unsafe { &mut (*system.get()).system };
+            // SAFETY:
+            // - `spawn_system_task` ensured that we have permission to access the world data used by the system.
+            // - `is_exclusive` returned false
+            if let Err(RunSystemError(err)) =
+                unsafe { system.run_unsafe((), self.environment.world_cell) }
+            {
+                (self.error_handler)(
+                    err,
+                    ErrorContext::System {
+                        name: system.name(),
+                        last_run: system.get_last_run(),
+                    },
+                );
+            }
+        // SAFETY: this system is not running, no other reference exists
+        } else if is_apply_deferred(unsafe { &*(*system.get()).system }) {
+            // No other system runs and nothing is inserted into `unapplied_systems` until this
+            // job completes, so it applies and clears the live set under the state lock
+            // instead of the spawn site cloning it.
+            // SAFETY: `can_run` returned true for this system, which means
+            // that no other systems currently have access to the world.
+            let world = unsafe { self.environment.world_cell.world_mut() };
+            let mut state = self.environment.state.lock();
+            apply_deferred(&state.unapplied_systems, self.environment.systems, world);
+            state.unapplied_systems.clear();
+        } else {
+            // SAFETY: `can_run` returned true for this system, which means
+            // that no other systems currently have access to the world.
+            let world = unsafe { self.environment.world_cell.world_mut() };
+            // SAFETY: this system is not running, no other reference exists
+            let system = unsafe { &mut (*system.get()).system };
+            if let Err(RunSystemError(err)) = system.run((), world) {
+                (self.error_handler)(
+                    err,
+                    ErrorContext::System {
+                        name: system.name(),
+                        last_run: system.get_last_run(),
+                    },
+                );
+            }
+        }
+        self.system_completed(system_index);
+    }
+
     fn system_completed(&self, system_index: usize) {
         // tell the executor that the system finished
         self.environment
-            .executor
             .system_completion
             .push(system_index)
             .unwrap_or_else(|error| unreachable!("{}", error));
@@ -295,7 +374,7 @@ impl<'scope, 'env: 'scope, 'sys> Context<'scope, 'env, 'sys> {
         reason = "Field is only accessed here and is guarded by lock with a documented safety comment"
     )]
     fn try_lock<'a>(&'a self) -> Option<(&'a mut Conditions<'sys>, MutexGuard<'a, ExecutorState>)> {
-        let guard = self.environment.executor.state.try_lock()?;
+        let guard = self.environment.state.try_lock()?;
         // SAFETY: This is an exclusive access as no other location fetches conditions mutably, and
         // is synchronized by the lock on the executor state.
         let conditions = unsafe { &mut *self.environment.conditions.get() };
@@ -315,7 +394,7 @@ impl<'scope, 'env: 'scope, 'sys> Context<'scope, 'env, 'sys> {
             guard.tick(self, conditions);
             // Make sure we drop the guard before checking system_completion.is_empty(), or we could lose events.
             drop(guard);
-            if self.environment.executor.system_completion.is_empty() {
+            if self.environment.system_completion.is_empty() {
                 return;
             }
         }
@@ -342,7 +421,7 @@ impl ExecutorState {
     }
 
     fn tick(&mut self, context: &Context, conditions: &mut Conditions) {
-        for system_index in context.environment.executor.system_completion.try_iter() {
+        for system_index in context.environment.system_completion.try_iter() {
             self.finish_system_and_handle_dependents(system_index);
         }
 
@@ -544,88 +623,29 @@ impl ExecutorState {
     /// - `world` must have permission to access the world data
     ///   used by the specified system.
     unsafe fn spawn_system_task(&mut self, context: &Context, system_index: usize) {
-        let system = &context.environment.systems[system_index];
-        // Move the full context object into the new future.
-        let context = *context;
-
-        let system_meta = &self.system_task_metadata[system_index];
-
-        let task = async move {
-            // SAFETY: this system is not running, no other reference exists
-            let system = unsafe { &mut (*system.get()).system };
-            // SAFETY:
-            // - The caller ensures that we have permission to access the world data used by the system.
-            // - `is_exclusive` returned false
-            if let Err(RunSystemError(err)) =
-                unsafe { system.run_unsafe((), context.environment.world_cell) }
-            {
-                (context.error_handler)(
-                    err,
-                    ErrorContext::System {
-                        name: system.name(),
-                        last_run: system.get_last_run(),
-                    },
-                );
-            }
-            context.system_completed(system_index);
-        };
-
-        if system_meta.is_send {
-            context.scope.spawn(task);
-        } else {
+        let on_owner = !self.system_task_metadata[system_index].is_send;
+        if on_owner {
             self.local_thread_running = true;
-            context.scope.spawn_on_external(task);
+        }
+        // SAFETY: each system is dispatched at most once per run, and `init` made a slot for every system.
+        unsafe {
+            context
+                .scope
+                .submit(system_index as u32, system_index as u32, on_owner);
         }
     }
 
     /// # Safety
     /// Caller must ensure no systems are currently borrowed.
     unsafe fn spawn_exclusive_system_task(&mut self, context: &Context, system_index: usize) {
-        let system = &context.environment.systems[system_index];
-        // Move the full context object into the new future.
-        let context = *context;
-
-        // SAFETY: this system is not running, no other reference exists
-        if is_apply_deferred(unsafe { &*(*system.get()).system }) {
-            // No other system runs and nothing is inserted into `unapplied_systems` until this
-            // task completes, so the task applies and clears the live set under the state lock
-            // instead of the spawn site cloning it.
-            let task = async move {
-                // SAFETY: `can_run` returned true for this system, which means
-                // that no other systems currently have access to the world.
-                let world = unsafe { context.environment.world_cell.world_mut() };
-                {
-                    let mut state = context.environment.executor.state.lock();
-                    apply_deferred(&state.unapplied_systems, context.environment.systems, world);
-                    state.unapplied_systems.clear();
-                }
-                context.system_completed(system_index);
-            };
-            context.scope.spawn_on_scope(task);
-        } else {
-            let task = async move {
-                // SAFETY: `can_run` returned true for this system, which means
-                // that no other systems currently have access to the world.
-                let world = unsafe { context.environment.world_cell.world_mut() };
-                // SAFETY: this system is not running, no other reference exists
-                let system = unsafe { &mut (*system.get()).system };
-                if let Err(RunSystemError(err)) = system.run((), world) {
-                    (context.error_handler)(
-                        err,
-                        ErrorContext::System {
-                            name: system.name(),
-                            last_run: system.get_last_run(),
-                        },
-                    );
-                }
-                context.system_completed(system_index);
-            };
-
-            context.scope.spawn_on_scope(task);
-        }
-
         self.exclusive_running = true;
         self.local_thread_running = true;
+        // SAFETY: as in `spawn_system_task`; exclusive work always runs on the scope's thread.
+        unsafe {
+            context
+                .scope
+                .submit(system_index as u32, system_index as u32 | EXCLUSIVE, true);
+        }
     }
 
     fn finish_system_and_handle_dependents(&mut self, system_index: usize) {

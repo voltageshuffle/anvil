@@ -344,7 +344,8 @@ impl Platform {
         dispatch!(mut self, w => w.set_mode(mode))
     }
 
-    /// Asks for a client area of `physical` pixels. `Some(size)` when it was applied at once.
+    /// Asks for a client area of `physical` pixels. `Some(size)` is an observed or synchronously established size,
+    /// never the unconfirmed request; `None` means the confirmed size arrives later as `Resized` (or not at all).
     pub fn request_size(&mut self, physical: (u32, u32)) -> Option<(u32, u32)> {
         dispatch!(mut self, w => w.request_size(physical))
     }
@@ -362,7 +363,7 @@ impl Platform {
         dispatch!(mut self, w => w.create_cursor(rgba, width, height))
     }
 
-    pub fn set_cursor(&mut self, cursor: CursorId) {
+    pub fn set_cursor(&mut self, cursor: Option<CursorId>) {
         dispatch!(mut self, w => w.set_cursor(cursor))
     }
 }

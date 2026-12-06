@@ -67,7 +67,7 @@ pub fn create(
         }
     };
     let names = instance.debug_utils;
-    let device = Device(Arc::new(DeviceInner {
+    let core = Arc::new(DeviceInner {
         phys: opened.phys,
         handle: opened.handle,
         fns: opened.fns,
@@ -79,11 +79,15 @@ pub fn create(
         bindless: Bindless::new(opened.handle, &opened.fns, opened.max_anisotropy),
         allocator: Mutex::new(Allocator::new(opened.memory, opened.memory_priority)),
         states: Mutex::new(TextureStates::default()),
-        uploads: Mutex::new(Uploads::default()),
         graveyard: Mutex::new(Graveyard::default()),
         names,
         instance,
-    }));
+    });
+    let queue = Arc::new(UploadQueue {
+        pending: Mutex::new(Uploads::default()),
+        dev: Arc::clone(&core),
+    });
+    let device = Device(core, queue);
     let surface = Surface::new(device.clone(), surface)?;
     Ok((device, surface))
 }
@@ -252,7 +256,23 @@ fn open_device(
 
 /// The logical device: cheap to clone, shared by every resource it created.
 #[derive(Clone)]
-pub struct Device(pub(super) Arc<DeviceInner>);
+pub struct Device(pub(super) Arc<DeviceInner>, pub(super) Arc<UploadQueue>);
+
+/// The writes queued since the last frame. Beside the core, not inside it: queued copies own resources, and
+/// resources own the core, so a queue inside the core would keep itself alive.
+pub(super) struct UploadQueue {
+    pub(super) pending: Mutex<Uploads>,
+    dev: Arc<DeviceInner>,
+}
+
+impl Drop for UploadQueue {
+    fn drop(&mut self) {
+        // Writes that never reached a frame are discarded; the staging goes through the graveyard.
+        let up = self.pending.get_mut();
+        up.clear();
+        up.staging.release(&self.dev);
+    }
+}
 
 pub(super) struct DeviceInner {
     pub(super) phys: vk::PhysicalDevice,
@@ -266,7 +286,6 @@ pub(super) struct DeviceInner {
     pub(super) bindless: Bindless,
     pub(super) allocator: Mutex<Allocator>,
     pub(super) states: Mutex<TextureStates>,
-    pub(super) uploads: Mutex<Uploads>,
     pub(super) graveyard: Mutex<Graveyard>,
     /// Labels become `VK_EXT_debug_utils` object names.
     pub(super) names: bool,
@@ -455,9 +474,6 @@ impl Drop for DeviceInner {
     fn drop(&mut self) {
         // SAFETY: the last handle is gone; nothing runs on the device any more.
         unsafe { (self.fns.device_wait_idle)(self.handle) };
-        let mut up = core::mem::take(self.uploads.get_mut());
-        up.staging.release(self);
-        drop(up);
         self.drain(u64::MAX);
         let (dev, fns) = (self.handle, self.fns);
         let raw = Raw {
@@ -519,7 +535,7 @@ impl Device {
         self.0.name(vk::ObjectType::BUFFER, raw.0, desc.label);
         let address = self.0.buffer_address(raw);
         Buffer(Arc::new(BufferInner {
-            dev: self.clone(),
+            dev: Arc::clone(&self.0),
             raw,
             alloc,
             size: desc.size,
@@ -617,7 +633,7 @@ impl Device {
             initial,
         );
         let texture = Texture(Arc::new(TextureInner {
-            dev: self.clone(),
+            dev: Arc::clone(&self.0),
             raw,
             alloc: Some(alloc),
             state,
@@ -631,7 +647,7 @@ impl Device {
         // A render target starts as zeros: the upload path clears it before the frame's commands and the tracker
         // holds it as a copy destination (an uploaded texture is written by the upload path instead).
         if !uploaded {
-            d.uploads.lock().push_clear(&texture);
+            self.1.pending.lock().push_clear(d, &texture);
         }
         texture
     }

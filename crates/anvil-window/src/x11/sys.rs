@@ -108,6 +108,8 @@ table! {
         xcb_get_property_reply => fn(Conn, Cookie, *mut *mut u8) -> *mut u8,
         xcb_get_geometry => fn(Conn, u32) -> Cookie,
         xcb_get_geometry_reply => fn(Conn, Cookie, *mut *mut u8) -> *mut u8,
+        xcb_get_input_focus => fn(Conn) -> Cookie,
+        xcb_get_input_focus_reply => fn(Conn, Cookie, *mut *mut u8) -> *mut u8,
         xcb_send_event => fn(Conn, u8, u32, u32, *const c_char) -> Cookie,
         xcb_warp_pointer => fn(Conn, u32, u32, i16, i16, u16, u16, i16, i16) -> Cookie,
         xcb_create_pixmap => fn(Conn, u8, u32, u32, u16, u16) -> Cookie,

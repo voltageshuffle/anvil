@@ -35,42 +35,60 @@ pub fn config(world: &World) -> Config {
     }
 }
 
-/// Rebuilds the [`Monitors`] from the window layer's list, writing only if something differs (the options
-/// window reads the resource's change flag).
-pub fn refresh_monitors(platform: &Platform, world: &mut World) {
-    let fresh: Vec<Monitor> = platform
-        .monitors()
-        .iter()
-        .map(|m| Monitor {
-            physical_size: UVec2::new(m.size.0, m.size.1),
-            physical_position: IVec2::new(m.position.0, m.position.1),
-            primary: m.primary,
-            video_modes: m
-                .modes
-                .iter()
-                .map(|&(w, h, mhz)| VideoMode {
-                    physical_size: UVec2::new(w, h),
-                    refresh_rate_millihertz: mhz,
-                })
-                .collect(),
+fn same_modes(old: &[VideoMode], new: &[(u32, u32, u32)]) -> bool {
+    old.len() == new.len()
+        && old.iter().zip(new).all(|(a, &(w, h, mhz))| {
+            a.physical_size == UVec2::new(w, h) && a.refresh_rate_millihertz == mhz
         })
-        .collect();
+}
+
+fn video_mode((w, h, mhz): (u32, u32, u32)) -> VideoMode {
+    VideoMode {
+        physical_size: UVec2::new(w, h),
+        refresh_rate_millihertz: mhz,
+    }
+}
+
+/// Brings the [`Monitors`] in line with the window layer's list, writing only if something differs (the options
+/// window reads the resource's change flag); existing entries and their mode lists are updated in place.
+pub fn refresh_monitors(platform: &Platform, world: &mut World) {
+    let fresh = platform.monitors();
     let same = {
         let old = &world.resource::<Monitors>().0;
         old.len() == fresh.len()
-            && old.iter().zip(&fresh).all(|(a, b)| {
-                a.physical_size == b.physical_size
-                    && a.physical_position == b.physical_position
+            && old.iter().zip(fresh).all(|(a, b)| {
+                a.physical_size == UVec2::new(b.size.0, b.size.1)
+                    && a.physical_position == IVec2::new(b.position.0, b.position.1)
                     && a.primary == b.primary
-                    && a.video_modes.len() == b.video_modes.len()
-                    && a.video_modes.iter().zip(&b.video_modes).all(|(x, y)| {
-                        x.physical_size == y.physical_size
-                            && x.refresh_rate_millihertz == y.refresh_rate_millihertz
-                    })
+                    && same_modes(&a.video_modes, &b.modes)
             })
     };
-    if !same {
-        world.resource_mut::<Monitors>().0 = fresh;
+    if same {
+        return;
+    }
+    let mut monitors = world.resource_mut::<Monitors>();
+    let old = &mut monitors.0;
+    old.truncate(fresh.len());
+    for (i, m) in fresh.iter().enumerate() {
+        if let Some(e) = old.get_mut(i) {
+            e.physical_size = UVec2::new(m.size.0, m.size.1);
+            e.physical_position = IVec2::new(m.position.0, m.position.1);
+            e.primary = m.primary;
+            if !same_modes(&e.video_modes, &m.modes) {
+                e.video_modes.clear();
+                e.video_modes
+                    .extend(m.modes.iter().copied().map(video_mode));
+            }
+        } else {
+            let mut video_modes = Vec::with_capacity(m.modes.len());
+            video_modes.extend(m.modes.iter().copied().map(video_mode));
+            old.push(Monitor {
+                physical_size: UVec2::new(m.size.0, m.size.1),
+                physical_position: IVec2::new(m.position.0, m.position.1),
+                primary: m.primary,
+                video_modes,
+            });
+        }
     }
 }
 
@@ -135,10 +153,15 @@ impl MainWindow {
         let mut resized = None;
         let size = window.physical_size();
         if size != applied.size {
-            applied.size = size;
-            resized = platform
+            // `applied.size` stays the last confirmed client extent: what the backend reports, never the request.
+            let (w, h) = platform
                 .request_size((size.x, size.y))
-                .map(|(w, h)| UVec2::new(w, h));
+                .unwrap_or_else(|| platform.inner_size());
+            let confirmed = UVec2::new(w, h);
+            applied.size = confirmed;
+            if confirmed != size {
+                resized = Some(confirmed);
+            }
         }
         let cursor = window.physical_cursor_position();
         if cursor != applied.cursor {
@@ -177,9 +200,9 @@ impl MainWindow {
                         }
                     },
                 };
-                if let Some(at) = at {
-                    platform.set_cursor(self.cursors[at].1);
-                }
+                platform.set_cursor(at.map(|at| self.cursors[at].1));
+            } else {
+                platform.set_cursor(None);
             }
             self.shown = wanted.clone();
         }

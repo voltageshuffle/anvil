@@ -175,11 +175,11 @@ impl CommandEncoder {
         if let Some(dp) = &r.depth {
             depth.image_view = dp.view.0.raw;
             if dp.read_only {
-                depth.image_layout = vk::ImageLayout::DEPTH_READ_ONLY_OPTIMAL;
+                depth.image_layout = vk::ImageLayout::READ_ONLY_OPTIMAL;
                 depth.load_op = vk::AttachmentLoadOp::LOAD;
                 depth.store_op = vk::AttachmentStoreOp::NONE;
             } else {
-                depth.image_layout = vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL;
+                depth.image_layout = vk::ImageLayout::ATTACHMENT_OPTIMAL;
                 match dp.load {
                     Load::Clear(v) => {
                         depth.load_op = vk::AttachmentLoadOp::CLEAR;
@@ -297,7 +297,8 @@ impl CommandEncoder {
     }
 
     /// Copies mip 0, layer 0 of `src` to `dst` (a `MAP_READ` buffer), rows `bytes_per_row` apart (a multiple of
-    /// the texel size).
+    /// the texel size; bytes per row of blocks for a compressed format). The copy is made visible to the host:
+    /// read it after the frame's fence (see `Surface::wait_last_frame`).
     pub fn copy_texture_to_buffer(&mut self, src: &Texture, dst: &Buffer, bytes_per_row: u32) {
         debug_assert!(
             !src.0.uploaded,
@@ -318,7 +319,6 @@ impl CommandEncoder {
         let (block_w, _) = t.format.block_dimensions();
         let mut r = vk::BufferImageCopy2::default();
         r.buffer_row_length = bytes_per_row / t.format.block_copy_size() * block_w;
-        r.buffer_image_height = t.size.height;
         r.image_subresource = vk::ImageSubresourceLayers {
             aspect_mask: conv::aspect(t.format),
             mip_level: 0,
@@ -338,6 +338,21 @@ impl CommandEncoder {
         info.p_regions = &r;
         // SAFETY: `cb` is recording outside a pass; `r` outlives the call.
         unsafe { (d.fns.cmd_copy_image_to_buffer2)(self.cb, &info) };
+        let mut b = vk::BufferMemoryBarrier2::default();
+        b.src_stage_mask = vk::PipelineStageFlags2::COPY;
+        b.src_access_mask = vk::AccessFlags2::TRANSFER_WRITE;
+        b.dst_stage_mask = vk::PipelineStageFlags2::HOST;
+        b.dst_access_mask = vk::AccessFlags2::HOST_READ;
+        b.src_queue_family_index = vk::QUEUE_FAMILY_IGNORED;
+        b.dst_queue_family_index = vk::QUEUE_FAMILY_IGNORED;
+        b.buffer = dst.raw();
+        b.offset = 0;
+        b.size = vk::WHOLE_SIZE;
+        let mut dep = vk::DependencyInfo::default();
+        dep.buffer_memory_barrier_count = 1;
+        dep.p_buffer_memory_barriers = &b;
+        // SAFETY: `cb` is recording outside a pass; `b` outlives the call.
+        unsafe { (d.fns.cmd_pipeline_barrier2)(self.cb, &dep) };
     }
 
     /// Writes timestamp `index` (< 64) after everything recorded so far; read it with

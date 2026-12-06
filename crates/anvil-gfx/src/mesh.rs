@@ -1,5 +1,5 @@
-//! The gfx GPU mesh cache: `Mesh` (CPU) → interleaved vertex buffer + index buffer, keyed by asset
-//! id.
+//! The gfx GPU mesh cache: `Mesh` (CPU) → interleaved vertex buffer + index buffer (plus a position+uv0 stream
+//! for depth-only passes), keyed by asset id.
 //!
 //! A mesh's typed per-attribute vecs (position / normal / uv0 / uv1 / tangent / color / joints / weights) are packed
 //! into one interleaved buffer with a fixed vertex layout (the engine shader's `MeshVertex`); an empty vec is an absent
@@ -13,7 +13,7 @@ use core::mem::offset_of;
 
 use anvil_platform::collections::{HashMap, HashSet};
 use anvil_scene::assets::{AssetEvent, AssetId, Assets};
-use anvil_scene::mesh::{Indices, Mesh};
+use anvil_scene::mesh::{Indices, Mesh, MeshAabbs};
 use anvil_scene::primitives::Aabb;
 
 use super::device::GfxDevice;
@@ -49,8 +49,9 @@ struct Vertex {
 
 const _: () = assert!(size_of::<Vertex>() as u64 == VERTEX_STRIDE);
 
-/// `mesh`'s attributes interleaved into `out` (cleared first). An absent or short attribute packs its default.
-fn pack_vertices(mesh: &Mesh, out: &mut Vec<Vertex>) {
+/// `mesh`'s attributes interleaved into `out` and the position + uv0 shadow stream into `shadow` (both cleared
+/// first). An absent or short attribute packs its default.
+fn pack_vertices(mesh: &Mesh, out: &mut Vec<Vertex>, shadow: &mut Vec<[f32; 5]>) {
     const NORMAL: [i16; 4] = [0; 4];
     const TANGENT: [i16; 4] = [0, 0, 0, 32767];
     const COLOR: [u16; 4] = [0x3C00; 4]; // 1.0 as a half
@@ -58,8 +59,17 @@ fn pack_vertices(mesh: &Mesh, out: &mut Vec<Vertex>) {
     let n = mesh.positions.len();
     out.clear();
     out.reserve(n);
+    shadow.clear();
+    shadow.reserve(n);
     let dst = &mut out.spare_capacity_mut()[..n];
-    for (i, (d, p)) in dst.iter_mut().zip(&mesh.positions).enumerate() {
+    let shadow_dst = &mut shadow.spare_capacity_mut()[..n];
+    for (i, ((d, s), p)) in dst
+        .iter_mut()
+        .zip(shadow_dst.iter_mut())
+        .zip(&mesh.positions)
+        .enumerate()
+    {
+        let uv0 = mesh.uv0.get(i).copied().unwrap_or([0.0; 2]);
         let normal = mesh
             .normals
             .get(i)
@@ -76,20 +86,26 @@ fn pack_vertices(mesh: &Mesh, out: &mut Vec<Vertex>) {
         d.write(Vertex {
             position: *p,
             normal,
-            uv0: mesh.uv0.get(i).copied().unwrap_or([0.0; 2]),
+            uv0,
             uv1: mesh.uv1.get(i).copied().unwrap_or([0.0; 2]),
             tangent,
             color,
             joints: mesh.joints.get(i).copied().unwrap_or([0; 4]),
             weights,
         });
+        s.write([p[0], p[1], p[2], uv0[0], uv0[1]]);
     }
-    // SAFETY: the first `n` elements were just written.
-    unsafe { out.set_len(n) };
+    // SAFETY: the first `n` elements of both vectors were just written.
+    unsafe {
+        out.set_len(n);
+        shadow.set_len(n);
+    }
 }
 
 pub struct GpuMesh {
     pub vertex_buffer: gpu::Buffer,
+    /// Position + uv0 only (`SHADOW_VERTEX_STRIDE`), for depth-only passes.
+    pub shadow_buffer: gpu::Buffer,
     pub index_buffer: gpu::Buffer,
     pub index_count: u32,
     pub index_format: gpu::vk::IndexType,
@@ -105,6 +121,7 @@ pub struct GpuMeshes {
     initialized: bool,
     changed: HashSet<AssetId<Mesh>>,
     vertices: Vec<Vertex>,
+    shadow_vertices: Vec<[f32; 5]>,
     index_padding: Vec<u8>,
 }
 
@@ -119,12 +136,17 @@ impl GpuMeshes {
 
     /// Bootstrap from all meshes, then upload only assets reported as changed.
     ///
+    /// `bounds` is the scene world's [`MeshAabbs`] cache, refreshed after
+    /// `VisibilitySystems::CalculateBounds`; uploaded meshes take their [`GpuMesh::bounds`] from it (positions are
+    /// never rescanned here).
+    ///
     /// Pass all mesh asset events since the last call, including across skipped renders. Changed
     /// meshes are queued through `Device::write_buffer`: they land before this frame's commands.
     pub fn update<'a>(
         &mut self,
         gfx: &GfxDevice,
         meshes: &Assets<Mesh>,
+        bounds: &MeshAabbs,
         events: impl IntoIterator<Item = &'a AssetEvent<Mesh>>,
     ) {
         let Self {
@@ -132,11 +154,20 @@ impl GpuMeshes {
             initialized,
             changed,
             vertices,
+            shadow_vertices,
             index_padding,
         } = self;
         if !*initialized {
             for (id, mesh) in meshes.iter() {
-                if let Some(gpu) = upload_mesh(gfx, mesh, None, vertices, index_padding) {
+                if let Some(gpu) = upload_mesh(
+                    gfx,
+                    mesh,
+                    bounds.get(id),
+                    None,
+                    vertices,
+                    shadow_vertices,
+                    index_padding,
+                ) {
                     entries.insert(id, gpu);
                 }
             }
@@ -151,7 +182,15 @@ impl GpuMeshes {
         for id in changed.drain() {
             let old = entries.remove(&id);
             if let Some(mesh) = meshes.get(id)
-                && let Some(gpu) = upload_mesh(gfx, mesh, old, vertices, index_padding)
+                && let Some(gpu) = upload_mesh(
+                    gfx,
+                    mesh,
+                    bounds.get(id),
+                    old,
+                    vertices,
+                    shadow_vertices,
+                    index_padding,
+                )
             {
                 entries.insert(id, gpu);
             }
@@ -207,17 +246,23 @@ fn fill_buffer(
 fn upload_mesh(
     gfx: &GfxDevice,
     mesh: &Mesh,
+    bounds: Option<Aabb>,
     old: Option<GpuMesh>,
     vertices: &mut Vec<Vertex>,
+    shadow: &mut Vec<[f32; 5]>,
     padding: &mut Vec<u8>,
 ) -> Option<GpuMesh> {
     if mesh.indices.is_empty() {
         return None;
     }
-    pack_vertices(mesh, vertices);
-    let (old_vertices, old_indices) = match old {
-        Some(old) => (Some(old.vertex_buffer), Some(old.index_buffer)),
-        None => (None, None),
+    pack_vertices(mesh, vertices, shadow);
+    let (old_vertices, old_shadow, old_indices) = match old {
+        Some(old) => (
+            Some(old.vertex_buffer),
+            Some(old.shadow_buffer),
+            Some(old.index_buffer),
+        ),
+        None => (None, None, None),
     };
     let vertex_buffer = fill_buffer(
         gfx,
@@ -225,6 +270,14 @@ fn upload_mesh(
         "anvil_gfx_mesh_vertices",
         gpu::BufferUsages::VERTEX | gpu::BufferUsages::COPY_DST,
         bytemuck::cast_slice(vertices),
+        padding,
+    );
+    let shadow_buffer = fill_buffer(
+        gfx,
+        old_shadow,
+        "anvil_gfx_mesh_shadow",
+        gpu::BufferUsages::VERTEX | gpu::BufferUsages::COPY_DST,
+        bytemuck::cast_slice(shadow),
         padding,
     );
     let (index_bytes, index_format): (&[u8], _) = match &mesh.indices {
@@ -241,11 +294,12 @@ fn upload_mesh(
     );
     Some(GpuMesh {
         vertex_buffer,
+        shadow_buffer,
         index_buffer,
         index_count: mesh.indices.len() as u32,
         index_format,
         has_tangents: !mesh.tangents.is_empty(),
-        bounds: mesh.aabb(),
+        bounds,
     })
 }
 
@@ -270,6 +324,32 @@ pub fn vertex_layout() -> gpu::VertexBufferLayout<'static> {
     ];
     gpu::VertexBufferLayout {
         array_stride: VERTEX_STRIDE,
+        step_mode: gpu::vk::VertexInputRate::VERTEX,
+        attributes: &ATTRIBUTES,
+    }
+}
+
+/// The shadow stream's stride: position f32x3 + uv0 f32x2.
+pub const SHADOW_VERTEX_STRIDE: u64 = 20;
+
+/// The layout of [`GpuMesh::shadow_buffer`]: location 0 position, location 2 uv0 (the same locations as
+/// [`vertex_layout`], so a depth-only shader reads either stream).
+pub fn shadow_vertex_layout() -> gpu::VertexBufferLayout<'static> {
+    use gpu::vk::Format as F;
+    const ATTRIBUTES: [gpu::VertexAttribute; 2] = [
+        gpu::VertexAttribute {
+            format: F::R32G32B32_SFLOAT,
+            offset: 0,
+            shader_location: 0,
+        },
+        gpu::VertexAttribute {
+            format: F::R32G32_SFLOAT,
+            offset: 12,
+            shader_location: 2,
+        },
+    ];
+    gpu::VertexBufferLayout {
+        array_stride: SHADOW_VERTEX_STRIDE,
         step_mode: gpu::vk::VertexInputRate::VERTEX,
         attributes: &ATTRIBUTES,
     }

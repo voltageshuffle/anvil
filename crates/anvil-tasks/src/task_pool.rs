@@ -73,10 +73,10 @@ impl Shutdown {
 /// A pool of worker threads that run the futures spawned in [`TaskPool::scope`].
 pub struct TaskPool {
     /// The executor for the pool.
-    executor: Arc<crate::anvil_executor::Executor<'static>>,
+    pub(crate) executor: Arc<crate::anvil_executor::Executor<'static>>,
 
     // The inner state of the pool.
-    threads: Vec<JoinHandle>,
+    pub(crate) threads: Vec<JoinHandle>,
     shutdown: Arc<Shutdown>,
 }
 
@@ -106,8 +106,6 @@ impl TaskPool {
                 let shutdown = Arc::clone(&shutdown);
 
                 thread::spawn_sized(&format!("TaskPool ({i})"), thread::STACK_SIZE, move || {
-                    // Register the thread's dense index now, so `PerThread` slots cover every pool thread.
-                    thread::index();
                     block_on(ex.run(shutdown.wait()));
                 })
                 .expect("Failed to spawn thread.")
@@ -288,7 +286,7 @@ impl TaskPool {
                 external_ticker.tick().or(scope_ticker.tick()).await;
             }
         };
-        get_results.or(executor.run(tick_forever)).await
+        get_results.or(executor.run_helper(tick_forever)).await
     }
 
     #[inline]
@@ -316,7 +314,7 @@ impl TaskPool {
                 scope_ticker.tick().await;
             }
         };
-        get_results.or(executor.run(tick_forever)).await
+        get_results.or(executor.run_helper(tick_forever)).await
     }
 
     #[inline]
@@ -413,6 +411,9 @@ where
     T: 'scope,
 {
     fn drop(&mut self) {
+        if self.spawned.is_empty() {
+            return;
+        }
         block_on(async {
             while let Ok(task) = self.spawned.pop() {
                 task.cancel().await;

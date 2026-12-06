@@ -1325,8 +1325,13 @@ fn hypot_cold(a: f64, b: f64) -> f64 {
         return a + b;
     }
     let m = a.max(b);
-    if m == 0.0 {
-        return 0.0;
+    if m.to_bits() < (1u64 << 52) {
+        // Work in minimum-subnormal units so the square root is rounded only once.
+        let a = u128::from(a.to_bits());
+        let b = u128::from(b.to_bits());
+        let sum = a * a + b * b;
+        let r = sum.isqrt();
+        return f64::from_bits((r + u128::from(sum - r * r > r)) as u64);
     }
     // below 2^-959 scale up by 2^600, from 2^1021 scale down; both land in the fast path
     let (s, inv) = if m < 1.0 {
@@ -1364,10 +1369,13 @@ pub(super) fn fmod_slow_f64(x: f64, y: f64) -> f64 {
     let ((mx, ex), (my, ey)) = (parts(ax), parts(ay));
     let mut r = mx % my;
     let mut d = ex - ey;
-    while d > 0 {
+    while d > 0 && r != 0 {
         let sh = d.min(64);
         r = (((r as u128) << sh) % my as u128) as u64;
         d -= sh;
+    }
+    if r == 0 {
+        return 0.0_f64.copysign(x);
     }
     let scale = if ey >= -1022 {
         pow2(ey)

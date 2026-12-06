@@ -356,7 +356,7 @@ fn layout(
             seq.map_or(0, |s| s.0),
         ))
     }));
-    scratch.sort_by_key(|&(e, g, z, seq)| (g, z, seq, e.index().index()));
+    scratch.sort_unstable_by_key(|&(e, g, z, seq)| (g, z, seq, e.index().index()));
     let mut order = 0u32;
     // The roots stay at the bottom of the scratch; each tree's children stack above them.
     for i in 0..scratch.len() {
@@ -496,7 +496,7 @@ fn resolve(
             let (_, _, _, _, _, z, seq, _) = nodes.get(k).ok()?;
             Some((k, 0, z.map_or(0, |z| z.0), seq.map_or(0, |s| s.0)))
         }));
-        scratch[start..].sort_by_key(|&(k, g, z, seq)| (g, z, seq, k.index().index()));
+        scratch[start..].sort_unstable_by_key(|&(k, g, z, seq)| (g, z, seq, k.index().index()));
         let pass_xf = own.or(xf);
         for i in start..scratch.len() {
             let k = scratch[i].0;

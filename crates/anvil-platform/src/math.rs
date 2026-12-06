@@ -92,7 +92,7 @@ macro_rules! shared_fns {
     ($t:ty, $trunc:path, $fmod:path, $fma:path, $limit:expr) => {
         #[inline]
         fn powi(self, n: i32) -> Self {
-            let mut base = self;
+            let mut base = if n < 0 { 1.0 / self } else { self };
             let mut e = n.unsigned_abs();
             let mut acc: $t = 1.0;
             while e != 0 {
@@ -102,7 +102,7 @@ macro_rules! shared_fns {
                 base *= base;
                 e >>= 1;
             }
-            if n < 0 { 1.0 / acc } else { acc }
+            acc
         }
         #[inline]
         fn fract(self) -> Self {

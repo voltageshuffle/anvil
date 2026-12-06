@@ -19,6 +19,8 @@ use async_task::{Builder, Runnable, Task};
 use concurrent_queue::ConcurrentQueue;
 use futures_lite::future;
 
+use crate::unit_scope::{Packet, UnitQueue, UnitSlot};
+
 /// A thread-safe executor.
 pub struct Executor<'a> {
     /// The executor state, created on first use so `new` can be `const`.
@@ -76,6 +78,16 @@ impl<'a> Executor<'a> {
     /// Runs the executor until the given future completes.
     pub async fn run<T>(&self, future: impl Future<Output = T>) -> T {
         self.state().run(future).await
+    }
+
+    pub(crate) async fn run_helper<T>(&self, future: impl Future<Output = T>) -> T {
+        self.state().run_helper(future).await
+    }
+
+    /// Publishes a unit job to the pool threads and helpers.
+    #[inline]
+    pub(crate) fn push_unit(&self, slot: &UnitSlot, packet: Packet) {
+        self.state().push_unit(slot, packet);
     }
 
     fn schedule(&self) -> impl Fn(Runnable) + Send + Sync + 'static {
@@ -206,6 +218,10 @@ struct State {
     sleepers: Mutex<Sleepers>,
     /// Currently active tasks.
     active: Mutex<Active>,
+    /// Unit jobs of `TaskPool::run_unit`, tried before any async work.
+    units: Mutex<UnitQueue>,
+    /// Whether `units` may be nonempty: set under its lock on push, cleared under it when emptied.
+    units_hint: AtomicBool,
 }
 
 impl State {
@@ -220,6 +236,8 @@ impl State {
                 free_ids: Vec::new(),
             }),
             active: Mutex::new(Active::default()),
+            units: Mutex::new(UnitQueue::new()),
+            units_hint: AtomicBool::new(false),
         }
     }
 
@@ -267,8 +285,7 @@ impl State {
         let run_forever = async {
             loop {
                 for _ in 0..200 {
-                    let runnable = runner.runnable(&mut rng).await;
-                    runnable.run();
+                    runner.work(&mut rng).await.run();
                 }
                 future::yield_now().await;
             }
@@ -277,6 +294,69 @@ impl State {
         // Run `future` and `run_forever` concurrently until `future` completes.
         future::or(future, run_forever).await
     }
+
+    async fn run_helper<T>(&self, future: impl Future<Output = T>) -> T {
+        let mut ticker = Ticker::new(self);
+        let mut rng = Rng::new();
+        let run_forever = async {
+            loop {
+                for _ in 0..200 {
+                    ticker
+                        .runnable_with(|| self.helper_work(&mut rng))
+                        .await
+                        .run();
+                }
+                future::yield_now().await;
+            }
+        };
+        future::or(future, run_forever).await
+    }
+
+    fn helper_work(&self, rng: &mut Rng) -> Option<Work> {
+        if let Some(packet) = self.pop_unit() {
+            return Some(Work::Unit(packet));
+        }
+        if let Ok(runnable) = self.queue.pop() {
+            return Some(Work::Async(runnable));
+        }
+        // A failed `try_lock` is no evidence that there is no work, so block on the registry.
+        let queues = self.local_queues.lock();
+        let n = queues.len();
+        if n == 0 {
+            return None;
+        }
+        queues
+            .iter()
+            .cycle()
+            .skip(rng.below(n))
+            .take(n)
+            .find_map(|queue| queue.pop().ok())
+            .map(Work::Async)
+    }
+
+    fn push_unit(&self, slot: &UnitSlot, packet: Packet) {
+        {
+            let mut units = self.units.lock();
+            // SAFETY: the lock is held; `slot` is idle and outlives its stay in the queue (`UnitScope::submit`).
+            unsafe { units.push(slot, packet) };
+            self.units_hint.store(true, Ordering::Release);
+        }
+        self.notify();
+    }
+
+    #[inline]
+    fn pop_unit(&self) -> Option<Packet> {
+        if !self.units_hint.load(Ordering::Acquire) {
+            return None;
+        }
+        let mut units = self.units.lock();
+        // SAFETY: the lock is held.
+        let packet = unsafe { units.pop() };
+        if units.is_empty() {
+            self.units_hint.store(false, Ordering::Release);
+        }
+        packet
+    }
 }
 
 /// A xorshift generator picking which runner to steal from first.
@@ -284,9 +364,7 @@ struct Rng(u64);
 
 impl Rng {
     fn new() -> Self {
-        let seed = anvil_platform::time::Instant::now().as_nanos()
-            ^ ((anvil_platform::thread::index() as u64 + 1) << 32);
-        Self(seed | 1)
+        Self(anvil_platform::time::Instant::now().as_nanos() | 1)
     }
 
     fn below(&mut self, n: usize) -> usize {
@@ -405,7 +483,7 @@ impl<'a> Ticker<'a> {
         self.runnable_with(|| state.queue.pop().ok()).await
     }
 
-    async fn runnable_with(&mut self, mut search: impl FnMut() -> Option<Runnable>) -> Runnable {
+    async fn runnable_with<T>(&mut self, mut search: impl FnMut() -> Option<T>) -> T {
         future::poll_fn(|cx| {
             loop {
                 match search() {
@@ -466,20 +544,24 @@ impl<'a> Runner<'a> {
         runner
     }
 
-    async fn runnable(&mut self, rng: &mut Rng) -> Runnable {
+    async fn work(&mut self, rng: &mut Rng) -> Work {
         let state = self.state;
-        let local = self.local.clone();
-        let runnable = self
+        let local = &self.local;
+        let work = self
             .ticker
             .runnable_with(|| {
+                // Unit jobs first.
+                if let Some(packet) = state.pop_unit() {
+                    return Some(Work::Unit(packet));
+                }
                 // Try the local queue.
                 if let Ok(r) = local.pop() {
-                    return Some(r);
+                    return Some(Work::Async(r));
                 }
                 // Try stealing from the global queue.
                 if let Ok(r) = state.queue.pop() {
-                    steal(&state.queue, &local);
-                    return Some(r);
+                    steal(&state.queue, local);
+                    return Some(Work::Async(r));
                 }
                 // Try stealing from other runners.
                 if let Some(local_queues) = state.local_queues.try_lock() {
@@ -492,11 +574,11 @@ impl<'a> Runner<'a> {
                         .skip(start)
                         .take(n);
                     // Remove this runner's local queue.
-                    let iter = iter.filter(|other| !Arc::ptr_eq(other, &local));
+                    let iter = iter.filter(|other| !Arc::ptr_eq(other, local));
                     for other in iter {
-                        steal(other, &local);
+                        steal(other, local);
                         if let Ok(r) = local.pop() {
-                            return Some(r);
+                            return Some(Work::Async(r));
                         }
                     }
                 }
@@ -510,7 +592,7 @@ impl<'a> Runner<'a> {
             // Steal tasks from the global queue to ensure fair task scheduling.
             steal(&self.state.queue, &self.local);
         }
-        runnable
+        work
     }
 }
 
@@ -579,5 +661,24 @@ impl<Fut: Future, Cleanup: FnMut()> Future for AsyncCallOnDrop<Fut, Cleanup> {
         // SAFETY: `future` is structurally pinned: it is never moved out of `self` and `self` has no `Drop`
         // impl that could move it.
         unsafe { self.map_unchecked_mut(|s| &mut s.future) }.poll(cx)
+    }
+}
+
+/// What a pool thread found to do: a unit job of `TaskPool::run_unit`, or an async task.
+enum Work {
+    Unit(Packet),
+    Async(Runnable),
+}
+
+impl Work {
+    #[inline]
+    fn run(self) {
+        match self {
+            // SAFETY: packets are only created by `UnitScope::submit` and popped from the queue once.
+            Self::Unit(packet) => unsafe { packet.run() },
+            Self::Async(runnable) => {
+                runnable.run();
+            }
+        }
     }
 }

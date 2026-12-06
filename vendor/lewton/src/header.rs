@@ -386,6 +386,8 @@ pub(crate) struct FloorTypeZero {
 	pub floor0_bark_map_size: u16,
 	pub floor0_amplitude_bits: u8,
 	pub floor0_amplitude_offset: u8,
+	/// ANVIL-PATCH: `offset / (2^bits - 1)` (0 for zero width), computed in f32 once at setup.
+	pub floor0_amplitude_scale: f32,
 	pub floor0_number_of_books: u8,
 	pub floor0_book_list: Vec<u8>,
 	pub cached_bark_cos_omega: [Vec<f32>; 2],
@@ -716,15 +718,12 @@ fn read_floor(rdr: &mut BitpackCursor, codebook_cnt: u16, blocksizes: (u8, u8)) 
 			let floor0_rate = try!(rdr.read_u16());
 			let floor0_bark_map_size = try!(rdr.read_u16());
 			let floor0_amplitude_bits = try!(rdr.read_u6());
-			if floor0_amplitude_bits > 64 {
-				// Unfortunately the audio decoder part
-				// doesn't support values > 64 because rust has no
-				// 128 bit integers yet.
-				// TODO when support is added, remove this
-				// check.
-				try!(Err(HeaderReadError::HeaderBadFormat));
-			}
 			let floor0_amplitude_offset = try!(rdr.read_u8());
+			let floor0_amplitude_scale = if floor0_amplitude_bits == 0 {
+				0.0
+			} else {
+				floor0_amplitude_offset as f32 / ((1u64 << floor0_amplitude_bits) - 1) as f32
+			};
 			let floor0_number_of_books = try!(rdr.read_u4()) + 1;
 			let mut floor0_book_list = Vec::with_capacity(convert_to_usize!(floor0_number_of_books, u8));
 			for _ in 0..floor0_number_of_books {
@@ -740,6 +739,7 @@ fn read_floor(rdr: &mut BitpackCursor, codebook_cnt: u16, blocksizes: (u8, u8)) 
 				floor0_bark_map_size,
 				floor0_amplitude_bits,
 				floor0_amplitude_offset,
+				floor0_amplitude_scale,
 				floor0_number_of_books,
 				floor0_book_list,
 				cached_bark_cos_omega: [

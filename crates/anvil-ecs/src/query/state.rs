@@ -374,85 +374,146 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
         last_run: Tick,
         this_run: Tick,
     ) where
-        FN: Fn(T, D::Item<'w>) -> T + Send + Sync + Clone,
-        INIT: Fn() -> T + Sync + Send + Clone,
+        FN: Fn(T, D::Item<'w>) -> T + Send + Sync,
+        INIT: Fn() -> T + Sync + Send,
     {
+        use anvil_base::sync::Mutex;
+        use anvil_platform::thread::MAX_THREADS;
+        use anvil_tasks::{UnitScope, UnitSlot};
         use arrayvec::ArrayVec;
+        use core::ops::Range;
 
-        anvil_tasks::ComputeTaskPool::get().scope(|scope| {
-            // SAFETY: We only access table data that has been registered in `self.component_access`.
-            let tables = unsafe { &world.storages().tables };
-            let archetypes = world.archetypes();
-            let mut batch_queue = ArrayVec::new();
-            let mut queue_entity_count = 0;
+        /// The next unclaimed batch: `row` is only nonzero inside a storage of at least `batch_size` entities.
+        struct Cursor {
+            storage: usize,
+            row: u32,
+        }
 
-            // submit a list of storages which smaller than batch_size as single task
-            let submit_batch_queue = |queue: &mut ArrayVec<StorageId, 128>| {
-                if queue.is_empty() {
-                    return;
-                }
-                let queue = core::mem::take(queue);
-                let mut func = func.clone();
-                let init_accum = init_accum.clone();
-                scope.spawn(async move {
-                    let mut iter = self
-                        .query_unchecked_manual_with_ticks(world, last_run, this_run)
-                        .into_iter();
-                    let mut accum = init_accum();
-                    for storage_id in queue {
-                        accum = iter.fold_over_storage_range(accum, &mut func, storage_id, None);
-                    }
-                });
-            };
+        #[expect(
+            clippy::large_enum_variant,
+            reason = "a short-lived stack value; boxing it would allocate per claim"
+        )]
+        enum Claim {
+            /// A slice of one large storage.
+            Range(StorageId, Range<u32>),
+            /// Consecutive small storages, folded into one accumulator.
+            Small(ArrayVec<StorageId, 128>),
+        }
 
-            // submit single storage larger than batch_size
-            let submit_single = |count, storage_id: StorageId| {
-                for offset in (0..count).step_by(batch_size as usize) {
-                    let mut func = func.clone();
-                    let init_accum = init_accum.clone();
-                    let len = batch_size.min(count - offset);
-                    let batch = offset..offset + len;
-                    scope.spawn(async move {
-                        let accum = init_accum();
-                        self.query_unchecked_manual_with_ticks(world, last_run, this_run)
-                            .into_iter()
-                            .fold_over_storage_range(accum, &mut func, storage_id, Some(batch));
-                    });
-                }
-            };
+        /// Table metadata shared by the jobs; only entity counts are read, and nothing mutates the tables while
+        /// the query runs (the caller holds the world access for the whole call).
+        struct Counts<'a>(&'a crate::storage::Tables);
+        // SAFETY: shared reads of counts that no one writes during the call, as above.
+        unsafe impl Sync for Counts<'_> {}
+        impl Counts<'_> {
+            // A method, so closures capture the whole wrapper rather than its field.
+            fn get(&self) -> &crate::storage::Tables {
+                self.0
+            }
+        }
 
-            let storage_entity_count = |storage_id: StorageId| -> u32 {
-                if self.is_dense {
-                    tables[storage_id.table_id].entity_count()
-                } else {
-                    archetypes[storage_id.archetype_id].len()
-                }
-            };
+        // SAFETY: We only access table data that has been registered in `self.component_access`.
+        let tables = Counts(unsafe { &world.storages().tables });
+        let archetypes = world.archetypes();
+        let storage_entity_count = |storage_id: StorageId| -> u32 {
+            if self.is_dense {
+                // SAFETY: a dense query's ids are table ids.
+                tables.get()[unsafe { storage_id.table_id }].entity_count()
+            } else {
+                // SAFETY: a sparse query's ids are archetype ids.
+                archetypes[unsafe { storage_id.archetype_id }].len()
+            }
+        };
 
-            for storage_id in &self.matched_storage_ids {
-                let count = storage_entity_count(*storage_id);
-
-                // skip empty storage
+        let cursor = Mutex::new(Cursor { storage: 0, row: 0 });
+        // Claims the next batch under the cursor lock; setup and the fold run after it is released.
+        let claim = || -> Option<Claim> {
+            let mut cursor = cursor.lock();
+            loop {
+                let id = *self.matched_storage_ids.get(cursor.storage)?;
+                let count = storage_entity_count(id);
                 if count == 0 {
+                    cursor.storage += 1;
                     continue;
                 }
-                // immediately submit large storage
                 if count >= batch_size {
-                    submit_single(count, *storage_id);
-                    continue;
+                    let len = batch_size.min(count - cursor.row);
+                    let batch = cursor.row..cursor.row + len;
+                    cursor.row += len;
+                    if cursor.row == count {
+                        cursor.storage += 1;
+                        cursor.row = 0;
+                    }
+                    return Some(Claim::Range(id, batch));
                 }
-                // merge small storage
-                batch_queue.push(*storage_id);
-                queue_entity_count += count;
+                let mut queue = ArrayVec::new();
+                let mut queued = 0;
+                while let Some(&id) = self.matched_storage_ids.get(cursor.storage) {
+                    let count = storage_entity_count(id);
+                    if count >= batch_size {
+                        break;
+                    }
+                    cursor.storage += 1;
+                    if count == 0 {
+                        continue;
+                    }
+                    queue.push(id);
+                    queued += count;
+                    if queued >= batch_size || queue.is_full() {
+                        break;
+                    }
+                }
+                return Some(Claim::Small(queue));
+            }
+        };
 
-                // submit batch_queue
-                if queue_entity_count >= batch_size || batch_queue.is_full() {
-                    submit_batch_queue(&mut batch_queue);
-                    queue_entity_count = 0;
+        // Every job claims batches until none are left, so jobs that start late just find less to do.
+        let job = |_: &UnitScope<'_>, _: u32| {
+            let mut iter = self
+                .query_unchecked_manual_with_ticks(world, last_run, this_run)
+                .into_iter();
+            let mut fold = |accum, item| func(accum, item);
+            while let Some(claimed) = claim() {
+                match claimed {
+                    Claim::Range(storage_id, batch) => {
+                        // SAFETY: `batch` lies inside the storage, whose count the claim read.
+                        unsafe {
+                            iter.fold_over_storage_range(
+                                init_accum(),
+                                &mut fold,
+                                storage_id,
+                                Some(batch),
+                            );
+                        }
+                    }
+                    Claim::Small(storages) => {
+                        let mut accum = init_accum();
+                        for storage_id in storages {
+                            // SAFETY: `None` folds the whole storage.
+                            accum = unsafe {
+                                iter.fold_over_storage_range(accum, &mut fold, storage_id, None)
+                            };
+                        }
+                    }
                 }
             }
-            submit_batch_queue(&mut batch_queue);
-        });
+        };
+
+        let worker_jobs = anvil_tasks::ComputeTaskPool::get()
+            .thread_num()
+            .min(MAX_THREADS);
+        let mut slots = [const { UnitSlot::new() }; MAX_THREADS];
+        anvil_tasks::ComputeTaskPool::get().run_unit(
+            &mut slots[..worker_jobs],
+            true,
+            |scope| {
+                for slot in 0..worker_jobs as u32 {
+                    // SAFETY: each slot is in range and submitted once; slot zero runs on this thread.
+                    unsafe { scope.submit(slot, slot, slot == 0) };
+                }
+            },
+            job,
+        );
     }
 }
 

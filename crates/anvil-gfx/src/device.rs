@@ -35,7 +35,7 @@ impl GfxSurface {
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
-        self.surface.resize(width.max(1), height.max(1));
+        self.surface.resize(width, height);
     }
 
     pub fn set_present_mode(&mut self, mode: gpu::PresentMode) {

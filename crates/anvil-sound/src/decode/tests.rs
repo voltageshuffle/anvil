@@ -11,7 +11,7 @@ use synth::{Pkt, Shape};
 /// `packets` as an Ogg file (the first three are the headers, each closing its page) and the end offset of every
 /// page. `one_per_page` closes a page after every packet; otherwise pages fill to the library's nominal size, so
 /// packets continue across pages and a file passes the demuxer's read chunk in the middle of one.
-fn ogg(packets: &[Vec<u8>], one_per_page: bool) -> (Vec<u8>, Vec<usize>) {
+fn ogg(packets: &[Vec<u8>], granules: &[i64], one_per_page: bool) -> (Vec<u8>, Vec<usize>) {
     let mut stream = StreamState::new(0x5EED);
     let (mut file, mut ends) = (Vec::new(), Vec::new());
     let mut emit = |page: ogg_nrp::Page| {
@@ -24,7 +24,7 @@ fn ogg(packets: &[Vec<u8>], one_per_page: bool) -> (Vec<u8>, Vec<usize>) {
             packet: p,
             b_o_s: (i == 0) as i64,
             e_o_s: (i + 1 == packets.len()) as i64,
-            granulepos: i as i64,
+            granulepos: granules[i],
             packetno: i as i64,
         });
         if i < 3 || one_per_page {
@@ -43,14 +43,22 @@ fn ogg(packets: &[Vec<u8>], one_per_page: bool) -> (Vec<u8>, Vec<usize>) {
     (file, ends)
 }
 
-fn file(shape: &Shape, audio: &[Vec<u8>], one_per_page: bool) -> (Vec<u8>, Vec<usize>) {
-    let mut packets = vec![synth::ident(shape), synth::comment(), synth::setup(shape)];
-    packets.extend_from_slice(audio);
-    ogg(&packets, one_per_page)
+/// Granule positions of a file: zero for the three headers, then the cumulative frames after each audio packet.
+fn granules(shape: &Shape, seq: &[Pkt]) -> Vec<i64> {
+    let mut at = 0i64;
+    [0, 0, 0]
+        .into_iter()
+        .chain(frames(shape, seq).into_iter().map(|n| {
+            at += n as i64;
+            at
+        }))
+        .collect()
 }
 
 fn stream(shape: &Shape, seq: &[Pkt], seed: u64, one_per_page: bool) -> (Vec<u8>, Vec<usize>) {
-    file(shape, &synth::audio(shape, seq, seed), one_per_page)
+    let mut packets = vec![synth::ident(shape), synth::comment(), synth::setup(shape)];
+    packets.extend(synth::audio(shape, seq, seed));
+    ogg(&packets, &granules(shape, seq), one_per_page)
 }
 
 /// Every sample the file decodes to, after its channel count and rate.
@@ -299,7 +307,7 @@ fn damaged_vorbis_packets_end_the_stream_without_panicking() {
                 }
             }
         }
-        let (file, _) = ogg(&packets, round % 2 == 0);
+        let (file, _) = ogg(&packets, &granules(&shape, &seq), round % 2 == 0);
         match decode(&file) {
             None => ended_early += 1,
             Some(_) => intact += 1,

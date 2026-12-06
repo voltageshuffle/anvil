@@ -319,6 +319,8 @@ unsafe extern "C" fn process(data: *mut c_void) {
     let b = unsafe { (st.api.pw_stream_dequeue_buffer)(st.stream) };
     let Some(b) = NonNull::new(b) else { return };
     let b = b.as_ptr();
+    // Frames queued (a stale count from the buffer's last cycle must not be published for an empty one).
+    unsafe { (*b).size = 0 };
     let buf = unsafe { (*b).buffer };
     if buf.is_null() || unsafe { (*buf).n_datas } == 0 {
         unsafe { (st.api.pw_stream_queue_buffer)(st.stream, b) };
@@ -331,6 +333,9 @@ unsafe extern "C" fn process(data: *mut c_void) {
         frames = frames.min(u32::try_from(requested).unwrap_or(u32::MAX));
     }
     if d.data.is_null() || d.chunk.is_null() || frames == 0 {
+        if !d.chunk.is_null() {
+            unsafe { (*d.chunk).size = 0 };
+        }
         unsafe { (st.api.pw_stream_queue_buffer)(st.stream, b) };
         return;
     }
@@ -342,6 +347,8 @@ unsafe extern "C" fn process(data: *mut c_void) {
         chunk.offset = 0;
         chunk.stride = STRIDE as i32;
         chunk.size = frames * STRIDE;
+        // `pw_buffer.size` counts frames; the chunk's size is in bytes.
+        (*b).size = u64::from(frames);
         (st.api.pw_stream_queue_buffer)(st.stream, b);
     }
 }

@@ -1,7 +1,7 @@
 use super::futex;
 use core::sync::atomic::{
     AtomicU32,
-    Ordering::{Acquire, Release},
+    Ordering::{Acquire, Relaxed, Release},
 };
 use core::time::Duration;
 
@@ -44,8 +44,23 @@ impl Parker {
         if self.state.fetch_sub(1, Acquire) == NOTIFIED {
             return;
         }
-        futex::wait(&self.state, PARKED, Some(timeout));
-        self.state.swap(EMPTY, Acquire);
+        let start = crate::time::Instant::now();
+        let mut remaining = timeout;
+        loop {
+            if remaining.is_zero() {
+                self.state.swap(EMPTY, Acquire);
+                return;
+            }
+            futex::wait(&self.state, PARKED, Some(remaining));
+            if self
+                .state
+                .compare_exchange(NOTIFIED, EMPTY, Acquire, Relaxed)
+                .is_ok()
+            {
+                return;
+            }
+            remaining = timeout.saturating_sub(start.elapsed());
+        }
     }
 
     pub fn unpark(&self) {

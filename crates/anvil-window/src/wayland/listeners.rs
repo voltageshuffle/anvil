@@ -349,14 +349,14 @@ unsafe extern "C" fn seat_capabilities(data: D, seat: Proxy, caps: u32) {
         f.destroy(core::mem::replace(&mut st.relptr, null_mut()), 0);
         f.destroy(core::mem::replace(&mut st.shape_dev, null_mut()), 0);
         release(core::mem::replace(&mut st.pointer, null_mut()), 1);
-        st.pointer_in = false;
+        st.lose_pointer();
     }
     if caps & 2 != 0 && st.keyboard.is_null() {
         st.keyboard = create!(f, seat, 1, st.core.keyboard, version, NULL);
         st.listen(st.keyboard, &KEYBOARD);
     } else if caps & 2 == 0 && !st.keyboard.is_null() {
         release(core::mem::replace(&mut st.keyboard, null_mut()), 0);
-        st.repeat_key = None;
+        st.lose_keyboard_focus();
     }
     st.flush();
 }
@@ -387,14 +387,6 @@ listener!(PointerListener {
     axis_value120: pointer_axis_value120,
 });
 
-fn push_pointer(st: &mut Inner) {
-    let (x, y) = st.pointer_pos;
-    st.push(Event::PointerMoved {
-        x: x * st.scale,
-        y: y * st.scale,
-    });
-}
-
 unsafe extern "C" fn pointer_enter(data: D, _: Proxy, serial: u32, surface: Proxy, x: i32, y: i32) {
     // SAFETY: the registered data.
     let st = unsafe { inner(data) };
@@ -402,18 +394,17 @@ unsafe extern "C" fn pointer_enter(data: D, _: Proxy, serial: u32, surface: Prox
     st.pointer_in = surface == st.surface;
     st.pointer_pos = (fixed(x), fixed(y));
     if st.pointer_in {
-        push_pointer(st);
+        st.push_pointer();
     }
     st.apply_cursor();
 }
 
-unsafe extern "C" fn pointer_leave(data: D, _: Proxy, _: u32, _: Proxy) {
+unsafe extern "C" fn pointer_leave(data: D, _: Proxy, _: u32, surface: Proxy) {
     // SAFETY: the registered data.
     let st = unsafe { inner(data) };
-    if st.pointer_in {
-        st.push(Event::PointerLeft);
+    if surface == st.surface {
+        st.lose_pointer();
     }
-    st.pointer_in = false;
 }
 
 unsafe extern "C" fn pointer_motion(data: D, _: Proxy, _time: u32, x: i32, y: i32) {
@@ -421,7 +412,7 @@ unsafe extern "C" fn pointer_motion(data: D, _: Proxy, _time: u32, x: i32, y: i3
     let st = unsafe { inner(data) };
     st.pointer_pos = (fixed(x), fixed(y));
     if st.pointer_in {
-        push_pointer(st);
+        st.push_pointer();
     }
 }
 
@@ -575,16 +566,20 @@ unsafe extern "C" fn keyboard_keymap(data: D, _: Proxy, format: u32, fd: c_int, 
     unsafe { libc::close(fd) };
 }
 
-unsafe extern "C" fn keyboard_enter(data: D, _: Proxy, _: u32, _: Proxy, _: *mut WlArray) {
-    // SAFETY: the registered data.
-    unsafe { inner(data) }.push(Event::Focused(true));
-}
-
-unsafe extern "C" fn keyboard_leave(data: D, _: Proxy, _: u32, _: Proxy) {
+unsafe extern "C" fn keyboard_enter(data: D, _: Proxy, _: u32, surface: Proxy, _: *mut WlArray) {
     // SAFETY: the registered data.
     let st = unsafe { inner(data) };
-    st.repeat_key = None;
-    st.push(Event::Focused(false));
+    if surface == st.surface && !core::mem::replace(&mut st.keyboard_focused, true) {
+        st.push(Event::Focused(true));
+    }
+}
+
+unsafe extern "C" fn keyboard_leave(data: D, _: Proxy, _: u32, surface: Proxy) {
+    // SAFETY: the registered data.
+    let st = unsafe { inner(data) };
+    if surface == st.surface {
+        st.lose_keyboard_focus();
+    }
 }
 
 unsafe extern "C" fn keyboard_key(
@@ -606,15 +601,17 @@ unsafe extern "C" fn keyboard_key(
             .as_ref()
             .is_some_and(|k| st.xkb.key_repeats(k, code))
             && st.repeat_rate > 0;
-        st.repeat_key = repeats.then_some(code);
-        st.repeat_next = if repeats {
-            Instant::now().checked_add(Duration::from_millis(st.repeat_delay.max(0) as u64))
-        } else {
-            None
-        };
+        if repeats {
+            match Instant::now().checked_add(Duration::from_millis(st.repeat_delay.max(0) as u64)) {
+                Some(at) => {
+                    st.repeat_key = Some(code);
+                    st.repeat_next = Some(at);
+                }
+                None => st.stop_repeat(),
+            }
+        }
     } else if st.repeat_key == Some(code) {
-        st.repeat_key = None;
-        st.repeat_next = None;
+        st.stop_repeat();
     }
     st.push(Event::Key {
         code,
@@ -651,4 +648,7 @@ unsafe extern "C" fn keyboard_repeat_info(data: D, _: Proxy, rate: i32, delay: i
     let st = unsafe { inner(data) };
     st.repeat_rate = rate;
     st.repeat_delay = delay;
+    if rate <= 0 {
+        st.stop_repeat();
+    }
 }

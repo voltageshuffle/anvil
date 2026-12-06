@@ -12,13 +12,14 @@
 
 use alloc::vec::Vec;
 
+use anvil_platform::collections::HashMap;
 use anvil_vk as vk;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Use {
     Undefined,
     Acquired,
-    /// Sampled by shaders (a depth texture: `DEPTH_READ_ONLY_OPTIMAL`, also a read-only depth attachment).
+    /// Sampled by shaders (a depth texture: `READ_ONLY_OPTIMAL`, also a read-only depth attachment).
     Sampled,
     ColorWrite,
     DepthWrite,
@@ -41,7 +42,7 @@ impl Use {
             Self::Undefined => (L::UNDEFINED, S::NONE, A::NONE),
             Self::Acquired => (L::UNDEFINED, S::COLOR_ATTACHMENT_OUTPUT, A::NONE),
             Self::Sampled if depth => (
-                L::DEPTH_READ_ONLY_OPTIMAL,
+                L::READ_ONLY_OPTIMAL,
                 S::VERTEX_SHADER
                     | S::FRAGMENT_SHADER
                     | S::EARLY_FRAGMENT_TESTS
@@ -59,7 +60,7 @@ impl Use {
                 A::COLOR_ATTACHMENT_READ | A::COLOR_ATTACHMENT_WRITE,
             ),
             Self::DepthWrite => (
-                L::DEPTH_ATTACHMENT_OPTIMAL,
+                L::ATTACHMENT_OPTIMAL,
                 S::EARLY_FRAGMENT_TESTS | S::LATE_FRAGMENT_TESTS,
                 A::DEPTH_STENCIL_ATTACHMENT_READ | A::DEPTH_STENCIL_ATTACHMENT_WRITE,
             ),
@@ -75,16 +76,14 @@ impl Use {
     }
 }
 
-enum Tracks {
-    Uniform(Use),
-    Split(Vec<Use>),
-}
-
 struct State {
     layers: u32,
     mips: u32,
     depth: bool,
-    tracks: Tracks,
+    /// The one use of every subresource, while they agree; `uses` is stale then.
+    uniform: Option<Use>,
+    /// A use per `layer * mips + mip`, valid while `uniform` is `None`. Kept allocated once split.
+    uses: Vec<Use>,
 }
 
 #[derive(Default)]
@@ -100,6 +99,10 @@ pub(super) struct Batch {
     pub(super) buffer_regions: Vec<vk::BufferCopy2>,
     pub(super) image_regions: Vec<vk::BufferImageCopy2>,
     pub(super) written: Vec<(u32, u32)>,
+    /// Per buffer, the bounding half-open range of the copies emitted since the last copy-to-copy barrier.
+    /// The stage the frame's first use of the acquired swapchain image needs the acquire semaphore waited at.
+    pub(super) acquire_stage: vk::PipelineStageFlags2,
+    pub(super) buffer_write_spans: HashMap<vk::Buffer, (u64, u64)>,
 }
 
 // SAFETY: the barriers' and copy regions' `p_next` is always null; the vectors are plain data.
@@ -165,7 +168,8 @@ impl TextureStates {
             layers,
             mips,
             depth,
-            tracks: Tracks::Uniform(initial),
+            uniform: Some(initial),
+            uses: Vec::new(),
         };
         if let Some(id) = self.free.pop() {
             self.slots[id as usize] = Some(state);
@@ -183,7 +187,7 @@ impl TextureStates {
 
     pub(super) fn reset(&mut self, id: u32, u: Use) {
         if let Some(s) = &mut self.slots[id as usize] {
-            s.tracks = Tracks::Uniform(u);
+            s.uniform = Some(u);
         }
     }
 
@@ -218,7 +222,17 @@ impl TextureStates {
                 return;
             }
             hazard |= old.is_write();
-            let (old_layout, src_stage, src_access) = old.params(depth);
+            let (old_layout, mut src_stage, src_access) = old.params(depth);
+            if old == Use::Acquired {
+                // The acquire semaphore is waited at the stage of the image's first use.
+                src_stage = if new == Use::CopySrc {
+                    vk::PipelineStageFlags2::COPY
+                } else {
+                    vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT
+                };
+                debug_assert!(out.acquire_stage == vk::PipelineStageFlags2::NONE);
+                out.acquire_stage = src_stage;
+            }
             let (new_layout, dst_stage, dst_access) = new.params(depth);
             let mut b = vk::ImageMemoryBarrier2::default();
             b.src_stage_mask = src_stage;
@@ -243,25 +257,20 @@ impl TextureStates {
             };
             out.push(b);
         };
-        match &mut state.tracks {
-            Tracks::Uniform(old) => {
-                let old = *old;
-                if full {
-                    emit(old, 0, range.mips, 0, range.layers);
-                    state.tracks = Tracks::Uniform(new);
-                    return hazard;
-                }
-                if old == new && !old.is_write() {
-                    return false;
-                }
-                state.tracks =
-                    Tracks::Split(alloc::vec![old; (state.layers * state.mips) as usize]);
+        if let Some(old) = state.uniform {
+            if full {
+                emit(old, 0, range.mips, 0, range.layers);
+                state.uniform = Some(new);
+                return hazard;
             }
-            Tracks::Split(_) => {}
+            if old == new && !old.is_write() {
+                return false;
+            }
+            state.uses.clear();
+            state.uses.resize((state.layers * state.mips) as usize, old);
+            state.uniform = None;
         }
-        let Tracks::Split(uses) = &mut state.tracks else {
-            return hazard;
-        };
+        let uses = &mut state.uses;
         for layer in range.layer..range.layer + range.layers {
             // Runs of mips with the same old use become one barrier.
             let row = (layer * state.mips) as usize;
@@ -274,14 +283,16 @@ impl TextureStates {
                     run_end += 1;
                 }
                 emit(old, mip, run_end - mip, layer, 1);
-                for u in &mut uses[row + mip as usize..row + run_end as usize] {
-                    *u = new;
+                if !full {
+                    for u in &mut uses[row + mip as usize..row + run_end as usize] {
+                        *u = new;
+                    }
                 }
                 mip = run_end;
             }
         }
         if full {
-            state.tracks = Tracks::Uniform(new);
+            state.uniform = Some(new);
         }
         hazard
     }

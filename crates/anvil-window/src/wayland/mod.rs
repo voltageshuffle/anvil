@@ -119,6 +119,7 @@ struct Inner {
     tiled: bool,
 
     pointer_in: bool,
+    keyboard_focused: bool,
     enter_serial: u32,
     pointer_pos: (f64, f64),
     axis: Axis,
@@ -132,6 +133,10 @@ struct Inner {
     cursor_sizes: Vec<(u32, u32)>,
     cursor_surface: Proxy,
     cursor_choice: Option<usize>,
+    /// Lazily baked SHM arrow for the default cursor when `wp_cursor_shape_v1` is missing, at
+    /// `default_arrow_scale` times 16 pixels a side.
+    default_arrow: Proxy,
+    default_arrow_scale: u32,
     cursor_visible: bool,
 
     _lib: Library,
@@ -210,6 +215,83 @@ impl Inner {
             self.push(Event::ScaleFactor(new));
             self.sync_surface();
             self.push_size();
+            if self.pointer_in {
+                self.push_pointer();
+            }
+            // The SHM arrow is baked at an integer scale: rebake it when that changed.
+            if self.cursor_visible
+                && self.cursor_choice.is_none()
+                && self.shape_dev.is_null()
+                && self.default_arrow_scale != round(new).max(1)
+            {
+                self.apply_cursor();
+            }
+        }
+    }
+
+    fn push_pointer(&mut self) {
+        let (x, y) = self.pointer_pos;
+        self.push(Event::PointerMoved {
+            x: x * self.scale,
+            y: y * self.scale,
+        });
+    }
+
+    fn stop_repeat(&mut self) {
+        self.repeat_key = None;
+        self.repeat_next = None;
+    }
+
+    fn lose_keyboard_focus(&mut self) {
+        self.stop_repeat();
+        if core::mem::take(&mut self.keyboard_focused) {
+            self.push(Event::Focused(false));
+        }
+    }
+
+    fn lose_pointer(&mut self) {
+        self.axis = Axis::default();
+        if core::mem::take(&mut self.pointer_in) {
+            self.push(Event::PointerLeft);
+        }
+    }
+
+    /// Bakes the default arrow (16 x 16 base pixels, black outline, white fill, hotspot (0, 0)) at the current
+    /// integer scale unless that is cached. Returns the replaced buffer, to destroy once the new one is attached.
+    fn bake_default_arrow(&mut self) -> Proxy {
+        let scale = round(self.scale).max(1);
+        if !self.default_arrow.is_null() && self.default_arrow_scale == scale {
+            return null_mut();
+        }
+        let side = 16 * scale;
+        let inside = |x: i32, y: i32| {
+            (0..16).contains(&x)
+                && (0..16).contains(&y)
+                && ((x <= y / 2 && y < 13) || ((3..=4).contains(&x) && (9..=14).contains(&y)))
+        };
+        let buffer = self.shm_buffer(side, side, |px| {
+            for (i, dst) in px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let x = (i as u32 % side / scale) as i32;
+                let y = (i as u32 / side / scale) as i32;
+                *dst = if !inside(x, y) {
+                    [0; 4]
+                } else if !inside(x - 1, y)
+                    || !inside(x + 1, y)
+                    || !inside(x, y - 1)
+                    || !inside(x, y + 1)
+                {
+                    [0, 0, 0, 255]
+                } else {
+                    [255; 4]
+                };
+            }
+        });
+        match buffer {
+            Some(b) => {
+                self.default_arrow_scale = scale;
+                core::mem::replace(&mut self.default_arrow, b)
+            }
+            None => null_mut(),
         }
     }
 
@@ -329,36 +411,49 @@ impl Inner {
             return;
         }
         let custom = self.cursor_choice.filter(|i| *i < self.cursors.len());
-        let shapes = !self.shape_dev.is_null();
-        let shape = if custom.is_none() {
-            Some(SHAPE_DEFAULT)
-        } else {
-            None
-        };
-        if let (true, Some(shape)) = (shapes, shape) {
-            send!(f, self.shape_dev, 1, serial, shape);
-        } else if let Some(i) = custom {
-            if self.cursor_surface.is_null() {
-                self.cursor_surface = create!(
-                    f,
-                    self.compositor,
-                    0,
-                    self.core.surface,
-                    f.version(self.compositor),
-                    NULL
-                );
-            }
-            let cs = self.cursor_surface;
-            if cs.is_null() {
-                return;
-            }
-            let (w, h) = self.cursor_sizes[i];
-            send!(f, cs, 8, round(self.scale).max(1) as i32);
-            send!(f, cs, 1, self.cursors[i], 0i32, 0i32);
-            send!(f, cs, 9, 0i32, 0i32, w as i32, h as i32);
-            send!(f, cs, 6);
-            send!(f, self.pointer, 0, serial, cs, 0i32, 0i32);
+        if custom.is_none() && !self.shape_dev.is_null() {
+            send!(f, self.shape_dev, 1, serial, SHAPE_DEFAULT);
+            self.flush();
+            return;
         }
+        if self.cursor_surface.is_null() {
+            self.cursor_surface = create!(
+                f,
+                self.compositor,
+                0,
+                self.core.surface,
+                f.version(self.compositor),
+                NULL
+            );
+        }
+        let cs = self.cursor_surface;
+        if cs.is_null() {
+            return;
+        }
+        let mut stale = null_mut();
+        let (buffer, w, h, scale) = match custom {
+            Some(i) => {
+                let (w, h) = self.cursor_sizes[i];
+                (self.cursors[i], w, h, round(self.scale).max(1))
+            }
+            None => {
+                stale = self.bake_default_arrow();
+                if self.default_arrow.is_null() {
+                    // No arrow to show: do not leave a previous custom surface selected.
+                    send!(f, self.pointer, 0, serial, NULL, 0i32, 0i32);
+                    self.flush();
+                    return;
+                }
+                let s = self.default_arrow_scale;
+                (self.default_arrow, 16 * s, 16 * s, s)
+            }
+        };
+        send!(f, cs, 8, scale as i32);
+        send!(f, cs, 1, buffer, 0i32, 0i32);
+        send!(f, cs, 9, 0i32, 0i32, w as i32, h as i32);
+        send!(f, cs, 6);
+        send!(f, self.pointer, 0, serial, cs, 0i32, 0i32);
+        f.destroy(stale, 0);
         self.flush();
     }
 
@@ -392,8 +487,8 @@ impl Inner {
         if next > now {
             return;
         }
-        let interval =
-            Duration::from_micros(1_000_000 / u64::from(self.repeat_rate.max(1).unsigned_abs()));
+        debug_assert!(self.repeat_rate > 0);
+        let interval = Duration::from_micros((1_000_000 / self.repeat_rate as u64).max(1));
         let logical = self.logical_of(code);
         let mut n = 0;
         while next <= now && n < 16 {
@@ -417,14 +512,23 @@ impl Inner {
         (self.fullscreen, self.maximized, self.tiled) = (p.fullscreen, p.maximized, p.tiled);
         let free = !(self.fullscreen || self.maximized || self.tiled);
         let (pw, ph) = self.pending.size;
-        let mut logical = if pw > 0 && ph > 0 {
-            (pw as u32, ph as u32)
-        } else if free {
-            self.restore
-        } else {
-            self.logical
+        debug_assert!(pw >= 0 && ph >= 0);
+        // Each axis is resolved alone: zero means "client's choice" on that axis only. A floating window
+        // keeps the minimum; a constrained one takes the compositor's exact size.
+        let fallback = if free { self.restore } else { self.logical };
+        let resolve = |suggested: i32, fallback: u32, min: u32| {
+            if suggested == 0 {
+                fallback.max(min)
+            } else if free {
+                (suggested as u32).max(min)
+            } else {
+                suggested as u32
+            }
         };
-        logical = (logical.0.max(MIN_LOGICAL.0), logical.1.max(MIN_LOGICAL.1));
+        let logical = (
+            resolve(pw, fallback.0, MIN_LOGICAL.0),
+            resolve(ph, fallback.1, MIN_LOGICAL.1),
+        );
         if free {
             self.restore = logical;
         }
@@ -518,6 +622,7 @@ impl Window {
             maximized: false,
             tiled: false,
             pointer_in: false,
+            keyboard_focused: false,
             enter_serial: 0,
             pointer_pos: (0.0, 0.0),
             axis: Axis::default(),
@@ -529,6 +634,8 @@ impl Window {
             cursor_sizes: Vec::new(),
             cursor_surface: null_mut(),
             cursor_choice: None,
+            default_arrow: null_mut(),
+            default_arrow_scale: 0,
             cursor_visible: config.cursor_visible,
             _lib: loaded.lib,
         });
@@ -759,7 +866,8 @@ impl Window {
             i.sync_surface();
             i.push_size();
         }
-        None
+        // The client-chosen buffer extent; the compositor decides when it shows.
+        Some(i.physical(i.logical))
     }
 
     pub fn set_cursor_position(&mut self, _: f64, _: f64) -> Result<(), Error> {
@@ -794,9 +902,9 @@ impl Window {
         Some(CursorId(i.cursors.len() as u32 - 1))
     }
 
-    pub fn set_cursor(&mut self, cursor: CursorId) {
+    pub fn set_cursor(&mut self, cursor: Option<CursorId>) {
         let i = self.inner();
-        i.cursor_choice = Some(cursor.0 as usize);
+        i.cursor_choice = cursor.map(|c| c.0 as usize);
         i.apply_cursor();
     }
 }
@@ -888,6 +996,7 @@ impl Drop for Window {
         for b in inner.cursors.drain(..) {
             f.destroy(b, 0);
         }
+        f.destroy(inner.default_arrow, 0);
         f.destroy(inner.cursor_surface, 0);
         f.destroy(inner.relptr, 0);
         f.destroy(inner.shape_dev, 0);

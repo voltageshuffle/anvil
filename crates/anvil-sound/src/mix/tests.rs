@@ -3,9 +3,10 @@ use crate::ring::channel;
 
 /// A bus driven by hand: voices go in through `inbox`, finished ones come back through `grave`.
 struct Rig {
-    state: Arc<Mutex<BusState>>,
+    state: BusState,
     inbox: Tx<BusVoice>,
     grave: Rx<BusVoice>,
+    starter: VoiceStarter,
 }
 
 impl Rig {
@@ -13,21 +14,21 @@ impl Rig {
         let (inbox, rx) = channel(inbox);
         let (tx, grave) = channel(grave);
         Rig {
-            state: Arc::new(Mutex::new(BusState::new(rx, tx, cap))),
+            state: BusState::new(rx, tx, cap),
             inbox,
             grave,
+            starter: VoiceStarter::new(),
         }
     }
 
     /// The next mixed block (interleaved stereo).
-    fn block(&self) -> Vec<f32> {
-        let mut s = self.state.lock();
-        s.mix_block();
-        s.out.to_vec()
+    fn block(&mut self) -> Vec<f32> {
+        self.state.mix_block();
+        self.state.out.to_vec()
     }
 
     fn voices(&self) -> usize {
-        self.state.lock().voices.len()
+        self.state.voices.len()
     }
 }
 
@@ -39,21 +40,23 @@ fn ctl(volume: f32) -> Arc<VoiceCtl> {
 }
 
 /// `voice` as the mixer takes it, at `speed` (a file at [`OUT_HZ`] advances `speed` frames per output frame).
-fn make(voice: Voice3d, volume: f32, speed: f32) -> (BusVoice, Arc<VoiceCtl>, Option<Arc<Spare>>) {
-    let c = ctl(volume);
-    let (v, spare) = voice.start(c.clone(), speed).expect("voice starts");
-    (v, c, spare)
-}
-
-fn play(
-    rig: &mut Rig,
+fn make(
+    starter: &mut VoiceStarter,
     voice: Voice3d,
     volume: f32,
     speed: f32,
-) -> (Arc<VoiceCtl>, Option<Arc<Spare>>) {
-    let (v, c, spare) = make(voice, volume, speed);
+) -> (BusVoice, Arc<VoiceCtl>) {
+    let c = ctl(volume);
+    let v = voice
+        .start(starter, c.clone(), speed)
+        .expect("voice starts");
+    (v, c)
+}
+
+fn play(rig: &mut Rig, voice: Voice3d, volume: f32, speed: f32) -> Arc<VoiceCtl> {
+    let (v, c) = make(&mut rig.starter, voice, volume, speed);
     assert!(rig.inbox.push(v).is_ok(), "inbox has room");
-    (c, spare)
+    c
 }
 
 fn pcm(samples: &[f32], channels: u16, looped: bool, ears: Option<EarGains>) -> Voice3d {
@@ -132,22 +135,18 @@ fn pcm_stream_and_live_voices_sound_alike() {
                         0 => pcm(&floats, channels, looped, None),
                         1 => Voice3d::new(file, None, looped, None),
                         _ => {
-                            let live = LiveAudio::new(OUT_HZ);
-                            live.push(&floats);
+                            let (mut live, input) = LiveAudio::new(OUT_HZ);
+                            assert_eq!(live.push(&floats), floats.len() / 2);
                             live.close();
-                            Voice3d::live(live)
+                            Voice3d::live(input)
                         }
                     };
-                    let (ctl, spare) = play(&mut rig, voice, 1.0, speed);
+                    let ctl = play(&mut rig, voice, 1.0, speed);
                     let (mut out, mut ended) = (Vec::new(), None);
                     for b in 0..BLOCKS {
                         out.extend(rig.block());
                         if ended.is_none() && ctl.finished() {
                             ended = Some(b);
-                        }
-                        // The update thread's side: a looped stream needs its next pass built after each seam.
-                        if let Some(s) = &spare {
-                            s.refill();
                         }
                     }
                     (out, ended)
@@ -181,8 +180,8 @@ fn pcm_stream_and_live_voices_sound_alike() {
 fn finished_voices_wait_for_the_grave_and_come_back_once() {
     // Two voices end in one block, the grave holds one.
     let mut rig = Rig::new(4, 4, 1);
-    let (a, _) = play(&mut rig, pcm(&[0.5; 100], 1, false, None), 1.0, 1.0);
-    let (b, _) = play(&mut rig, pcm(&[0.5; 100], 1, false, None), 1.0, 1.0);
+    let a = play(&mut rig, pcm(&[0.5; 100], 1, false, None), 1.0, 1.0);
+    let b = play(&mut rig, pcm(&[0.5; 100], 1, false, None), 1.0, 1.0);
     let out = rig.block();
     for f in 0..BLOCK {
         let want = if f < 100 { 1.0 } else { 0.0 };
@@ -213,7 +212,7 @@ fn finished_voices_wait_for_the_grave_and_come_back_once() {
             1 => pcm(&vec![0.25; 100 + 700 * i], 1, false, None),
             _ => pcm(&[0.25; 64], 1, true, None),
         };
-        let (v, c, _) = make(voice, 1.0, 1.0);
+        let (v, c) = make(&mut rig.starter, voice, 1.0, 1.0);
         c.set_paused(i % 3 == 2);
         ctls.push(c);
         waiting.push(v);
@@ -262,7 +261,7 @@ fn pump_is_chunk_size_independent_and_never_leaves_the_range() {
         let ears = EarGains::default();
         ears.set([0.9, 0.2]);
         play(&mut rig, pcm(&mono, 1, true, Some(ears)), 0.5, 1.31);
-        Pump::new(rig.state.clone())
+        Pump::new(rig.state)
     };
     let mut whole = vec![0.0; 4096];
     pump().fill(&mut whole);
@@ -286,7 +285,7 @@ fn pump_is_chunk_size_independent_and_never_leaves_the_range() {
             play(&mut rig, pcm(&[x], 1, true, None), 1.0, 1.0);
         }
         let mut out = vec![0.0; 2 * BLOCK + 6];
-        Pump::new(rig.state.clone()).fill(&mut out);
+        Pump::new(rig.state).fill(&mut out);
         out
     };
     assert!(
@@ -311,12 +310,12 @@ fn pump_is_chunk_size_independent_and_never_leaves_the_range() {
 /// and the clock a video follows counts exactly the frames taken.
 #[test]
 fn live_voice_hears_every_frame_in_order_across_underruns() {
-    let live = LiveAudio::new(OUT_HZ);
+    let (mut live, input) = LiveAudio::new(OUT_HZ);
     let mut rig = Rig::new(2, 2, 2);
-    let (ctl, _) = play(&mut rig, Voice3d::live(live.clone()), 1.0, 1.0);
+    let ctl = play(&mut rig, Voice3d::live(input), 1.0, 1.0);
     let frame = |k: usize| 1.0 + k as f32 / 1000.0;
     let (mut sent, mut heard) = (0, Vec::new());
-    let mut listen = |rig: &Rig| {
+    let mut listen = |rig: &mut Rig| {
         for f in rig.block().chunks(2) {
             if f[0] != 0.0 {
                 heard.push(f[0]);
@@ -326,14 +325,14 @@ fn live_voice_hears_every_frame_in_order_across_underruns() {
     };
     for n in [0, 1, 2, 0, 5, 300, 3, 0, 700, 1, 0] {
         for _ in 0..n {
-            live.push(&[frame(sent), -frame(sent)]);
+            assert_eq!(live.push(&[frame(sent), -frame(sent)]), 1);
             sent += 1;
         }
-        listen(&rig);
+        listen(&mut rig);
     }
     live.close();
     for _ in 0..8 {
-        listen(&rig);
+        listen(&mut rig);
     }
     assert!(ctl.finished(), "closed and drained");
     assert_eq!(live.played(), sent as f32 / OUT_HZ as f32);

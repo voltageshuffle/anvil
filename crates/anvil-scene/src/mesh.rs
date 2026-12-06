@@ -13,8 +13,10 @@ use alloc::vec::Vec;
 
 use crate::math::{Vec3, Vec3A};
 use anvil_ecs::component::Component;
+use anvil_ecs::prelude::{Res, ResMut, Resource};
+use anvil_platform::collections::{HashMap, HashSet};
 
-use crate::assets::{AssetId, Handle};
+use crate::assets::{AssetEvent, AssetId, Assets, Handle};
 use crate::primitives::Aabb;
 use crate::transform::Transform;
 use crate::visibility::Visibility;
@@ -63,6 +65,65 @@ pub struct JointBounds {
     pub aabb: Aabb,
 }
 
+/// The [`Aabb`] of every live [`Mesh`], computed once per asset revision by `refresh_mesh_aabbs` (after the asset
+/// flush, before [`crate::visibility::VisibilitySystems::CheckVisibility`]). Drawers that need a mesh's bounds
+/// (the gfx upload) read it instead of rescanning positions. `None` is an empty mesh.
+#[derive(Resource, Default)]
+pub struct MeshAabbs {
+    bounds: HashMap<AssetId<Mesh>, Option<Aabb>>,
+    changed: HashSet<AssetId<Mesh>>,
+    initialized: bool,
+}
+
+impl MeshAabbs {
+    pub fn get(&self, id: AssetId<Mesh>) -> Option<Aabb> {
+        self.bounds.get(&id).copied().flatten()
+    }
+
+    /// Whether the latest refresh saw `id` added, modified or removed.
+    pub(crate) fn changed(&self, id: AssetId<Mesh>) -> bool {
+        self.changed.contains(&id)
+    }
+
+    pub(crate) fn has_changes(&self) -> bool {
+        !self.changed.is_empty()
+    }
+}
+
+/// Brings [`MeshAabbs`] up to date with the latest asset events.
+pub(crate) fn refresh_mesh_aabbs(meshes: Res<Assets<Mesh>>, mut cache: ResMut<MeshAabbs>) {
+    let cache = &mut *cache;
+    cache.changed.clear();
+    if !cache.initialized {
+        cache.initialized = true;
+        for (id, mesh) in meshes.iter() {
+            cache.bounds.insert(id, mesh.aabb());
+            cache.changed.insert(id);
+        }
+        return;
+    }
+    for event in meshes.events() {
+        let id = event.id();
+        cache.changed.insert(id);
+        match event {
+            AssetEvent::Added { .. } | AssetEvent::Modified { .. } => {
+                if let Some(mesh) = meshes.get(id) {
+                    cache.bounds.insert(id, mesh.aabb());
+                }
+            }
+            AssetEvent::Removed { .. } => {
+                cache.bounds.remove(&id);
+            }
+        }
+    }
+}
+
+/// Reusable working memory for [`Mesh::generate_skin_bounds`]; keep one per loader, not one per mesh.
+#[derive(Default)]
+pub struct SkinBoundsScratch {
+    boxes: Vec<(Vec3A, Vec3A)>,
+}
+
 /// A triangle-list mesh with the engine's fixed vertex layout (module doc).
 #[derive(Clone, Debug, Default)]
 pub struct Mesh {
@@ -90,7 +151,8 @@ impl Mesh {
 
     /// Fills [`Mesh::skin_bounds`] from the joints' weighted vertices. Returns `false` (bounds left empty)
     /// when the mesh has no joints / weights for every vertex or an index points past the vertices.
-    pub fn generate_skin_bounds(&mut self) -> bool {
+    /// `scratch` is the caller's, reused across meshes.
+    pub fn generate_skin_bounds(&mut self, scratch: &mut SkinBoundsScratch) -> bool {
         self.skin_bounds.clear();
         let n = self.positions.len();
         if n == 0 || self.joints.len() != n || self.weights.len() != n {
@@ -104,36 +166,48 @@ impl Mesh {
         if past {
             return false;
         }
+        // Only lanes that contribute (`weight > 0`) size the table: padding lanes carry arbitrary joints.
         let slots = self
             .joints
             .iter()
-            .flatten()
-            .copied()
+            .zip(&self.weights)
+            .map(|(joints, weights)| {
+                joints
+                    .iter()
+                    .zip(weights)
+                    .map(|(&j, &w)| if w <= 0.0 { 0 } else { usize::from(j) + 1 })
+                    .max()
+                    .unwrap_or(0)
+            })
             .max()
-            .map_or(0, |m| usize::from(m) + 1);
+            .unwrap_or(0);
         // An untouched box is (MAX, MIN): `lo > hi`.
-        let mut boxes = alloc::vec![(Vec3A::MAX, Vec3A::MIN); slots];
+        let boxes = &mut scratch.boxes;
+        boxes.clear();
+        boxes.resize(slots, (Vec3A::MAX, Vec3A::MIN));
         for ((p, joints), weights) in self.positions.iter().zip(&self.joints).zip(&self.weights) {
             let p = Vec3A::from(Vec3::from_array(*p));
             for (&joint, &weight) in joints.iter().zip(weights) {
                 if weight <= 0.0 {
                     continue;
                 }
-                // SAFETY: `slots` is one past the largest joint index.
+                // SAFETY: `slots` is one past the largest contributing joint index.
                 let b = unsafe { boxes.get_unchecked_mut(usize::from(joint)) };
                 b.0 = b.0.min(p);
                 b.1 = b.1.max(p);
             }
         }
-        self.skin_bounds = boxes
-            .into_iter()
-            .enumerate()
-            .filter(|(_, (lo, hi))| lo.all_le(*hi))
-            .map(|(joint, (lo, hi))| JointBounds {
-                joint: joint as u16,
-                aabb: Aabb::from_min_max(lo.into(), hi.into()),
-            })
-            .collect();
+        self.skin_bounds.extend(
+            boxes
+                .iter()
+                .copied()
+                .enumerate()
+                .filter(|(_, (lo, hi))| lo.all_le(*hi))
+                .map(|(joint, (lo, hi))| JointBounds {
+                    joint: joint as u16,
+                    aabb: Aabb::from_min_max(lo.into(), hi.into()),
+                }),
+        );
         true
     }
 

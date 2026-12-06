@@ -3,7 +3,7 @@ use crate::{
     component::ComponentId,
     message::{Message, Messages},
     resource::Resource,
-    world::World,
+    world::{World, WorldId, unsafe_world_cell::UnsafeWorldCell},
 };
 use alloc::vec::Vec;
 
@@ -25,6 +25,8 @@ pub struct MessageRegistry {
     ///
     /// This field is generally automatically updated by the `signal_message_update_system`.
     pub should_update: ShouldUpdateMessages,
+    /// The world whose component ids `message_updates` names; the registry can be moved between worlds.
+    world_id: Option<WorldId>,
     message_updates: Vec<RegisteredMessage>,
 }
 
@@ -49,7 +51,12 @@ impl MessageRegistry {
         // By initializing the resource here, we can be sure that it is present,
         // and receive the correct, up-to-date `ComponentId` even if it was previously removed.
         let component_id = world.init_resource::<Messages<T>>();
+        let id = world.id();
         let mut registry = world.get_resource_or_init::<Self>();
+        if registry.world_id != Some(id) {
+            registry.message_updates.clear();
+            registry.world_id = Some(id);
+        }
         registry.message_updates.push(RegisteredMessage {
             messages_component: component_id,
             previously_updated: false,
@@ -62,12 +69,25 @@ impl MessageRegistry {
         });
     }
 
-    /// Updates all of the registered messages in the World.
-    pub fn run_updates(&mut self, world: &mut World, last_change_tick: Tick) {
+    /// Updates all of the registered messages in the world.
+    ///
+    /// # Safety
+    /// `world` must allow mutable access to every `Messages<T>` resource registered here, and no other access to
+    /// them may be live. The registry itself is not among them.
+    pub(super) unsafe fn run_updates_in_place(
+        &mut self,
+        world: UnsafeWorldCell<'_>,
+        last_change_tick: Tick,
+    ) {
+        // Cached component ids are world-local.
+        if self.world_id != Some(world.id()) {
+            return;
+        }
         for registered_message in &mut self.message_updates {
             // Bypass the type ID -> Component ID lookup with the cached component ID.
+            // SAFETY: the caller grants access to the message resources.
             if let Some(messages) =
-                world.get_resource_mut_by_id(registered_message.messages_component)
+                unsafe { world.get_resource_mut_by_id(registered_message.messages_component) }
             {
                 let has_changed = messages.has_changed_since(last_change_tick);
                 if registered_message.previously_updated || has_changed {

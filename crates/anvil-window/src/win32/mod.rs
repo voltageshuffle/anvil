@@ -199,15 +199,20 @@ unsafe fn on_key(st: *mut State, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
     0
 }
 
+/// The standard buttons in `State::buttons` bit order.
+const HELD_BUTTONS: [Button; 5] = [
+    Button::Left,
+    Button::Right,
+    Button::Middle,
+    Button::Back,
+    Button::Forward,
+];
+
 unsafe fn on_button(st: *mut State, hwnd: HWND, button: Button, pressed: bool) {
-    let bit = match button {
-        Button::Left => 1,
-        Button::Right => 2,
-        Button::Middle => 4,
-        Button::Back => 8,
-        Button::Forward => 16,
-        Button::Other(_) => 32,
+    let Some(index) = HELD_BUTTONS.iter().position(|&b| b == button) else {
+        return;
     };
+    let bit = 1u8 << index;
     unsafe {
         let was = (*st).buttons;
         if pressed {
@@ -216,12 +221,33 @@ unsafe fn on_button(st: *mut State, hwnd: HWND, button: Button, pressed: bool) {
                 SetCapture(hwnd);
             }
         } else {
+            if was & bit == 0 {
+                return;
+            }
             (*st).buttons &= !bit;
-            if was != 0 && (*st).buttons == 0 {
+            if (*st).buttons == 0 && GetCapture() == hwnd {
                 ReleaseCapture();
             }
         }
         emit(st, Event::MouseButton { button, pressed });
+    }
+}
+
+/// Emits a release for every button still held and clears the mask (capture or focus was lost).
+unsafe fn release_held_buttons(st: *mut State) {
+    unsafe {
+        let held = core::mem::take(&mut (*st).buttons);
+        for (index, &button) in HELD_BUTTONS.iter().enumerate() {
+            if held & (1 << index) != 0 {
+                emit(
+                    st,
+                    Event::MouseButton {
+                        button,
+                        pressed: false,
+                    },
+                );
+            }
+        }
     }
 }
 
@@ -334,7 +360,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 0
             }
             WM_KILLFOCUS => {
-                (*st).buttons = 0;
+                release_held_buttons(st);
+                if GetCapture() == hwnd {
+                    ReleaseCapture();
+                }
                 emit(st, Event::Focused(false));
                 0
             }
@@ -377,13 +406,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 let button = match hiword(wp) {
                     XBUTTON1 => Button::Back,
                     XBUTTON2 => Button::Forward,
-                    n => Button::Other(n as u16 + 5),
+                    _ => return DefWindowProcW(hwnd, msg, wp, lp),
                 };
                 on_button(st, hwnd, button, msg == WM_XBUTTONDOWN);
                 1
             }
             WM_CAPTURECHANGED => {
-                (*st).buttons = 0;
+                release_held_buttons(st);
                 0
             }
             WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
@@ -784,7 +813,8 @@ impl Window {
                 bottom: physical.1 as i32,
             };
             AdjustWindowRectExForDpi(&mut r, GetWindowLongPtrW(hwnd, GWL_STYLE) as u32, 0, 0, dpi);
-            SetWindowPos(
+            // Only an observed client size counts: the system may clamp or refuse the request.
+            if SetWindowPos(
                 hwnd,
                 null_mut(),
                 0,
@@ -792,9 +822,19 @@ impl Window {
                 r.right - r.left,
                 r.bottom - r.top,
                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
-            );
+            ) == 0
+            {
+                return None;
+            }
+            let mut client = RECT::default();
+            if GetClientRect(hwnd, &mut client) == 0 {
+                return None;
+            }
+            Some((
+                (client.right - client.left).max(0) as u32,
+                (client.bottom - client.top).max(0) as u32,
+            ))
         }
-        Some(physical)
     }
 
     pub fn set_cursor_position(&mut self, x: f64, y: f64) -> Result<(), Error> {
@@ -888,11 +928,15 @@ impl Window {
         }
     }
 
-    pub fn set_cursor(&mut self, cursor: CursorId) {
+    /// `None` returns to the arrow.
+    pub fn set_cursor(&mut self, cursor: Option<CursorId>) {
         unsafe {
-            let cursors = &(*self.state).cursors;
-            let Some(&c) = cursors.get(cursor.0 as usize) else {
-                return;
+            let c = match cursor {
+                None => (*self.state).arrow,
+                Some(cursor) => match (&(*self.state).cursors).get(cursor.0 as usize) {
+                    Some(&c) => c,
+                    None => return,
+                },
             };
             (*self.state).current = c;
             apply_cursor(self.state);

@@ -1,26 +1,29 @@
 //! The mixer core: every [`Voice3d`] a game starts is summed in blocks of [`BLOCK`] frames on the audio thread
 //! ([`BusState`]), and an output stream (`output`) on the selected device plays that one stereo stream at
-//! [`OUT_HZ`] ([`open_output`], through the [`Pump`]). The update thread and the audio thread meet in [`VoiceCtl`]
-//! (volume, pause, stop and finished flags), [`EarGains`] (a 3D voice's two ear gains), the voice inbox and grave
-//! ([`ring`](crate::ring)) and the looped streams' [`Spare`] decoders.
+//! [`OUT_HZ`] ([`Playback`], through the [`Pump`]). The update thread and the audio thread meet in [`VoiceCtl`]
+//! (volume, pause, stop and finished flags), [`EarGains`] (a 3D voice's two ear gains) and the voice inbox and
+//! grave ([`ring`](crate::ring)).
 //!
-//! WAVs are played from memory ([`Pcm`]); `.ogg` files and big WAVs are decoded while they play (`Stream`), a
-//! looped one's next pass from a decoder built on the update thread ([`Spare`]). Pitch / rate conversion is linear
-//! interpolation, one AVX2 kernel (`simd`) for all three kinds of voice: a stream and a live voice stage a few
-//! decoded stereo frames ahead and interpolate over them like a file in memory. 2D voices (`ears` None) pass
-//! through without ear gains.
+//! WAVs are played from memory ([`Pcm`]); big WAVs are decoded while they play on the audio thread (`Stream`,
+//! rewound in place at a loop seam); `.ogg` files are decoded by one producer thread per bus ([`VoiceStarter`])
+//! into a ring the mixer drains. Pitch / rate conversion is linear interpolation, one AVX2 kernel (`simd`) for
+//! all kinds of voice: a streamed, queued or live voice stages a few decoded stereo frames ahead and interpolates
+//! over them like a file in memory. 2D voices (`ears` None) pass through without ear gains.
 use crate::decode::{Decoder, SoundFile};
 use crate::output::{self, OUT_HZ};
-use crate::ring::{Rx, Tx};
+use crate::ring::{Rx, Tx, channel};
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
-use anvil_platform::sync::Mutex;
+use core::cell::UnsafeCell;
 use core::ffi::CStr;
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::ptr::NonNull;
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 mod simd;
+#[cfg(feature = "vorbis")]
+mod vorbis;
 
 /// The two ears' gains of one playing 3D voice (distance gain × pan), shared with the mixing thread; they scale
 /// the voice's volume.
@@ -48,6 +51,23 @@ pub struct Pcm {
     pub rate: u32,
 }
 
+/// Staged sources (streams, queues) read at most this many source frames per output frame; the staging buffer is
+/// sized for it up front.
+const MAX_STAGED_STEP: f64 = 16.0;
+
+/// Source frames per output frame for a source of `rate` played at `speed`; `None` for a zero rate, a speed that is
+/// not positive and finite, or (`staged`) a step the staging buffer is not sized for.
+fn playback_step(rate: u32, speed: f32, staged: bool) -> Option<f64> {
+    let step = rate as f64 * speed as f64 / OUT_HZ as f64;
+    (step.is_finite() && step > 0.0 && !(staged && step > MAX_STAGED_STEP)).then_some(step)
+}
+
+/// The staging capacity in samples: two channels of the frames one block (plus its second tap) reads at `step`,
+/// and slack for a cursor that overshot after an underrun.
+fn stage_cap(step: f64) -> usize {
+    2 * (anvil_platform::math::Float::ceil((BLOCK + 1) as f64 * step) as usize + 4)
+}
+
 /// One file to play: a mono one heard in 3D (`ears` Some), or a 2D one (music, ambient loops, stereo files: `ears`
 /// None, the samples pass through). `looped` repeats the file inside the voice.
 pub struct Voice3d {
@@ -56,7 +76,7 @@ pub struct Voice3d {
     looped: bool,
     ears: Option<EarGains>,
     /// Samples the game pushes as it makes them ([`LiveAudio`]); the other fields are then unused.
-    live: Option<LiveAudio>,
+    live: Option<LiveInput>,
 }
 
 impl Voice3d {
@@ -71,7 +91,7 @@ impl Voice3d {
     }
 
     /// A voice of pushed samples: no file, never looped, no ear gains.
-    pub fn live(live: LiveAudio) -> Self {
+    pub fn live(input: LiveInput) -> Self {
         Voice3d {
             file: SoundFile {
                 bytes: Arc::from([]),
@@ -79,96 +99,126 @@ impl Voice3d {
             pcm: None,
             looped: false,
             ears: None,
-            live: Some(live),
+            live: Some(input),
         }
     }
 
-    /// The mixer's side of the voice, played at `speed` (the file's rate × `speed`; the mixer divides by its own rate
-    /// when it takes the voice, `BusState::mix_block`); a looped stream also gets the decoder of its next pass
-    /// ([`Spare`]).
-    pub fn start(self, ctl: Arc<VoiceCtl>, speed: f32) -> Option<(BusVoice, Option<Arc<Spare>>)> {
+    /// The mixer's side of the voice, played at `speed` (the file's rate × `speed`, divided by the mixer's rate).
+    /// `None` when the voice cannot be admitted: no decoder, a zero rate, a speed that is not positive and finite,
+    /// a streamed step above 16 source frames per output frame, or a Vorbis file with no frames or whose decode
+    /// thread cannot start.
+    ///
+    /// A Vorbis file is decoded on the `starter`'s thread: the call parses the headers here, then waits (the
+    /// update thread, never the mixer) until the decoder has queued about 0.34 s of audio or the whole clip.
+    pub fn start(
+        self,
+        starter: &mut VoiceStarter,
+        ctl: Arc<VoiceCtl>,
+        speed: f32,
+    ) -> Option<BusVoice> {
+        #[cfg(not(feature = "vorbis"))]
+        let _ = &starter;
         if let Some(live) = self.live {
-            let rate = live.0.rate;
-            let voice = BusVoice {
+            let step = playback_step(live.state.rate, speed, true)?;
+            return Some(BusVoice {
                 ctl,
-                src: Src::Live(LiveSrc::new(live.0, speed)),
+                src: Src::Live(LiveSrc {
+                    q: QueuedSrc::new(live.rx, step),
+                    state: live.state,
+                }),
                 channels: 2,
-                step: rate as f64 * speed as f64,
+                step,
                 looped: false,
                 ears: None,
                 gain: None,
-            };
-            return Some((voice, None));
+            });
         }
-        let mut spare = None;
-        let (src, channels, rate) = match self.pcm {
-            Some(p) => (
-                Src::Pcm {
-                    samples: p.samples,
-                    at: 0.0,
-                },
-                p.channels,
-                p.rate,
-            ),
+        let (src, channels, step) = match self.pcm {
+            Some(p) => {
+                let step = playback_step(p.rate, speed, false)?;
+                (
+                    Src::Pcm {
+                        samples: p.samples,
+                        at: 0.0,
+                    },
+                    p.channels,
+                    step,
+                )
+            }
             None => {
                 let dec = self.file.decoder()?;
                 let (channels, rate) = (dec.channels(), dec.rate());
-                if self.looped {
-                    spare = Some(Arc::new(Spare {
-                        slot: Mutex::new(Some(self.file.decoder()?)),
-                        fresh: AtomicBool::new(true),
-                        file: self.file,
-                    }));
+                let step = playback_step(rate, speed, true)?;
+                #[cfg(feature = "vorbis")]
+                if !dec.is_wav() {
+                    let (rx, state) = starter.start_vorbis(dec, self.looped)?;
+                    return Some(BusVoice {
+                        ctl,
+                        src: Src::Vorbis(vorbis::VorbisSrc {
+                            q: QueuedSrc::new(rx, step),
+                            state,
+                        }),
+                        channels: 2,
+                        step,
+                        looped: false,
+                        ears: self.ears,
+                        gain: None,
+                    });
                 }
                 (
                     Src::Stream(Box::new(Stream {
                         dec,
-                        spare: spare.clone(),
-                        buf: Vec::with_capacity(stage_cap(rate, speed)),
+                        buf: Vec::with_capacity(stage_cap(step)),
                         pos: 0.0,
                         eof: false,
                     })),
                     channels,
-                    rate,
+                    step,
                 )
             }
         };
-        let voice = BusVoice {
+        Some(BusVoice {
             ctl,
             src,
             channels: channels.max(1) as usize,
-            step: rate as f64 * speed as f64,
+            step,
             looped: self.looped,
             ears: self.ears,
             gain: None,
-        };
-        Some((voice, spare))
+        })
     }
 }
 
-/// A looped stream's decoder for its next pass: built on the update thread (`Spare::refill`), never on the audio
-/// thread, and swapped in by the mixer at the loop's seam. After the swap the slot holds the spent decoder until the
-/// refill drops it.
-pub struct Spare {
-    file: SoundFile,
-    slot: Mutex<Option<Decoder>>,
-    /// The slot holds an unused decoder.
-    fresh: AtomicBool,
+/// The control side's handle on a bus's Vorbis decode thread; keep one per bus alive across device switches (the
+/// thread starts with the first Vorbis voice and joins when the starter drops). Drop the output ([`Playback`])
+/// first: voices already queued then simply play out the frames the thread had decoded. A starter with no Vorbis
+/// voice has no thread (and builds without the `vorbis` feature have none at all).
+pub struct VoiceStarter {
+    #[cfg(feature = "vorbis")]
+    worker: Option<vorbis::Worker>,
 }
 
-impl Spare {
-    /// Builds a fresh next-pass decoder if the mixer used the last one (off the audio thread; the spent one is
-    /// dropped here).
-    pub fn refill(&self) {
-        if self.fresh.load(Ordering::Acquire) {
-            return;
+impl VoiceStarter {
+    pub const fn new() -> Self {
+        VoiceStarter {
+            #[cfg(feature = "vorbis")]
+            worker: None,
         }
-        let Some(dec) = self.file.decoder() else {
-            return;
-        };
-        let mut slot = self.slot.lock();
-        *slot = Some(dec);
-        self.fresh.store(true, Ordering::Release);
+    }
+
+    #[cfg(feature = "vorbis")]
+    fn start_vorbis(
+        &mut self,
+        dec: Decoder,
+        looped: bool,
+    ) -> Option<(Rx<[f32; 2]>, Arc<vorbis::StreamState>)> {
+        vorbis::start(&mut self.worker, dec, looped)
+    }
+}
+
+impl Default for VoiceStarter {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -224,8 +274,8 @@ impl VoiceCtl {
 pub const BLOCK: usize = 256;
 
 /// The mixer: every voice summed in blocks of [`BLOCK`] frames into one endless stereo span at the device's
-/// rate ([`OUT_HZ`]). Shared behind a mutex so a device switch keeps the voices. The audio thread never allocates or
-/// frees: new voices arrive through `inbox`, finished ones leave through `grave` to be dropped by the update thread.
+/// rate ([`OUT_HZ`]). Owned by the [`Pump`] of a [`Playback`], so a device switch keeps the voices. The audio thread
+/// never allocates or frees: new voices arrive through `inbox`, finished ones leave through `grave` to be dropped by the update thread.
 pub struct BusState {
     inbox: Rx<BusVoice>,
     grave: Tx<BusVoice>,
@@ -257,9 +307,8 @@ impl BusState {
         } = self;
         // The voice list never grows past its capacity; the rest waits in the inbox.
         while voices.len() < *cap
-            && let Some(mut v) = inbox.pop()
+            && let Some(v) = inbox.pop()
         {
-            v.step /= OUT_HZ as f64;
             voices.push(v);
         }
         out.fill(0.0);
@@ -280,16 +329,16 @@ impl BusState {
     }
 }
 
-/// The output callback's side of the mixer: one [`BLOCK`]-frame span at a time out of the shared [`BusState`],
-/// written to the stereo stream.
+/// The output callback's side of the mixer: one [`BLOCK`]-frame span at a time out of its [`BusState`], written to
+/// the stereo stream.
 pub struct Pump {
-    state: Arc<Mutex<BusState>>,
+    state: BusState,
     out: Box<[f32]>,
     at: usize,
 }
 
 impl Pump {
-    pub fn new(state: Arc<Mutex<BusState>>) -> Pump {
+    pub fn new(state: BusState) -> Pump {
         Pump {
             state,
             out: vec![0.0; BLOCK * 2].into_boxed_slice(),
@@ -301,15 +350,14 @@ impl Pump {
         let mut done = 0;
         while done < out.len() {
             if self.at == self.out.len() {
-                let mut s = self.state.lock();
-                s.mix_block();
+                self.state.mix_block();
                 if out.len() - done >= BLOCK * 2 {
                     // A whole block goes straight to the device's buffer.
-                    simd::clamp_into(&s.out, &mut out[done..done + BLOCK * 2]);
+                    simd::clamp_into(&self.state.out, &mut out[done..done + BLOCK * 2]);
                     done += BLOCK * 2;
                     continue;
                 }
-                simd::clamp_into(&s.out, &mut self.out);
+                simd::clamp_into(&self.state.out, &mut self.out);
                 self.at = 0;
             }
             let n = (out.len() - done).min(self.out.len() - self.at);
@@ -320,13 +368,69 @@ impl Pump {
     }
 }
 
+/// A [`Pump`] at a stable address: the active output's callback is its only user.
+struct PumpSlot(UnsafeCell<Pump>);
+
+/// The output callback's pointer to the [`PumpSlot`] of its [`Playback`].
+struct PumpCallback(NonNull<PumpSlot>);
+
+// SAFETY: the callback is moved to the audio thread, which is the only code that touches the slot while the
+// output exists; `Playback` stops (and so quiesces) the output before touching or freeing the slot. Not `Sync`.
+unsafe impl Send for PumpCallback {}
+
+impl PumpCallback {
+    fn fill(&mut self, out: &mut [f32]) {
+        // SAFETY: the slot outlives the output (`Playback::drop` / `stop` drop the output first), and this is the
+        // only live callback, so this is the only `&mut Pump`.
+        unsafe { (*(*self.0.as_ptr()).0.get()).fill(out) }
+    }
+}
+
+/// The mixer's output: owns the [`Pump`] (and with it the voices) and at most one running output stream on it. A
+/// device switch ([`Playback::set_device`]) stops the old stream first, so two callbacks never overlap, and the
+/// voices and any buffered samples carry over. Samples already handed to the hardware (or consumed by a failed
+/// device's startup) are not regenerated.
+pub struct Playback {
+    output: Option<output::Output>,
+    pump: Box<PumpSlot>,
+}
+
+impl Playback {
+    /// Idle: no stream until [`Playback::set_device`].
+    pub fn new(state: BusState) -> Playback {
+        Playback {
+            output: None,
+            pump: Box::new(PumpSlot(UnsafeCell::new(Pump::new(state)))),
+        }
+    }
+
+    /// Plays on `device` (None = the system default), replacing any running stream. False (and idle, voices kept)
+    /// when no backend could open the device.
+    pub fn set_device(&mut self, app_name: &CStr, device: Option<&str>) -> bool {
+        self.stop();
+        let mut callback = PumpCallback(NonNull::from(&*self.pump));
+        self.output = output::open(app_name, device, Box::new(move |out| callback.fill(out)));
+        self.output.is_some()
+    }
+
+    /// Stops the stream; the callback is not running afterwards.
+    pub fn stop(&mut self) {
+        self.output = None;
+    }
+}
+
+impl Drop for Playback {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 pub struct BusVoice {
     ctl: Arc<VoiceCtl>,
     src: Src,
     /// The file's channels; a mono file feeds both sides, a wider one its first two.
     channels: usize,
-    /// File frames per output frame: the file's rate × speed / the mixer's (file frames per second while the voice
-    /// waits in the inbox: [`BusState::mix_block`] divides by [`OUT_HZ`] when it takes the voice).
+    /// File frames per output frame: the file's rate × speed / the mixer's ([`playback_step`]).
     step: f64,
     looped: bool,
     ears: Option<EarGains>,
@@ -342,6 +446,8 @@ enum Src {
     },
     Stream(Box<Stream>),
     Live(LiveSrc),
+    #[cfg(feature = "vorbis")]
+    Vorbis(vorbis::VorbisSrc),
 }
 
 impl BusVoice {
@@ -380,51 +486,88 @@ impl BusVoice {
             ),
             Src::Stream(s) => s.mix(self.step, self.looped, out, ramp),
             Src::Live(l) => l.mix(self.step, out, ramp),
+            #[cfg(feature = "vorbis")]
+            Src::Vorbis(v) => v.mix(self.step, out, ramp),
         }
     }
 }
 
-/// Interleaved stereo samples the game pushes while a voice plays them (e.g. a video's soundtrack, decoded as the
-/// file is read): a live voice. The voice ends once [`LiveAudio::close`] was called and the queue ran dry; an
-/// empty queue before that is silence that holds the position. [`LiveAudio::played`] is the clock a video follows:
-/// it only advances while the voice is mixed, so pausing the voice stops it.
-#[derive(Clone)]
-pub struct LiveAudio(Arc<Live>);
+/// Frames the live queue holds.
+const LIVE_FRAMES: usize = 16_384;
 
-struct Live {
-    queue: Mutex<alloc::collections::VecDeque<f32>>,
+/// The producer's end of a live voice: interleaved stereo samples the game pushes while the voice ([`LiveInput`],
+/// through [`Voice3d::live`]) plays them (e.g. a video's soundtrack, decoded as the file is read). The voice ends
+/// once [`LiveAudio::close`] was called (or this end dropped) and the queue ran dry; an empty queue before that is
+/// silence that holds the position. [`LiveAudio::played`] is the clock a video follows: it only advances while the
+/// voice is mixed, so pausing the voice stops it.
+pub struct LiveAudio {
+    tx: Tx<[f32; 2]>,
+    state: Arc<LiveState>,
+}
+
+/// The mixer's end of a live voice ([`Voice3d::live`]).
+pub struct LiveInput {
+    rx: Rx<[f32; 2]>,
+    state: Arc<LiveState>,
+}
+
+struct LiveState {
     closed: AtomicBool,
     /// Frames taken from the queue.
-    pulled: core::sync::atomic::AtomicU64,
+    pulled: AtomicU64,
     rate: u32,
 }
 
 impl LiveAudio {
-    pub fn new(rate: u32) -> Self {
-        LiveAudio(Arc::new(Live {
-            queue: Mutex::new(Default::default()),
+    /// A queue of [`LIVE_FRAMES`] frames for a source at `rate` Hz (a zero rate cannot be played).
+    pub fn new(rate: u32) -> (LiveAudio, LiveInput) {
+        let (tx, rx) = channel(LIVE_FRAMES);
+        let state = Arc::new(LiveState {
             closed: AtomicBool::new(false),
-            pulled: Default::default(),
+            pulled: AtomicU64::new(0),
             rate,
-        }))
+        });
+        (
+            LiveAudio {
+                tx,
+                state: state.clone(),
+            },
+            LiveInput { rx, state },
+        )
     }
 
-    pub fn push(&self, samples: &[f32]) {
-        self.0.queue.lock().extend(samples);
+    /// Queues as many whole frames of interleaved `samples` as fit and returns how many frames it took (the caller
+    /// keeps the suffix from sample `2 * taken` and retries later); nothing once closed.
+    pub fn push(&mut self, samples: &[f32]) -> usize {
+        if self.state.closed.load(Ordering::Relaxed) {
+            return 0;
+        }
+        self.tx.push_stereo(samples)
     }
 
-    pub fn close(&self) {
-        self.0.closed.store(true, Ordering::Release);
+    /// No more samples: the voice ends when the queue is drained.
+    pub fn close(&mut self) {
+        self.state.closed.store(true, Ordering::Release);
     }
 
     pub fn played(&self) -> f32 {
-        self.0.pulled.load(Ordering::Relaxed) as f32 / self.0.rate as f32
+        if self.state.rate == 0 {
+            return 0.0;
+        }
+        self.state.pulled.load(Ordering::Relaxed) as f32 / self.state.rate as f32
     }
 }
 
-/// A [`LiveAudio`] voice: the queue's frames staged in `buf` and interpolated like a file in memory.
-pub struct LiveSrc {
-    live: Arc<Live>,
+impl Drop for LiveAudio {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+/// A queue's frames staged in `buf` and interpolated like a file in memory: the mixing half shared by live and
+/// Vorbis voices.
+struct QueuedSrc {
+    rx: Rx<[f32; 2]>,
     /// Interleaved stereo frames taken from the queue and not yet passed; `pos` is the position in them.
     buf: Vec<f32>,
     pos: f64,
@@ -432,60 +575,50 @@ pub struct LiveSrc {
     eof: bool,
 }
 
-impl LiveSrc {
-    fn new(live: Arc<Live>, speed: f32) -> Self {
-        LiveSrc {
-            buf: Vec::with_capacity(stage_cap(live.rate, speed)),
-            live,
+impl QueuedSrc {
+    fn new(rx: Rx<[f32; 2]>, step: f64) -> Self {
+        QueuedSrc {
+            rx,
+            buf: Vec::with_capacity(stage_cap(step)),
             pos: 0.0,
             eof: false,
         }
     }
 
-    /// The queue is locked once per block. Frames the queue cannot give yet stall the voice (silence for the rest
-    /// of the block, the position held); frames are never skipped.
-    fn mix(&mut self, step: f64, out: &mut [f32], ramp: Ramp) -> bool {
-        let live = &*self.live;
+    /// Mixes one block. `closed` is the producer's end flag, read (Acquire) before this call so that everything
+    /// pushed before it is in the queue. Frames the queue cannot give yet stall the voice (silence for the rest of
+    /// the block, the position held); frames are never skipped. Returns whether the voice goes on and the source
+    /// frames passed (consumed).
+    fn mix(&mut self, closed: bool, step: f64, out: &mut [f32], ramp: Ramp) -> (bool, usize) {
         let n = out.len() / 2;
         // The block reads frames up to floor(pos + n step) + 1.
         let need = (self.pos + n as f64 * step) as usize + 2;
         if !self.eof {
-            // Read before the queue: everything pushed before `close` is then in it.
-            let closed = live.closed.load(Ordering::Acquire);
-            let mut q = live.queue.lock();
             let have = self.buf.len() / 2;
-            let take = (q.len() / 2).min(need.saturating_sub(have)) * 2;
-            if take > 0 {
-                let (a, b) = q.as_slices();
-                let first = take.min(a.len());
-                self.buf.extend_from_slice(&a[..first]);
-                self.buf.extend_from_slice(&b[..take - first]);
-                q.drain(..take);
-            }
-            // A lone sample (the decoder pushes whole frames) is dropped at the end.
-            if closed && q.len() < 2 {
-                q.clear();
+            self.rx
+                .append_stereo(&mut self.buf, need.saturating_sub(have));
+            if closed && self.rx.is_empty() {
                 self.eof = true;
             }
         }
         let frames = self.buf.len() / 2;
         let alive = if self.eof {
-            interp(
-                &self.buf,
-                2,
-                frames,
-                &mut self.pos,
-                step,
-                false,
-                true,
-                out,
-                ramp,
-            )
+            // A cursor left beyond the end by an underrun (large steps) means the voice is over.
+            self.pos < frames as f64
+                && interp(
+                    &self.buf,
+                    2,
+                    frames,
+                    &mut self.pos,
+                    step,
+                    false,
+                    true,
+                    out,
+                    ramp,
+                )
         } else {
             // Output frames whose two taps are both there.
-            let ready = (frames.saturating_sub(1) as f64 - self.pos) / step;
-            let whole = ready as usize;
-            let m = (whole + (ready > whole as f64) as usize).min(n);
+            let m = span(frames.saturating_sub(1), self.pos, step, n);
             m == 0
                 || interp(
                     &self.buf,
@@ -504,11 +637,27 @@ impl LiveSrc {
         } else {
             frames
         };
-        live.pulled.fetch_add(passed as u64, Ordering::Relaxed);
         if alive {
             self.buf.drain(..2 * passed);
             self.pos -= passed as f64;
         }
+        (alive, passed)
+    }
+}
+
+/// A [`LiveInput`] voice.
+struct LiveSrc {
+    q: QueuedSrc,
+    state: Arc<LiveState>,
+}
+
+impl LiveSrc {
+    fn mix(&mut self, step: f64, out: &mut [f32], ramp: Ramp) -> bool {
+        let closed = self.state.closed.load(Ordering::Acquire);
+        let (alive, passed) = self.q.mix(closed, step, out, ramp);
+        self.state
+            .pulled
+            .fetch_add(passed as u64, Ordering::Relaxed);
         alive
     }
 }
@@ -520,11 +669,58 @@ struct Ramp {
     step: [f32; 2],
 }
 
+/// How many output frames, at most `max`, read positions `pos + k * step` (k = 0, 1, ..) below `limit` (a frame
+/// count), by the very expression the scalar loops index with, so a span counted here is in range when indexed
+/// with `pos + k as f64 * step`. Rounding may only undercount (the next span takes the frame).
+#[inline]
+fn span(limit: usize, pos: f64, step: f64, max: usize) -> usize {
+    let lim = limit as f64;
+    if pos >= lim {
+        return 0;
+    }
+    let mut n = (anvil_platform::math::Float::ceil((lim - pos) / step) as usize).min(max);
+    while n > 0 && pos + (n - 1) as f64 * step >= lim {
+        n -= 1;
+    }
+    n
+}
+
+/// What to do at the end of a span.
+enum Seam {
+    Go,
+    /// A file that does not loop ended.
+    End,
+    /// The cursor passed the frames of a span the caller said is in range: stop and report it.
+    Stop,
+}
+
+#[inline]
+fn seam(pos: &mut f64, len: f64, looped: bool, ends: bool) -> Seam {
+    if *pos < len {
+        return Seam::Go;
+    }
+    if looped {
+        *pos -= len;
+        if *pos >= len {
+            *pos %= len;
+        }
+        Seam::Go
+    } else if ends {
+        Seam::End
+    } else {
+        Seam::Stop
+    }
+}
+
 /// Adds frames of `s` (`frames` of `channels` interleaved samples; a mono file feeds both sides, a wider one its
 /// first two) to `out` from frame position `at`, `step` frames per output frame, linearly interpolated, the gains
 /// ramping; false once a file that does not loop ended (`ends`; the caller of a file that goes on, and whose
-/// frames are all in range, passes false). The unrolled chunks (`simd`) take the stretches where
-/// both taps of 8 frames are inside the file; the end and the loop seam go through the scalar frame below.
+/// frames are all in range, passes false, and gets the advanced cursor back even if it passed `frames`).
+///
+/// The output is cut into counted spans ([`span`]) so no frame tests for the end: whole-frame steps read each
+/// frame once (the last frame needs no second tap); otherwise the interior (both taps inside, the unrolled
+/// kernels (`simd`) for its whole groups of 8 frames, a counted scalar tail) and then the frames of the last
+/// source frame, which look at the seam (frame 0 of a loop, else the last frame itself).
 fn interp(
     s: &[f32],
     channels: usize,
@@ -541,69 +737,122 @@ fn interp(
     }
     debug_assert!(s.len() >= frames * channels);
     let len = frames as f64;
+    let total = out.len() / 2;
     let [mut gl, mut gr] = ramp.gain;
     let [dl, dr] = ramp.step;
     let mut pos = *at;
     let mut f = 0;
-    while f < out.len() {
-        let room = (out.len() - f) / 16;
-        // Frames k < x have floor(pos + k step) + 1 inside the file.
-        let safe = (((frames - 1) as f64 - pos) / step) as usize;
-        let chunks = room.min(safe / 8);
-        if chunks > 0 {
-            simd::interp(
-                s,
-                channels,
-                pos,
-                step,
-                chunks,
-                &mut out[f..],
-                gl,
-                gr,
-                dl,
-                dr,
-            );
-            let n = (chunks * 8) as f32;
-            gl += dl * n;
-            gr += dr * n;
-            pos += step * (chunks * 8) as f64;
-            f += 16 * chunks;
+    let unit = step == 1.0 && pos == (pos as u64) as f64;
+    // One output frame from `a` / `b`: the first two channels, a mono file on both sides.
+    let put = |out: &mut [f32], f: usize, a: usize, b: usize, t: f32, gl: f32, gr: f32| {
+        let (la, lb) = (s[a], s[b]);
+        let l = la + (lb - la) * t;
+        let r = if channels > 1 {
+            let (ra, rb) = (s[a + 1], s[b + 1]);
+            ra + (rb - ra) * t
         } else {
+            l
+        };
+        out[2 * f] += l * gl;
+        out[2 * f + 1] += r * gr;
+    };
+    loop {
+        match seam(&mut pos, len, looped, ends) {
+            Seam::Go => {}
+            Seam::End => return false,
+            Seam::Stop => break,
+        }
+        if f >= total {
+            break;
+        }
+        let rem = total - f;
+        if unit {
+            // Frames i.. of the file, one per output frame.
             let i = pos as usize;
-            let t = (pos - i as f64) as f32;
-            let j = if i + 1 < frames {
-                i + 1
-            } else if looped {
-                0
-            } else {
-                i
-            };
-            let (a, b) = (i * channels, j * channels);
-            let (la, lb) = (s[a], s[b]);
-            let l = la + (lb - la) * t;
-            let r = if channels > 1 {
-                let (ra, rb) = (s[a + 1], s[b + 1]);
-                ra + (rb - ra) * t
-            } else {
-                l
-            };
+            let n = rem.min(frames - i);
+            let chunks = n / 8;
+            if chunks > 0 {
+                simd::interp(
+                    s,
+                    channels,
+                    pos,
+                    step,
+                    chunks,
+                    &mut out[2 * f..],
+                    gl,
+                    gr,
+                    dl,
+                    dr,
+                );
+                let k = (8 * chunks) as f32;
+                gl += dl * k;
+                gr += dr * k;
+            }
+            for k in 8 * chunks..n {
+                let a = (i + k) * channels;
+                gl += dl;
+                gr += dr;
+                put(out, f + k, a, a, 0.0, gl, gr);
+            }
+            f += n;
+            pos += n as f64;
+            continue;
+        }
+        // Interior: both taps inside the file.
+        let n = span(frames - 1, pos, step, rem);
+        if n > 0 {
+            let mut chunks = span(frames.saturating_sub(2), pos, step, n) / 8;
+            if chunks > 0 && simd::last_lane(pos, step, chunks) >= f64::from(i32::MAX) {
+                chunks = 0;
+            }
+            // One frame of margin keeps the kernels' own rounding from reaching the second tap's end.
+            while chunks > 0 && simd::last_lane(pos, step, chunks) >= (frames - 2) as f64 {
+                chunks -= 1;
+            }
+            if chunks > 0 {
+                simd::interp(
+                    s,
+                    channels,
+                    pos,
+                    step,
+                    chunks,
+                    &mut out[2 * f..],
+                    gl,
+                    gr,
+                    dl,
+                    dr,
+                );
+                let k = (8 * chunks) as f32;
+                gl += dl * k;
+                gr += dr * k;
+            }
+            for k in 8 * chunks..n {
+                let p = pos + k as f64 * step;
+                let i = p as usize;
+                let t = (p - i as f64) as f32;
+                gl += dl;
+                gr += dr;
+                put(out, f + k, i * channels, (i + 1) * channels, t, gl, gr);
+            }
+            f += n;
+            pos += n as f64 * step;
+            continue;
+        }
+        // The last source frame: its second tap is the seam.
+        let n = span(frames, pos, step, rem);
+        debug_assert!(n > 0);
+        let j = if looped { 0 } else { frames - 1 };
+        for k in 0..n {
+            let p = pos + k as f64 * step;
+            let i = p as usize;
+            let t = (p - i as f64) as f32;
             gl += dl;
             gr += dr;
-            out[f] += l * gl;
-            out[f + 1] += r * gr;
-            f += 2;
-            pos += step;
+            let b = if i + 1 < frames { i + 1 } else { j } * channels;
+            put(out, f + k, i * channels, b, t, gl, gr);
         }
-        if pos >= len {
-            if looped {
-                pos -= len;
-                if pos >= len {
-                    pos %= len;
-                }
-            } else if ends {
-                return false;
-            }
-        }
+        f += n;
+        pos += n as f64 * step;
     }
     *at = pos;
     true
@@ -632,11 +881,10 @@ fn mix_pcm(
     )
 }
 
-/// A file decoded while it plays (`.ogg`, big WAVs): decoded stereo frames staged in `buf` a block ahead and
-/// interpolated like a file in memory.
+/// A WAV decoded while it plays (big ones): decoded stereo frames staged in `buf` a block ahead and interpolated
+/// like a file in memory.
 struct Stream {
     dec: Decoder,
-    spare: Option<Arc<Spare>>,
     /// Interleaved stereo frames decoded and not yet passed (the file's first two channels; a mono one on both);
     /// `pos` is the position in them.
     buf: Vec<f32>,
@@ -646,8 +894,8 @@ struct Stream {
 }
 
 impl Stream {
-    /// Decodes until `buf` holds `need` frames. A looped stream at its end swaps in the [`Spare`] decoder and goes
-    /// on from the start; silence while the spare is not ready yet. A stream that does not loop ends.
+    /// Decodes until `buf` holds `need` frames. A looped stream at its end rewinds its WAV and goes on from the
+    /// start, as often as the block needs; a stream that does not loop ends.
     fn fill(&mut self, looped: bool, need: usize) {
         while self.buf.len() < 2 * need {
             let at = self.buf.len();
@@ -662,23 +910,8 @@ impl Stream {
                 self.eof = true;
                 break;
             }
-            let swapped = self.spare.as_ref().is_some_and(|sp| {
-                if !sp.fresh.load(Ordering::Acquire) {
-                    return false;
-                }
-                let Some(mut slot) = sp.slot.try_lock() else {
-                    return false;
-                };
-                let Some(d) = slot.as_mut() else {
-                    return false;
-                };
-                core::mem::swap(&mut self.dec, d);
-                sp.fresh.store(false, Ordering::Release);
-                true
-            });
-            if !swapped {
-                self.buf.resize(2 * need, 0.0);
-            }
+            // A parsed WAV holds at least one whole frame, so every pass makes progress.
+            self.dec.rewind_wav();
         }
     }
 
@@ -711,21 +944,5 @@ impl Stream {
     }
 }
 
-/// An output on `device` (None = the system default) mixing from `state`.
-pub fn open_output(
-    app_name: &CStr,
-    device: Option<&str>,
-    state: &Arc<Mutex<BusState>>,
-) -> Option<output::Output> {
-    let mut pump = Pump::new(state.clone());
-    output::open(app_name, device, Box::new(move |out| pump.fill(out)))
-}
-
 #[cfg(test)]
 mod tests;
-
-/// The largest staging a block asks for: twice the source frames one [`BLOCK`] consumes at `speed`.
-fn stage_cap(rate: u32, speed: f32) -> usize {
-    let frames = BLOCK as f64 * rate as f64 * speed as f64 / OUT_HZ as f64;
-    2 * (anvil_platform::math::Float::ceil(frames) as usize + 4)
-}

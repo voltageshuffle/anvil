@@ -157,13 +157,11 @@ impl Image {
 
     /// A single-layer, single-level image over `data` (exactly `width × height` texels of `format`).
     pub fn new(width: u32, height: u32, format: TextureFormat, data: Vec<u8>) -> Self {
-        let mut image = Self::base(width, height, 1, 1, format);
-        assert_eq!(data.len(), image.byte_len(), "image data size");
-        image.data = Some(data);
-        image
+        Self::layered(width, height, 1, 1, format, data)
     }
 
-    /// An image over pre-laid-out `data` (layer-major, mips included).
+    /// An image over pre-laid-out `data` (layer-major, mips included). Panics unless `data` is exactly
+    /// [`checked_image_byte_len`] bytes.
     pub fn layered(
         width: u32,
         height: u32,
@@ -173,6 +171,7 @@ impl Image {
         data: Vec<u8>,
     ) -> Self {
         let mut image = Self::base(width, height, layers, mip_levels, format);
+        assert_eq!(data.len(), image.byte_len(), "image data size");
         image.data = Some(data);
         image
     }
@@ -181,9 +180,7 @@ impl Image {
     pub fn fill(width: u32, height: u32, layers: u32, format: TextureFormat, texel: &[u8]) -> Self {
         let mut image = Self::base(width, height, layers, 1, format);
         assert_eq!(texel.len(), texel_bytes(format), "image texel size");
-        let (block_w, block_h) = format.block_dimensions();
-        let blocks =
-            width.div_ceil(block_w) as usize * height.div_ceil(block_h) as usize * layers as usize;
+        let blocks = image.byte_len() / texel.len();
         // Zero (the common clear) is a calloc: no pass over the bytes, and untouched pages stay unmapped.
         image.data = Some(if texel.iter().all(|&b| b == 0) {
             alloc::vec![0; blocks * texel.len()]
@@ -213,11 +210,12 @@ impl Image {
         UVec2::new(self.width, self.height)
     }
 
-    /// Changes the size; CPU bytes, if any, are cut or zero-extended to fit.
+    /// Changes the size; CPU bytes, if any, are cut or zero-extended to fit. The new size must suit the image's
+    /// mip count.
     pub fn resize(&mut self, width: u32, height: u32) {
+        let len = layout_len(width, height, self.layers, self.mip_levels, self.format);
         self.width = width;
         self.height = height;
-        let len = self.byte_len();
         if let Some(data) = &mut self.data {
             data.resize(len, 0);
         }
@@ -225,17 +223,48 @@ impl Image {
 
     /// The bytes of every layer's full mip chain.
     pub fn byte_len(&self) -> usize {
-        let (block_w, block_h) = self.format.block_dimensions();
-        let block_bytes = texel_bytes(self.format);
-        let (mut w, mut h) = (self.width, self.height);
-        let mut chain = 0;
-        for _ in 0..self.mip_levels.max(1) {
-            chain += w.div_ceil(block_w) as usize * h.div_ceil(block_h) as usize * block_bytes;
-            w = (w / 2).max(1);
-            h = (h / 2).max(1);
-        }
-        chain * self.layers as usize
+        layout_len(
+            self.width,
+            self.height,
+            self.layers,
+            self.mip_levels,
+            self.format,
+        )
     }
+}
+
+fn layout_len(width: u32, height: u32, layers: u32, mips: u32, format: TextureFormat) -> usize {
+    checked_image_byte_len(width, height, layers, mips, format).expect("valid image layout")
+}
+
+/// The bytes of `layers` layers of a `mip_levels`-level chain (layer-major, each chain largest first, rows tightly
+/// packed by block), or `None` for a zero extent or layer count, a mip count outside `1..=` the full chain, or a
+/// size that overflows the uploader's `u32` row pitch or `usize`. Both the constructors and the gfx upload
+/// validate payloads against this.
+pub fn checked_image_byte_len(
+    width: u32,
+    height: u32,
+    layers: u32,
+    mip_levels: u32,
+    format: TextureFormat,
+) -> Option<usize> {
+    if width == 0 || height == 0 || layers == 0 {
+        return None;
+    }
+    if mip_levels == 0 || mip_levels > u32::BITS - width.max(height).leading_zeros() {
+        return None;
+    }
+    let (block_w, block_h) = format.block_dimensions();
+    let block_bytes = format.block_copy_size();
+    let (mut w, mut h) = (width, height);
+    let mut chain = 0usize;
+    for _ in 0..mip_levels {
+        let row_bytes = w.div_ceil(block_w).checked_mul(block_bytes)? as usize;
+        chain = chain.checked_add(row_bytes.checked_mul(h.div_ceil(block_h) as usize)?)?;
+        w = (w / 2).max(1);
+        h = (h / 2).max(1);
+    }
+    chain.checked_mul(layers as usize)
 }
 
 fn texel_bytes(format: TextureFormat) -> usize {

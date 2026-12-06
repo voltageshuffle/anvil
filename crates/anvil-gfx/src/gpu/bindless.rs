@@ -216,7 +216,7 @@ impl Bindless {
     }
 
     /// Gives `view` a slot in the array of `dimension` and writes its descriptor. `depth` views are read in
-    /// `DEPTH_READ_ONLY_OPTIMAL`, the layout of the `Sampled` state (see `barriers`).
+    /// `READ_ONLY_OPTIMAL`, the layout of the `Sampled` state (see `barriers`).
     pub(super) fn bind(
         &self,
         device: vk::Device,
@@ -243,7 +243,7 @@ impl Bindless {
         let mut image = vk::DescriptorImageInfo::default();
         image.image_view = view;
         image.image_layout = if depth {
-            vk::ImageLayout::DEPTH_READ_ONLY_OPTIMAL
+            vk::ImageLayout::READ_ONLY_OPTIMAL
         } else {
             vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL
         };

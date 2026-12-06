@@ -26,6 +26,9 @@ mod sys {
                 }
                 return;
             }
+            if n == 0 {
+                return;
+            }
             b = &b[n as usize..];
         }
     }

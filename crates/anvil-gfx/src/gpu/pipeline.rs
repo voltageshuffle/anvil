@@ -140,7 +140,7 @@ impl Device {
             desc.primitive,
         );
         RenderPipeline(Arc::new(RenderPipelineInner {
-            dev: self.clone(),
+            dev: Arc::clone(&self.0),
             pipeline,
         }))
     }

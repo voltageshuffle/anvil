@@ -69,7 +69,7 @@ macro_rules! float_suite {
     ($fails:ident, $t:ty, $tol:expr, $xs:expr) => {{
         // Correctly rounded (or exact) operations must match to the bit, including the sign of zero.
         unary!($fails, $t, 0.0, $xs; sqrt floor ceil round round_ties_even trunc fract);
-        // `powi` is exact too, below.
+        // `powi` is compared separately below, with tolerance.
         unary!($fails, $t, $tol, $xs; sin cos tan asin acos atan exp exp2 ln log2);
         binary!($fails, $t, $tol, $xs; atan2 hypot powf log);
         binary!($fails, $t, 0.0, $xs; rem_euclid div_euclid);
@@ -90,7 +90,13 @@ macro_rules! float_suite {
             }
             for &n in &[0, 1, -1, 2, 3, -3, 10, -10, 31, 63, -64, 127, 1023, -1074, 100_000, i32::MAX, i32::MIN] {
                 let (ours, theirs) = (Float::powi(x, n), x.powi(black_box(n)));
-                if !close(f64::from(ours), f64::from(theirs), $tol) {
+                // Rounding the reciprocal before squaring can amplify its error by |n|.
+                let tol = if n < 0 {
+                    ($tol as f64).max((f64::from(<$t>::EPSILON) * f64::from(n.unsigned_abs())).min(1e-6))
+                } else {
+                    $tol
+                };
+                if !close(f64::from(ours), f64::from(theirs), tol) {
                     $fails.push(format!("{}::powi({x}, {n}) = {ours} but std says {theirs}", stringify!($t)));
                 }
             }

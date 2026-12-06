@@ -52,6 +52,7 @@ enum Kind {
     Wav {
         bytes: Arc<[u8]>,
         encoding: Encoding,
+        start: usize,
         at: usize,
         end: usize,
     },
@@ -74,6 +75,7 @@ impl Decoder {
                 kind: Kind::Wav {
                     bytes: file.bytes.clone(),
                     encoding: w.encoding,
+                    start,
                     at: start,
                     end,
                 },
@@ -100,6 +102,10 @@ impl Decoder {
             comment: false,
             setup: None,
             window: PreviousWindowRight::new(),
+            pcm_end: None,
+            logical_end: false,
+            clean_end: false,
+            skip_headers: 0,
         };
         let mut headers = Vec::new();
         while reader.setup.is_none() {
@@ -119,6 +125,44 @@ impl Decoder {
                 at: 0,
             },
         })
+    }
+
+    /// Whether this decoder reads a WAV (which [`Decoder::rewind_wav`] can loop in place).
+    #[cfg(feature = "vorbis")]
+    pub(crate) fn is_wav(&self) -> bool {
+        #[cfg(feature = "wav")]
+        return matches!(self.kind, Kind::Wav { .. });
+        #[cfg(not(feature = "wav"))]
+        false
+    }
+
+    /// Back to the first frame of a WAV; the caller checked it is one.
+    #[cfg_attr(
+        not(feature = "vorbis"),
+        allow(irrefutable_let_patterns, reason = "a WAV is the only kind")
+    )]
+    pub(crate) fn rewind_wav(&mut self) {
+        #[cfg(feature = "wav")]
+        if let Kind::Wav { start, at, .. } = &mut self.kind {
+            *at = *start;
+            return;
+        }
+        unreachable!("rewind_wav on a non-WAV decoder");
+    }
+
+    /// Back to the start of an Ogg Vorbis file that ended cleanly (its end-of-stream packet), keeping the parsed
+    /// headers and every buffer. False for any other decoder or after damage / a truncated file.
+    #[cfg(feature = "vorbis")]
+    pub(crate) fn rewind_vorbis(&mut self) -> bool {
+        match &mut self.kind {
+            Kind::Ogg { reader, packet, at } if reader.clean_end => {
+                reader.rewind();
+                packet.clear();
+                *at = 0;
+                true
+            }
+            _ => false,
+        }
     }
 
     pub fn channels(&self) -> u16 {
@@ -147,6 +191,7 @@ impl Decoder {
                 encoding,
                 at,
                 end,
+                ..
             } => {
                 let w = encoding.width();
                 let frame = w * channels;
@@ -237,6 +282,7 @@ impl Iterator for Decoder {
                 encoding,
                 at,
                 end,
+                ..
             } => {
                 let w = encoding.width();
                 if *at >= *end {
@@ -289,14 +335,38 @@ struct OggReader {
     comment: bool,
     setup: Option<SetupHeader>,
     window: PreviousWindowRight,
+    /// The stream position (frames) the next audio packet starts at, once the first packet that produced frames
+    /// fixed it.
+    pcm_end: Option<i64>,
+    /// The selected stream's last packet was handled (or reading failed): no more frames, ever.
+    logical_end: bool,
+    /// `logical_end` came from the stream's end-of-stream packet, not from damage: the file may be rewound.
+    clean_end: bool,
+    /// Headers of the selected serial still to skip after a rewind.
+    skip_headers: u8,
 }
 
 #[cfg(feature = "vorbis")]
 impl OggReader {
+    /// Skips the headers again and starts the first packet's timing over; the demuxer and window restart.
+    fn rewind(&mut self) {
+        self.demux.reset();
+        self.pos = 0;
+        self.eof = false;
+        self.pcm_end = None;
+        self.logical_end = false;
+        self.clean_end = false;
+        self.skip_headers = 3;
+        self.window.reset();
+    }
+
     /// Handles the next packet into `out`: its samples for an audio packet (none for a header or the first
     /// audio packet), `None` at the end of the stream or on a broken header.
     fn step(&mut self, out: &mut Vec<f32>) -> Option<()> {
         out.clear();
+        if self.logical_end {
+            return None;
+        }
         loop {
             let Some((serial, packet_out)) = self.demux.next_packet() else {
                 if self.pos < self.bytes.len() {
@@ -319,10 +389,15 @@ impl OggReader {
                 continue;
             };
             let bytes = p.packet;
+            let (granule, eos) = (p.granulepos, p.eos());
             if self.serial.is_none() && p.bos() && bytes.starts_with(b"\x01vorbis") {
                 self.serial = Some(serial);
             }
             if self.serial != Some(serial) {
+                continue;
+            }
+            if self.skip_headers > 0 {
+                self.skip_headers -= 1;
                 continue;
             }
             let Some(ident) = &self.ident else {
@@ -340,17 +415,61 @@ impl OggReader {
                 return Some(());
             };
             if bytes.is_empty() {
+                if eos {
+                    self.logical_end = true;
+                    self.clean_end = true;
+                    return Some(());
+                }
                 continue;
             }
             // A damaged packet ends the stream, like the end of the file.
             read_audio_packet(ident, setup, bytes, &mut self.window, out).ok()?;
+            let channels = ident.audio_channels as usize;
+            let mut frames = out.len() / channels;
+            if frames == 0 && !eos {
+                // Only primed the overlap: no position yet.
+                return Some(());
+            }
+            if self.pcm_end.is_none() && !eos && granule >= 0 {
+                // The first packet that produced frames: its granule fixes the stream's start. A negative
+                // start discards that many leading frames.
+                let start = granule.saturating_sub(frames as i64);
+                if start < 0 {
+                    let cut = (start.unsigned_abs() as usize).min(frames);
+                    out.drain(..cut * channels);
+                    frames -= cut;
+                }
+                let _ = frames;
+                self.pcm_end = Some(granule);
+            } else {
+                let pos = self.pcm_end.unwrap_or(0);
+                if eos {
+                    if granule >= 0 {
+                        let keep = (granule.saturating_sub(pos).max(0) as usize).min(frames);
+                        out.truncate(keep * channels);
+                    }
+                } else {
+                    let nominal = pos.saturating_add(frames as i64);
+                    self.pcm_end = Some(if granule >= 0 { granule } else { nominal });
+                }
+            }
+            if eos {
+                self.logical_end = true;
+                self.clean_end = true;
+            }
             return Some(());
         }
     }
 
+    /// The next non-empty packet of samples; `None` at the end, which also latches (a damaged or truncated file
+    /// does not resume on a later read).
     fn next_samples(&mut self, out: &mut Vec<f32>) -> Option<()> {
         loop {
-            self.step(out)?;
+            if self.step(out).is_none() {
+                self.logical_end = true;
+                out.clear();
+                return None;
+            }
             if !out.is_empty() {
                 return Some(());
             }

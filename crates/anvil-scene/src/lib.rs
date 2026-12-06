@@ -31,7 +31,7 @@ use anvil_ecs::schedule::IntoScheduleConfigs;
 
 use crate::assets::{AssetApp, AssetFlushSystems, Tracking};
 use crate::image::Image;
-use crate::mesh::Mesh;
+use crate::mesh::{Mesh, MeshAabbs};
 use crate::skin::SkinnedMeshInverseBindposes;
 use crate::transform::TransformSystems;
 use crate::visibility::VisibilitySystems;
@@ -59,7 +59,8 @@ impl Plugin for ScenePlugin {
         };
         app.init_assets_tracked::<Mesh>(Tracking::All)
             .init_assets_tracked::<Image>(Tracking::All)
-            .init_assets::<SkinnedMeshInverseBindposes>()
+            .init_assets_tracked::<SkinnedMeshInverseBindposes>(Tracking::All)
+            .init_resource::<MeshAabbs>()
             .configure_sets(
                 PostUpdate,
                 (UpdateFrusta, VisibilityPropagate)
@@ -78,7 +79,11 @@ impl Plugin for ScenePlugin {
                 PostUpdate,
                 (
                     camera::update_frusta.in_set(UpdateFrusta),
-                    (visibility::calculate_bounds, skin::update_skinned_bounds)
+                    (
+                        mesh::refresh_mesh_aabbs,
+                        visibility::calculate_bounds,
+                        skin::update_skinned_bounds,
+                    )
                         .chain()
                         .in_set(CalculateBounds),
                     visibility::propagate_visibility.in_set(VisibilityPropagate),

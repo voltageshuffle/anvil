@@ -7,7 +7,7 @@ use core::sync::atomic::AtomicBool;
 
 use anvil_vk as vk;
 
-use super::device::{Dead, Device};
+use super::device::{Dead, DeviceInner};
 use super::memory::Allocation;
 use super::types::{
     BufferAddress, BufferUsages, Extent3d, TextureFormat, TextureUsages, TextureViewDescriptor,
@@ -31,7 +31,7 @@ identity_eq!(Buffer, Texture, TextureView, RenderPipeline);
 pub struct Buffer(pub(super) Arc<BufferInner>);
 
 pub(super) struct BufferInner {
-    pub(super) dev: Device,
+    pub(super) dev: Arc<DeviceInner>,
     pub(super) raw: vk::Buffer,
     pub(super) alloc: Allocation,
     pub(super) size: BufferAddress,
@@ -41,7 +41,7 @@ pub(super) struct BufferInner {
 
 impl Drop for BufferInner {
     fn drop(&mut self) {
-        self.dev.0.bury(Dead::Buffer {
+        self.dev.bury(Dead::Buffer {
             buffer: self.raw,
             alloc: self.alloc,
         });
@@ -91,11 +91,22 @@ pub struct BufferRange {
     pub(super) offset: BufferAddress,
 }
 
+impl BufferRange {
+    /// The range starting `bytes` further into the same buffer.
+    #[cfg(feature = "ui")]
+    pub(crate) fn at(self, bytes: BufferAddress) -> Self {
+        Self {
+            raw: self.raw,
+            offset: self.offset + bytes,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Texture(pub(super) Arc<TextureInner>);
 
 pub(super) struct TextureInner {
-    pub(super) dev: Device,
+    pub(super) dev: Arc<DeviceInner>,
     pub(super) raw: vk::Image,
     pub(super) alloc: Option<Allocation>,
     pub(super) state: u32,
@@ -112,7 +123,7 @@ pub(super) struct TextureInner {
 impl Drop for TextureInner {
     fn drop(&mut self) {
         if let Some(alloc) = self.alloc {
-            self.dev.0.bury(Dead::Image {
+            self.dev.bury(Dead::Image {
                 image: self.raw,
                 alloc,
                 state: self.state,
@@ -122,6 +133,12 @@ impl Drop for TextureInner {
 }
 
 impl Texture {
+    /// Written only by the upload path and outside the state tracker (made with data).
+    #[cfg(feature = "ui")]
+    pub(crate) fn is_uploaded(&self) -> bool {
+        self.0.uploaded
+    }
+
     pub fn size(&self) -> Extent3d {
         self.0.size
     }
@@ -178,7 +195,7 @@ impl Texture {
             base_array_layer: desc.base_array_layer,
             layer_count: layers,
         };
-        let dev = &t.dev.0;
+        let dev = &t.dev;
         let mut raw = vk::ImageView::NULL;
         // SAFETY: valid create info and out pointer.
         let r =
@@ -223,7 +240,7 @@ pub(super) struct TextureViewInner {
 impl Drop for TextureViewInner {
     fn drop(&mut self) {
         if self.owned {
-            let dev = &self.texture.0.dev.0;
+            let dev = &self.texture.0.dev;
             dev.bury(Dead::ImageView(self.raw));
             if self.index != u32::MAX {
                 dev.bury(Dead::Slot {
@@ -255,12 +272,12 @@ impl TextureView {
 pub struct RenderPipeline(pub(super) Arc<RenderPipelineInner>);
 
 pub(super) struct RenderPipelineInner {
-    pub(super) dev: Device,
+    pub(super) dev: Arc<DeviceInner>,
     pub(super) pipeline: vk::Pipeline,
 }
 
 impl Drop for RenderPipelineInner {
     fn drop(&mut self) {
-        self.dev.0.bury(Dead::Pipeline(self.pipeline));
+        self.dev.bury(Dead::Pipeline(self.pipeline));
     }
 }

@@ -94,7 +94,7 @@ impl<'w, 's, D: QueryData, F: QueryFilter> QueryParIter<'w, 's, D, F> {
                 (max.max(n), sum + n)
             })
         };
-        let batches = thread_count * self.batching.batches_per_thread as usize;
+        let batches = thread_count * self.batching.batches_per_thread.get() as usize;
         let batch_size = max_items
             .div_ceil(batches)
             .max(self.batching.min_batch_size as usize)

@@ -264,20 +264,16 @@ impl ViewFrustum {
         frustum
     }
 
-    /// The frustum of `clip_from_world` with the far plane `far` in front of the view (at `view_translation`
-    /// looking away from `view_backward`).
+    /// The frustum of `clip_from_world` with the far plane `far` view-space units in front of the view.
+    ///
+    /// Assumes the engine's reverse-Z perspective convention, where clip `w` is the view depth (`-view_z`): the
+    /// far half-space is `far - w >= 0`, so it follows the camera's own scale like the near plane does.
     #[inline]
-    pub fn from_clip_from_world_custom_far(
-        clip_from_world: &Mat4,
-        view_translation: &Vec3,
-        view_backward: &Vec3,
-        far: f32,
-    ) -> Self {
+    pub fn from_clip_from_world_custom_far(clip_from_world: &Mat4, far: f32) -> Self {
         let mut frustum = Self::from_clip_from_world_no_far(clip_from_world);
-        let far_center = *view_translation - far * *view_backward;
         frustum.set_half_space(
             Self::FAR_PLANE_IDX,
-            HalfSpace::new(view_backward.extend(-view_backward.dot(far_center))),
+            HalfSpace::new(Vec4::W * far - clip_from_world.row(3)),
         );
         frustum
     }
@@ -367,7 +363,7 @@ impl ViewFrustum {
                 ),
             );
             let outside =
-                _mm256_cmp_ps::<_CMP_LE_OQ>(_mm256_add_ps(dist, reach), _mm256_setzero_ps());
+                _mm256_cmp_ps::<_CMP_LT_OQ>(_mm256_add_ps(dist, reach), _mm256_setzero_ps());
             _mm256_movemask_ps(outside) as u32 & Self::active_planes(intersect_near, intersect_far)
                 == 0
         }
@@ -393,7 +389,7 @@ impl ViewFrustum {
                     _mm256_fmadd_ps(nz, _mm256_set1_ps(center.z), d),
                 ),
             );
-            let outside = _mm256_cmp_ps::<_CMP_LE_OQ>(
+            let outside = _mm256_cmp_ps::<_CMP_LT_OQ>(
                 _mm256_add_ps(dist, _mm256_set1_ps(radius)),
                 _mm256_setzero_ps(),
             );

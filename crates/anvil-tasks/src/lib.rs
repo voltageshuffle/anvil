@@ -12,9 +12,11 @@ mod anvil_executor;
 mod job;
 mod task_pool;
 mod thread_executor;
+mod unit_scope;
 mod usages;
 
 pub use job::{Job, start_jobs};
 pub use task_pool::{Scope, TaskPool};
 pub use thread_executor::ThreadExecutor;
+pub use unit_scope::{UnitScope, UnitSlot};
 pub use usages::ComputeTaskPool;

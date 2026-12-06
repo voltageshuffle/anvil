@@ -408,6 +408,7 @@ unsafe extern "system" {
     pub fn TrackMouseEvent(track: *mut TRACKMOUSEEVENT) -> BOOL;
     pub fn SetCapture(hwnd: HWND) -> HWND;
     pub fn ReleaseCapture() -> BOOL;
+    pub fn GetCapture() -> HWND;
     pub fn GetKeyState(vk: i32) -> i16;
     pub fn RegisterRawInputDevices(devices: *const RAWINPUTDEVICE, count: u32, size: u32) -> BOOL;
     pub fn GetRawInputData(

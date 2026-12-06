@@ -98,5 +98,82 @@ impl<T> Rx<T> {
     }
 }
 
+/// Bulk stereo-frame transfers (counts are in frames, one slot each).
+impl Tx<[f32; 2]> {
+    /// Frames the next [`Tx::push_stereo`] can take (the consumer only makes more room).
+    #[cfg(feature = "vorbis")]
+    #[inline]
+    pub(crate) fn free_frames(&self) -> usize {
+        let r = &*self.0;
+        let used = r
+            .tail
+            .0
+            .load(Ordering::Relaxed)
+            .wrapping_sub(r.head.0.load(Ordering::Acquire));
+        r.mask + 1 - used
+    }
+
+    /// Pushes as many whole frames of interleaved `samples` as fit (at most two contiguous copies, one Release
+    /// publication); returns the frames taken. `samples.len()` is even.
+    #[inline]
+    pub(crate) fn push_stereo(&mut self, samples: &[f32]) -> usize {
+        debug_assert!(samples.len() % 2 == 0);
+        let r = &*self.0;
+        let tail = r.tail.0.load(Ordering::Relaxed);
+        let used = tail.wrapping_sub(r.head.0.load(Ordering::Acquire));
+        let n = (samples.len() / 2).min(r.mask + 1 - used);
+        let start = tail & r.mask;
+        let first = n.min(r.mask + 1 - start);
+        let base = UnsafeCell::raw_get(r.slots.as_ptr()).cast::<[f32; 2]>();
+        let src = samples.as_ptr().cast::<[f32; 2]>();
+        // SAFETY: slots tail..tail + n are outside head..tail (checked above), so the consumer does not touch
+        // them; both spans are inside the slot array; `src` holds `n` whole frames (f32 pairs share alignment).
+        unsafe {
+            core::ptr::copy_nonoverlapping(src, base.add(start), first);
+            core::ptr::copy_nonoverlapping(src.add(first), base, n - first);
+        }
+        r.tail.0.store(tail.wrapping_add(n), Ordering::Release);
+        n
+    }
+}
+
+impl Rx<[f32; 2]> {
+    /// Whether no frame is published.
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        let r = &*self.0;
+        r.head.0.load(Ordering::Relaxed) == r.tail.0.load(Ordering::Acquire)
+    }
+
+    /// Appends up to `max_frames` frames, interleaved, to `dst`, without growing it (at most its spare capacity);
+    /// returns the frames moved.
+    #[inline]
+    pub(crate) fn append_stereo(
+        &mut self,
+        dst: &mut alloc::vec::Vec<f32>,
+        max_frames: usize,
+    ) -> usize {
+        let r = &*self.0;
+        let head = r.head.0.load(Ordering::Relaxed);
+        let avail = r.tail.0.load(Ordering::Acquire).wrapping_sub(head);
+        let n = avail.min(max_frames).min((dst.capacity() - dst.len()) / 2);
+        let start = head & r.mask;
+        let first = n.min(r.mask + 1 - start);
+        let base = UnsafeCell::raw_get(r.slots.as_ptr())
+            .cast::<[f32; 2]>()
+            .cast_const();
+        // SAFETY: slots head..head + n are published (inside head..tail) and read only here; the destination
+        // spare capacity holds `n` frames, initialised by the two copies before the length is set.
+        unsafe {
+            let out = dst.as_mut_ptr().add(dst.len()).cast::<[f32; 2]>();
+            core::ptr::copy_nonoverlapping(base.add(start), out, first);
+            core::ptr::copy_nonoverlapping(base, out.add(first), n - first);
+            dst.set_len(dst.len() + 2 * n);
+        }
+        r.head.0.store(head.wrapping_add(n), Ordering::Release);
+        n
+    }
+}
+
 #[cfg(test)]
 mod tests;

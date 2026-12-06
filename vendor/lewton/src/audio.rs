@@ -99,8 +99,6 @@ fn floor_zero_decode(
 	fl: &FloorTypeZero,
 	coefficients: &mut Vec<f32>,
 ) -> Result<u64, FloorSpecialCase> {
-	// TODO this needs to become 128 bits wide, not just 64,
-	// as floor0_amplitude_bits can be up to 127.
 	let amplitude = try!(rdr.read_dyn_u64(fl.floor0_amplitude_bits));
 	if amplitude <= 0 {
 		// This channel is unused in this frame,
@@ -157,8 +155,7 @@ fn floor_zero_compute_curve(
 	let cached_bark_cos_omega = &fl.cached_bark_cos_omega[blockflag as usize];
 	let mut i = 0;
 	let n = output.len();
-	let lfv_common_term =
-		amplitude as f32 * fl.floor0_amplitude_offset as f32 / ((1 << fl.floor0_amplitude_bits) - 1) as f32;
+	let lfv_common_term = amplitude as f32 * fl.floor0_amplitude_scale;
 	while i < n {
 		let cos_omega = cached_bark_cos_omega[i];
 
@@ -1000,6 +997,13 @@ impl PreviousWindowRight {
 	/// Initialisation for new streams
 	pub fn new() -> Self {
 		return Self::default();
+	}
+	// ANVIL-PATCH: forget the previous window (a stream restarted from its first packet), keeping capacity.
+	pub fn reset(&mut self) {
+		self.has_prev = false;
+		self.prev_len = 0;
+		self.prev.clear();
+		self.prev_next.clear();
 	}
 	/// If the state is still uninitialized
 	pub fn is_empty(&self) -> bool {

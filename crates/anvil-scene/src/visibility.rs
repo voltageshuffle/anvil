@@ -14,11 +14,9 @@ use alloc::vec::Vec;
 
 use anvil_ecs::batching::BatchingStrategy;
 use anvil_ecs::prelude::*;
-use anvil_platform::collections::HashSet;
 
-use crate::assets::{AssetEvent, AssetId, Assets};
 use crate::camera::Camera;
-use crate::mesh::{Mesh, Mesh3d};
+use crate::mesh::{Mesh3d, MeshAabbs};
 use crate::primitives::{Aabb, Frustum};
 use crate::skin::SkinnedMesh;
 use crate::transform::GlobalTransform;
@@ -101,11 +99,16 @@ impl RenderLayers {
     }
 }
 
+/// Marks a box [`calculate_bounds`] derived from the mesh asset (and so keeps current); an authored box lacks it.
+#[derive(Component)]
+pub(crate) struct AutoAabb;
+
 /// Adds the [`Aabb`] of every mesh entity that has none, and refreshes it when the entity's mesh handle changes
 /// or its mesh asset was edited ([`Assets::get_mut`]; a skinned entity keeps its own box: see [`crate::skin`]).
+/// Boxes come from the [`MeshAabbs`] cache, one computation per asset revision.
 pub(crate) fn calculate_bounds(
     mut commands: Commands,
-    meshes: Res<Assets<Mesh>>,
+    cache: Res<MeshAabbs>,
     missing: Query<
         (Entity, &Mesh3d),
         (
@@ -116,48 +119,55 @@ pub(crate) fn calculate_bounds(
     >,
     mut stale: ParamSet<(
         Query<
-            (&Mesh3d, &mut Aabb),
+            (Entity, &Mesh3d, &mut Aabb),
             (
                 Changed<Mesh3d>,
+                With<AutoAabb>,
                 Without<NoFrustumCulling>,
                 Without<NoAutoAabb>,
                 Without<SkinnedMesh>,
             ),
         >,
         Query<
-            (&Mesh3d, &mut Aabb),
+            (Entity, Ref<Mesh3d>, &mut Aabb),
             (
+                With<AutoAabb>,
                 Without<NoFrustumCulling>,
                 Without<NoAutoAabb>,
                 Without<SkinnedMesh>,
             ),
         >,
     )>,
-    mut edited: Local<HashSet<AssetId<Mesh>>>,
 ) {
     for (entity, mesh) in &missing {
-        if let Some(aabb) = meshes.get(&mesh.0).and_then(Mesh::aabb) {
-            commands.entity(entity).try_insert(aabb);
+        if let Some(aabb) = cache.get(mesh.0.id()) {
+            commands.entity(entity).try_insert((aabb, AutoAabb));
         }
     }
-    for (mesh, mut old) in &mut stale.p0() {
-        if let Some(aabb) = meshes.get(&mesh.0).and_then(Mesh::aabb) {
-            old.set_if_neq(aabb);
+    for (entity, mesh, mut old) in &mut stale.p0() {
+        match cache.get(mesh.0.id()) {
+            Some(aabb) => {
+                old.set_if_neq(aabb);
+            }
+            None => {
+                commands.entity(entity).try_remove::<(Aabb, AutoAabb)>();
+            }
         }
     }
-    edited.clear();
-    edited.extend(meshes.events().iter().filter_map(|event| match event {
-        AssetEvent::Modified { id } => Some(*id),
-        _ => None,
-    }));
-    if edited.is_empty() {
+    if !cache.has_changes() {
         return;
     }
-    for (mesh, mut old) in &mut stale.p1() {
-        if edited.contains(&mesh.0.id())
-            && let Some(aabb) = meshes.get(&mesh.0).and_then(Mesh::aabb)
-        {
-            old.set_if_neq(aabb);
+    for (entity, mesh, mut old) in &mut stale.p1() {
+        if mesh.is_changed() || !cache.changed(mesh.0.id()) {
+            continue;
+        }
+        match cache.get(mesh.0.id()) {
+            Some(aabb) => {
+                old.set_if_neq(aabb);
+            }
+            None => {
+                commands.entity(entity).try_remove::<(Aabb, AutoAabb)>();
+            }
         }
     }
 }
@@ -165,48 +175,75 @@ pub(crate) fn calculate_bounds(
 /// Resolves [`InheritedVisibility`] where [`Visibility`] or the parent changed, down to the descendants.
 pub(crate) fn propagate_visibility(
     changed: Query<
-        (Entity, &Visibility, Option<&ChildOf>),
+        (Entity, Ref<Visibility>, Option<&ChildOf>),
         (
             With<InheritedVisibility>,
             Or<(Changed<Visibility>, Changed<ChildOf>)>,
         ),
     >,
     mut resolved: Query<(&Visibility, &mut InheritedVisibility)>,
-    children: Query<&Children, (With<Visibility>, With<InheritedVisibility>)>,
+    children: Query<&Children>,
+    parents: Query<&ChildOf>,
     mut orphaned: RemovedComponents<ChildOf>,
+    mut lost_visibility: RemovedComponents<Visibility>,
 ) {
     for (entity, visibility, parent) in &changed {
-        let visible = match visibility {
+        let visible = match *visibility {
             Visibility::Visible => true,
             Visibility::Hidden => false,
             Visibility::Inherited => parent
                 .and_then(|p| resolved.get(p.parent()).ok())
                 .is_none_or(|(_, inherited)| inherited.get()),
         };
-        set_and_descend(visible, entity, &mut resolved, &children);
+        set_and_descend(
+            visible,
+            visibility.is_added(),
+            entity,
+            &mut resolved,
+            &children,
+        );
     }
     for entity in orphaned.read() {
+        if parents.contains(entity) {
+            continue;
+        }
         let Ok((visibility, _)) = resolved.get(entity) else {
             continue;
         };
         let visible = *visibility != Visibility::Hidden;
-        set_and_descend(visible, entity, &mut resolved, &children);
+        set_and_descend(visible, false, entity, &mut resolved, &children);
+    }
+    for entity in lost_visibility.read() {
+        if resolved.contains(entity) {
+            continue;
+        }
+        for &child in children.get(entity).into_iter().flatten() {
+            let Ok((visibility, _)) = resolved.get(child) else {
+                continue;
+            };
+            let visible = *visibility != Visibility::Hidden;
+            set_and_descend(visible, false, child, &mut resolved, &children);
+        }
     }
 }
 
 fn set_and_descend(
     visible: bool,
+    force_children: bool,
     entity: Entity,
     resolved: &mut Query<(&Visibility, &mut InheritedVisibility)>,
-    children: &Query<&Children, (With<Visibility>, With<InheritedVisibility>)>,
+    children: &Query<&Children>,
 ) {
     let Ok((_, mut inherited)) = resolved.get_mut(entity) else {
         return;
     };
     if inherited.get() == visible {
-        return;
+        if !force_children {
+            return;
+        }
+    } else {
+        inherited.0 = visible;
     }
-    inherited.0 = visible;
     for &child in children.get(entity).into_iter().flatten() {
         let Ok((visibility, _)) = resolved.get(child) else {
             continue;
@@ -216,7 +253,7 @@ fn set_and_descend(
             Visibility::Hidden => false,
             Visibility::Inherited => visible,
         };
-        set_and_descend(visible, child, resolved, children);
+        set_and_descend(visible, false, child, resolved, children);
     }
 }
 

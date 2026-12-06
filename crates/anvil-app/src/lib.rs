@@ -67,6 +67,9 @@ impl InitDefault for anvil_appcore::App {
 /// initialisations, a registry entry per type): inserts `Messages<T>` and files its buffer swap in `MsgRegistry`,
 /// which one system in `First` (next to the ECS's own message update, same run condition) steps once per frame.
 /// A queue that already exists (a test harness, the ECS's own plugins) is kept and left to whoever registered it.
+///
+/// Queues added here age with the simulation (the run condition follows `Time`, so a paused game keeps them);
+/// the native input and window messages are frame-aged instead (`add_frame_msg`): they swap every app frame.
 pub trait AddMsg {
     fn add_msg<T: anvil_ecs::message::Message>(&mut self) -> &mut Self;
 }
@@ -74,12 +77,26 @@ pub trait AddMsg {
 impl AddMsg for anvil_appcore::App {
     #[inline(never)]
     fn add_msg<T: anvil_ecs::message::Message>(&mut self) -> &mut Self {
-        use anvil_ecs::message::Messages;
-        if !has_resource(self.world(), core::any::TypeId::of::<Messages<T>>()) {
-            let id = insert_value(self.world_mut(), Messages::<T>::default());
-            push_msg_entry(self, id, swap_buffers::<T>);
-        }
+        register_msg::<T>(self, false);
         self
+    }
+}
+
+/// `add_msg` for messages the native window layer writes (input, focus, close): aged once per app frame whatever
+/// `Time` says, so a paused game neither piles them up nor drops them early.
+pub(crate) fn add_frame_msg<T: anvil_ecs::message::Message>(
+    app: &mut anvil_appcore::App,
+) -> &mut anvil_appcore::App {
+    register_msg::<T>(app, true);
+    app
+}
+
+#[inline(never)]
+fn register_msg<T: anvil_ecs::message::Message>(app: &mut anvil_appcore::App, frame: bool) {
+    use anvil_ecs::message::Messages;
+    if !has_resource(app.world(), core::any::TypeId::of::<Messages<T>>()) {
+        let id = insert_value(app.world_mut(), Messages::<T>::default());
+        push_msg_entry(app, id, swap_buffers::<T>, frame);
     }
 }
 
@@ -234,7 +251,10 @@ struct MsgEntry {
 }
 
 #[derive(anvil_ecs::resource::Resource, Default)]
-struct MsgRegistry(alloc::vec::Vec<MsgEntry>);
+struct MsgRegistry {
+    simulation: alloc::vec::Vec<MsgEntry>,
+    frame: alloc::vec::Vec<MsgEntry>,
+}
 
 /// # Safety
 /// `queue` must point at a `Messages<T>`.
@@ -253,8 +273,15 @@ fn push_msg_entry(
     app: &mut anvil_appcore::App,
     id: anvil_ecs::component::ComponentId,
     update: unsafe fn(anvil_ecs::change_detection::MutUntyped<'_>),
+    frame: bool,
 ) {
-    msg_registry(app).0.push(MsgEntry {
+    let mut registry = msg_registry(app);
+    let list = if frame {
+        &mut registry.frame
+    } else {
+        &mut registry.simulation
+    };
+    list.push(MsgEntry {
         id,
         previously_updated: false,
         update,
@@ -271,24 +298,32 @@ fn msg_registry(app: &mut anvil_appcore::App) -> anvil_ecs::change_detection::Mu
         app.insert_resource(MsgRegistry::default());
         app.add_systems(
             anvil_appcore::First,
-            step_messages
+            (
+                step_messages::<false>.run_if(message_update_condition),
+                step_messages::<true>,
+            )
                 .in_set(MessageUpdateSystems)
-                .before(message_update_system)
-                .run_if(message_update_condition),
+                .before(message_update_system),
         );
     }
     app.world_mut().resource_mut::<MsgRegistry>()
 }
 
 /// Swaps the buffers of every registered queue that was written since this system last ran, or that still holds
-/// messages from the swap before. Runs ahead of the ECS's update system so both see the same `ShouldUpdateMessages`.
-fn step_messages(
+/// messages from the swap before; `FRAME` picks the frame-aged list. Runs ahead of the ECS's update system so both see the same `ShouldUpdateMessages`.
+fn step_messages<const FRAME: bool>(
     world: &mut anvil_ecs::world::World,
     mut last_run: anvil_ecs::system::Local<anvil_ecs::change_detection::Tick>,
 ) {
     world.try_resource_scope(
         |world, mut registry: anvil_ecs::change_detection::Mut<MsgRegistry>| {
-            for entry in &mut registry.0 {
+            let registry = &mut *registry;
+            let list = if FRAME {
+                &mut registry.frame
+            } else {
+                &mut registry.simulation
+            };
+            for entry in list {
                 if let Some(queue) = world.get_resource_mut_by_id(entry.id) {
                     let changed = queue.has_changed_since(*last_run);
                     if entry.previously_updated || changed {
