@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "anvil-app"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "anvil-appcore",
  "anvil-base",
@@ -18,7 +18,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-appcore"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "anvil-base",
  "anvil-ecs",
@@ -30,7 +30,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-base"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "anvil-platform",
  "bytemuck",
@@ -41,7 +41,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-ecs"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "anvil-base",
  "anvil-ecs-macros",
@@ -65,7 +65,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-ecs-macros"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -74,7 +74,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-gfx"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "anvil-app",
  "anvil-appcore",
@@ -93,7 +93,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-platform"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "foldhash",
  "hashbrown",
@@ -102,11 +102,11 @@ dependencies = [
 
 [[package]]
 name = "anvil-ptr"
-version = "0.2.2"
+version = "0.2.3"
 
 [[package]]
 name = "anvil-scene"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "anvil-appcore",
  "anvil-ecs",
@@ -116,7 +116,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-shader-build"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "lz4-sys",
  "serde_json",
@@ -124,7 +124,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-sound"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "anvil-platform",
  "lewton",
@@ -133,7 +133,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-tasks"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "anvil-base",
  "anvil-platform",
@@ -144,7 +144,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-utils"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "anvil-base",
  "disqualified",
@@ -152,11 +152,11 @@ dependencies = [
 
 [[package]]
 name = "anvil-vk"
-version = "0.2.2"
+version = "0.2.3"
 
 [[package]]
 name = "anvil-vkgen"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "anyhow",
  "roxmltree",
@@ -164,7 +164,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-window"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "anvil-platform",
  "libc",

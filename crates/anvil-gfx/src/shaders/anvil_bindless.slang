@@ -9,13 +9,16 @@
 // Uniformity invariant: every bindless index used in one draw is the same for all invocations, so no
 // `NonUniformResourceIndex` is needed. A future per-invocation index must use it.
 //
-// Depth textures sit in these arrays too and are read with `.Load(...).r` (never sampled with a comparison).
+// Depth textures sit in these arrays too: read with `.Load(...).r`, or sampled with `g_shadow_sampler`, whose
+// comparison passes (1) when the reference is >= the stored depth (reverse Z: at or in front of the occluder) and
+// filters the four texels' results bilinearly.
 // 64-bit integers are not available (the device does not enable shaderInt64): an address is a pointer type.
 
 [[vk::binding(0, 0)]] Texture2D g_tex2d[];
 [[vk::binding(1, 0)]] Texture2DArray g_tex2d_array[];
 [[vk::binding(2, 0)]] TextureCube g_tex_cube[];
 [[vk::binding(3, 0)]] SamplerState g_samplers[33];
+[[vk::binding(4, 0)]] SamplerComparisonState g_shadow_sampler;
 
 // Index of the linear / linear, mip nearest, clamp-to-edge sampler (gfx::gpu::SAMPLER_LINEAR_CLAMP).
 static const uint SAMPLER_LINEAR_CLAMP = 32;

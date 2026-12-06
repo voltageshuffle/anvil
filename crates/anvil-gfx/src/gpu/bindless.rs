@@ -12,6 +12,7 @@
 //! | 1 | SAMPLED_IMAGE, 2D-array views | [`TEX2D_ARRAY`] |
 //! | 2 | SAMPLED_IMAGE, cube views | [`TEX_CUBE`] |
 //! | 3 | SAMPLER, immutable | [`SAMPLERS`] |
+//! | 4 | SAMPLER, immutable, comparison | 1 |
 //!
 //! The pipeline layout is this set plus one push-constant range, [`PUSH_BYTES`] bytes for the vertex and fragment
 //! stages. Slots return to their free list when the graveyard releases the dropped view, so a slot is never
@@ -33,6 +34,10 @@ pub(super) const TEX_CUBE: u32 = 1024;
 pub(super) const SAMPLED_IMAGES: u32 = TEX2D + TEX2D_ARRAY + TEX_CUBE;
 /// The sampler table: `2 * 16` per-image samplers, then [`SAMPLER_LINEAR_CLAMP`].
 pub(super) const SAMPLERS: u32 = 33;
+/// Binding of the shadow sampler: linear / linear, mip nearest, clamp to edge, comparison `depth_ref >= texel`
+/// (1 = the reference is at or in front of the stored depth, in the reverse-Z convention). One hardware fetch of a
+/// depth texture filters the four texels' comparison results bilinearly.
+const SHADOW_BINDING: u32 = 4;
 /// The push-constant range every pipeline has.
 pub const PUSH_BYTES: u32 = 128;
 
@@ -73,6 +78,7 @@ pub(super) struct Bindless {
     pool: vk::DescriptorPool,
     pub(super) set: vk::DescriptorSet,
     samplers: [vk::Sampler; SAMPLERS as usize],
+    shadow_sampler: vk::Sampler,
     pub(super) layout: vk::PipelineLayout,
     /// The slot allocators; also the lock that serialises the set's descriptor writes.
     slots: Mutex<[Slots; 3]>,
@@ -116,15 +122,41 @@ impl Bindless {
             );
         }
 
+        let mut shadow_sampler = vk::Sampler::NULL;
+        {
+            let mut info = vk::SamplerCreateInfo::default();
+            info.mag_filter = vk::Filter::LINEAR;
+            info.min_filter = vk::Filter::LINEAR;
+            info.mipmap_mode = vk::SamplerMipmapMode::NEAREST;
+            info.address_mode_u = vk::SamplerAddressMode::CLAMP_TO_EDGE;
+            info.address_mode_v = vk::SamplerAddressMode::CLAMP_TO_EDGE;
+            info.address_mode_w = vk::SamplerAddressMode::CLAMP_TO_EDGE;
+            info.max_anisotropy = 1.0;
+            info.compare_enable = vk::Bool32::from(true);
+            info.compare_op = vk::CompareOp::GREATER_OR_EQUAL;
+            info.min_lod = 0.0;
+            info.max_lod = vk::LOD_CLAMP_NONE;
+            info.border_color = vk::BorderColor::FLOAT_TRANSPARENT_BLACK;
+            // SAFETY: valid create info and out pointer.
+            check(
+                unsafe { (fns.create_sampler)(device, &info, null(), &mut shadow_sampler) },
+                "vkCreateSampler",
+            );
+        }
+
         let stages = vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT;
         let counts = [TEX2D, TEX2D_ARRAY, TEX_CUBE];
-        let mut bindings = [vk::DescriptorSetLayoutBinding::default(); 4];
+        let mut bindings = [vk::DescriptorSetLayoutBinding::default(); 5];
         for (i, b) in bindings.iter_mut().enumerate() {
             b.binding = i as u32;
             b.stage_flags = stages;
             if i < 3 {
                 b.descriptor_type = vk::DescriptorType::SAMPLED_IMAGE;
                 b.descriptor_count = counts[i];
+            } else if i == SHADOW_BINDING as usize {
+                b.descriptor_type = vk::DescriptorType::SAMPLER;
+                b.descriptor_count = 1;
+                b.p_immutable_samplers = &raw const shadow_sampler;
             } else {
                 b.descriptor_type = vk::DescriptorType::SAMPLER;
                 b.descriptor_count = SAMPLERS;
@@ -134,14 +166,14 @@ impl Bindless {
         let flags = vk::DescriptorBindingFlags::PARTIALLY_BOUND
             | vk::DescriptorBindingFlags::UPDATE_AFTER_BIND
             | vk::DescriptorBindingFlags::UPDATE_UNUSED_WHILE_PENDING;
-        let binding_flags = [flags; 4];
+        let binding_flags = [flags; 5];
         let mut flags_info = vk::DescriptorSetLayoutBindingFlagsCreateInfo::default();
-        flags_info.binding_count = 4;
+        flags_info.binding_count = 5;
         flags_info.p_binding_flags = binding_flags.as_ptr();
         let mut layout_info = vk::DescriptorSetLayoutCreateInfo::default();
         layout_info.p_next = (&raw const flags_info).cast();
         layout_info.flags = vk::DescriptorSetLayoutCreateFlags::UPDATE_AFTER_BIND_POOL;
-        layout_info.binding_count = 4;
+        layout_info.binding_count = 5;
         layout_info.p_bindings = bindings.as_ptr();
         let mut set_layout = vk::DescriptorSetLayout::NULL;
         // SAFETY: valid create info (the chain and arrays outlive the call) and out pointer.
@@ -159,7 +191,7 @@ impl Bindless {
             },
             vk::DescriptorPoolSize {
                 ty: vk::DescriptorType::SAMPLER,
-                descriptor_count: SAMPLERS,
+                descriptor_count: SAMPLERS + 1,
             },
         ];
         let mut pool_info = vk::DescriptorPoolCreateInfo::default();
@@ -206,6 +238,7 @@ impl Bindless {
             pool,
             set,
             samplers,
+            shadow_sampler,
             layout,
             slots: Mutex::new([
                 Slots::new(TEX2D),
@@ -272,6 +305,7 @@ impl Bindless {
             for s in self.samplers {
                 (fns.destroy_sampler)(device, s, null());
             }
+            (fns.destroy_sampler)(device, self.shadow_sampler, null());
         }
     }
 }
