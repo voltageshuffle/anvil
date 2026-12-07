@@ -243,7 +243,7 @@ fn atan_unit(t: f32) -> f32 {
     t * horner(&ATAN, t * t)
 }
 
-/// `atan2(y, x)` for finite arguments: absolute error 3.3e-7 rad measured; `atan2(0, 0) == 0`; selects only.
+/// `atan2(y, x)` for finite arguments: absolute error 3.3e-7 rad measured; selects only.
 #[inline]
 pub(super) fn atan2_f32(y: f32, x: f32) -> f32 {
     let (a, b) = (y.abs(), x.abs());
@@ -256,7 +256,7 @@ pub(super) fn atan2_f32(y: f32, x: f32) -> f32 {
     };
     let u = atan_unit(mn / mx);
     let u = if a > b { FRAC_PI_2 - u } else { u };
-    let u = if x < 0.0 { PI - u } else { u };
+    let u = if x.to_bits() >> 31 != 0 { PI - u } else { u };
     f32::from_bits(u.to_bits() | (y.to_bits() & 0x8000_0000))
 }
 

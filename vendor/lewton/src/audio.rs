@@ -15,6 +15,7 @@ This module decodes the audio packets given to it.
 use imdct;
 // ANVIL-PATCH: std -> core/alloc
 use alloc::vec::Vec;
+use anvil_platform::math::Precise as _;
 use bitpacking::BitpackCursor;
 use core::cmp::min;
 use core::error;
@@ -120,12 +121,12 @@ fn floor_zero_decode(
 				if temp_vector.len() + coefficients.len() < fl.floor0_order as usize {
 					// Little optimisation: we don't have to care about the >= case here
 					for &e in temp_vector {
-						coefficients.push((last + e as f32).cos());
+						coefficients.push((last + e as f32).cos_precise());
 						last_new = e as f32;
 					}
 				} else {
 					for &e in temp_vector {
-						coefficients.push((last + e as f32).cos());
+						coefficients.push((last + e as f32).cos_precise());
 						last_new = e as f32;
 						// This rule makes sure that coefficients doesn't get
 						// larger than floor0_order
@@ -182,7 +183,7 @@ fn floor_zero_compute_curve(
 
 		// Compute linear_floor_value
 		let linear_floor_value =
-			(0.11512925 * (lfv_common_term / (p + q).sqrt() - fl.floor0_amplitude_offset as f32)).exp();
+			(0.11512925 * (lfv_common_term / (p + q).sqrt() - fl.floor0_amplitude_offset as f32)).exp_precise();
 
 		// Write into output
 		let mut iteration_condition = cos_omega;

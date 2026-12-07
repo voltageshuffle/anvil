@@ -18,6 +18,7 @@ The caching is done to speed up decoding.
 
 // ANVIL-PATCH: alloc + anvil_platform float methods
 use alloc::vec::Vec;
+use anvil_platform::math::Precise as _;
 use F32Ext;
 
 pub struct TwiddleFactors {
@@ -170,7 +171,7 @@ fn compute_bitreverse(blocksize: u8) -> Vec<u32> {
 
 #[inline]
 fn bark(x: f32) -> f32 {
-	13.1 * (0.00074 * x).atan() + 2.24 * (0.0000000185 * x * x).atan() + 0.0001 * x
+	13.1 * (0.00074 * x).atan_precise() + 2.24 * (0.0000000185 * x * x).atan_precise() + 0.0001 * x
 }
 
 /// Precomputes bark map values used by floor type 0 packets
@@ -192,7 +193,7 @@ pub fn compute_bark_map_cos_omega(n: u16, floor0_rate: u16, floor0_bark_map_size
 	for i in 0..n {
 		let foobar = (bark(i as f32 * hfl_dn) * foobar_const_part).floor();
 		let map_elem = foobar.min(bms_m1);
-		let cos_omega = (map_elem * omega_factor).cos();
+		let cos_omega = (map_elem * omega_factor).cos_precise();
 		res.push(cos_omega);
 	}
 	return res;

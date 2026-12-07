@@ -158,7 +158,7 @@ impl UiSeqCounter {
 }
 
 /// A 2D affine transform applied about the node's centre: pan (translation, px), zoom (scale) and
-/// rotation (radians) — a pannable view, a dial, markers.
+/// rotation (radians, magnitude at most 8192) — a pannable view, a dial, markers.
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub struct UiTransform {
     pub translation: Vec2,

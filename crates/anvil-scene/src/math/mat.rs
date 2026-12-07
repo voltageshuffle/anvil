@@ -3,17 +3,18 @@
 //! AVX2 + FMA, no detection). `Quat`, `Mat4` and `Affine3A` are 16-byte aligned `f32` data in the shader layout
 //! (`Mat4`: four `Vec4` columns, 64 bytes; castable with [`bytemuck`] under the `bytemuck` feature).
 //!
-//! Precision: products and transforms are fused multiply-adds (one rounding per term); the rotation constructors
-//! (`Quat::from_axis_angle`, `Quat::from_rotation_*`, `Mat4::from_rotation_*`, `Mat4::perspective_*`) take the sine
-//! and cosine from the fast `f32` `sin_cos` / `tan` (absolute error <= 1.5e-7 in the sine and cosine, relative
-//! 3.5e-7 in the tangent). [`Mat4::inverse`] and [`Affine3A::inverse`] are Cramer's rule in `f32`: a singular
-//! matrix gives infinities or NaNs, and the error grows with the condition number.
+//! Precision: products and transforms are fused multiply-adds (one rounding per term). Rotation constructors use
+//! fast trigonometry: quaternion angles must have magnitude at most 16384 radians, matrix angles at most 8192.
+//! Perspective projection requires a physical vertical field of view in `(0, pi)` radians. [`Mat4::inverse`] and
+//! [`Affine3A::inverse`] are Cramer's rule in `f32`: a singular matrix gives infinities or NaNs, and the error grows
+//! with the condition number.
 
 use core::arch::x86_64::*;
 use core::ops::{Mul, MulAssign};
 
 #[cfg_attr(test, allow(unused_imports))]
 use anvil_platform::math::Float as _;
+use anvil_platform::math::Precise as _;
 
 use super::vec::{Vec3, Vec3A, Vec4};
 
@@ -233,7 +234,7 @@ impl Quat {
     }
 
     /// The rotation by the three angles in `order` (see [`EulerRot`]); the product of the three half-angle
-    /// quaternions in closed form (fast `sin_cos`, absolute error <= 1.5e-7 per factor).
+    /// quaternions in closed form.
     #[inline]
     pub fn from_euler(order: EulerRot, a: f32, b: f32, c: f32) -> Self {
         let (sa, ca) = (a * 0.5).sin_cos();
@@ -256,8 +257,8 @@ impl Quat {
     }
 
     /// The angles `(a, b, c)` with `Quat::from_euler(order, a, b, c) == self` (a unit quaternion), `b` in
-    /// `[-pi/2, pi/2]`. At gimbal lock (`|sin b| > 0.99999`) `c` is 0 and `a` takes the whole rotation. Fast
-    /// `asin` / `atan2` (absolute error about 4e-7 rad; `asin` is conditioned worse near `b = ±pi/2`).
+    /// `[-pi/2, pi/2]`. At gimbal lock (`|sin b| > 0.99999`) `c` is 0 and `a` takes the whole rotation. The
+    /// `asin` is conditioned worse near `b = ±pi/2`.
     #[inline]
     pub fn to_euler(self, order: EulerRot) -> (f32, f32, f32) {
         const LOCK: f32 = 0.99999;
@@ -269,7 +270,7 @@ impl Quat {
                 if sb.abs() < LOCK {
                     (
                         (-2.0 * (y * z - x * w)).atan2(1.0 - 2.0 * (xx + yy)),
-                        sb.asin(),
+                        sb.asin_precise(),
                         (-2.0 * (x * y - z * w)).atan2(1.0 - 2.0 * (yy + zz)),
                     )
                 } else {
@@ -285,7 +286,7 @@ impl Quat {
                 if sb.abs() < LOCK {
                     (
                         (2.0 * (x * y + z * w)).atan2(1.0 - 2.0 * (yy + zz)),
-                        sb.asin(),
+                        sb.asin_precise(),
                         (2.0 * (y * z + x * w)).atan2(1.0 - 2.0 * (xx + yy)),
                     )
                 } else {
@@ -458,7 +459,7 @@ impl Mat3 {
         Self::from_cols(to_vec3(c0), to_vec3(c1), to_vec3(c2))
     }
 
-    /// The rotation by `angle` radians around the unit vector `axis` (Rodrigues; fast `sin_cos`).
+    /// The rotation by `angle` radians around the unit vector `axis` (Rodrigues).
     #[inline]
     pub fn from_axis_angle(axis: Vec3, angle: f32) -> Self {
         debug_assert!(axis.is_normalized());
@@ -769,7 +770,7 @@ impl Mat4 {
     }
 
     /// The right-handed, Y-up, zero-to-one-depth projection with reverse Z (near plane at depth 1) and an infinite
-    /// far plane; `fov_y` in radians, `aspect_ratio` = width / height. `cot(fov_y / 2)` comes from the fast `tan`.
+    /// far plane; `fov_y` in `(0, pi)` radians, `aspect_ratio` = width / height.
     #[inline]
     pub fn perspective_infinite_reverse_rh(fov_y: f32, aspect_ratio: f32, z_near: f32) -> Self {
         let f = 1.0 / (0.5 * fov_y).tan();

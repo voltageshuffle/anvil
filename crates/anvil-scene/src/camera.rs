@@ -11,8 +11,7 @@
 use crate::color::Color;
 use crate::math::{Dir3, Mat4, Ray3d, UVec2, Vec2, Vec3, ViewFrustum};
 use anvil_ecs::prelude::*;
-#[cfg_attr(test, allow(unused_imports))]
-use anvil_platform::math::Float as _;
+use anvil_platform::math::Precise as _;
 
 use crate::assets::Handle;
 use crate::image::Image;
@@ -209,7 +208,7 @@ pub struct Exposure {
 
 impl Exposure {
     pub fn exposure(&self) -> f32 {
-        (-self.ev100).exp2() / 1.2
+        (-self.ev100).exp2_precise() / 1.2
     }
 }
 

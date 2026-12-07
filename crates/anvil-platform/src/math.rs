@@ -25,7 +25,7 @@
 //!   | `sin`, `cos`, `sin_cos` | `\|x\| <= 8192` | 1.5e-7 absolute |
 //!   | `tan` | `\|x\| <= 8192` | 3e-7 relative (poles included) |
 //!   | `asin`, `acos` | `[-1, 1]` | 4.3e-7 absolute |
-//!   | `atan`, `atan2` | finite; `atan2(0, 0) == 0` | 3.3e-7 absolute |
+//!   | `atan`, `atan2` | finite | 3.3e-7 absolute |
 //!   | `exp2` | `[-125, 126]`, clamped | 1e-7 relative |
 //!   | `exp` | `[-86, 88]`, clamped | 1e-7 relative |
 //!   | `ln`, `log2`, `log` | positive normal | 3e-7 absolute + 1 ulp of the result |
