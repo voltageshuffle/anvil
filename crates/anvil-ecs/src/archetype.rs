@@ -835,6 +835,13 @@ impl Archetypes {
     pub(crate) fn clear_entities(&mut self) {
         for archetype in &mut self.archetypes {
             archetype.clear_entities();
+            archetype.flags.remove(
+                ArchetypeFlags::ON_ADD_OBSERVER
+                    | ArchetypeFlags::ON_INSERT_OBSERVER
+                    | ArchetypeFlags::ON_DISCARD_OBSERVER
+                    | ArchetypeFlags::ON_REMOVE_OBSERVER
+                    | ArchetypeFlags::ON_DESPAWN_OBSERVER,
+            );
         }
     }
 

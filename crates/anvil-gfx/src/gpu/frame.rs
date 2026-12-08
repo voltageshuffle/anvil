@@ -134,6 +134,40 @@ struct Swapchain {
     images: Vec<SwapImage>,
 }
 
+// Retry once per continuous run of suboptimal frames; some drivers always report it.
+#[derive(Default)]
+struct Suboptimal {
+    handled: bool,
+    acquired: bool,
+}
+
+impl Suboptimal {
+    fn acquire(&mut self, suboptimal: bool) -> bool {
+        self.acquired = suboptimal;
+        suboptimal && self.schedule()
+    }
+
+    fn present(&mut self, suboptimal: bool) -> bool {
+        if suboptimal {
+            self.schedule()
+        } else {
+            if !self.acquired {
+                self.handled = false;
+            }
+            false
+        }
+    }
+
+    fn schedule(&mut self) -> bool {
+        if self.handled {
+            false
+        } else {
+            self.handled = true;
+            true
+        }
+    }
+}
+
 /// The window surface, its swapchain and the frame slots. Only the surface submits. Drop it before the window
 /// it was made for.
 pub struct Surface {
@@ -144,11 +178,11 @@ pub struct Surface {
     swapchain: Option<Swapchain>,
     requested: (u32, u32),
     present_mode: PresentMode,
-    /// The swapchain may need to be (re)created before the next frame: it is, unless its extent and present mode
-    /// already are what is wanted.
+    /// Settings changed or the surface requested a rebuild before the next frame.
     dirty: bool,
-    /// The surface rejected the swapchain (out of date, lost): it must be rebuilt.
+    /// The swapchain must be rebuilt even if the extent and mode are unchanged.
     stale: bool,
+    suboptimal: Suboptimal,
     #[cfg(feature = "gputime")]
     timestamps_on: bool,
     slots: [Slot; FRAMES],
@@ -209,6 +243,7 @@ impl Surface {
             present_mode: PresentMode::AutoVsync,
             dirty: true,
             stale: false,
+            suboptimal: Suboptimal::default(),
             #[cfg(feature = "gputime")]
             timestamps_on: false,
             slots,
@@ -536,11 +571,11 @@ impl Surface {
                     &mut image,
                 )
             };
-            if r == vk::VkResult::SUCCESS {
-                break;
-            }
-            if r == vk::VkResult::SUBOPTIMAL_KHR {
-                self.dirty = true;
+            if r == vk::VkResult::SUCCESS || r == vk::VkResult::SUBOPTIMAL_KHR {
+                if self.suboptimal.acquire(r == vk::VkResult::SUBOPTIMAL_KHR) {
+                    self.dirty = true;
+                    self.stale = true;
+                }
                 break;
             }
             if r == vk::VkResult::ERROR_OUT_OF_DATE_KHR && !retried {
@@ -728,8 +763,11 @@ impl Surface {
         present.p_image_indices = &self.acquired;
         // SAFETY: valid present info; the image was acquired and rendered by this frame.
         let r = unsafe { (d.fns.queue_present_khr)(d.queue, &present) };
-        if r == vk::VkResult::SUBOPTIMAL_KHR {
-            self.dirty = true;
+        if r == vk::VkResult::SUCCESS || r == vk::VkResult::SUBOPTIMAL_KHR {
+            if self.suboptimal.present(r == vk::VkResult::SUBOPTIMAL_KHR) {
+                self.dirty = true;
+                self.stale = true;
+            }
         } else if r == vk::VkResult::ERROR_OUT_OF_DATE_KHR {
             self.dirty = true;
             self.stale = true;

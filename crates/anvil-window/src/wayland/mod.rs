@@ -796,8 +796,7 @@ impl Window {
         // listeners own `Inner` through their data pointer.
         unsafe {
             dispatch(p);
-            (*p).emit_repeats();
-            if (*p).events.is_empty() && !(*p).dead {
+            if !(*p).dead {
                 wait(p, timeout);
                 (*p).emit_repeats();
             }
@@ -928,15 +927,14 @@ unsafe fn dispatch(p: *mut Inner) {
 /// # Safety
 /// As [`dispatch`].
 unsafe fn wait(p: *mut Inner, timeout: Option<Duration>) {
-    // SAFETY: per the contract; copies only.
-    let (f, d, repeat_at) = unsafe { ((*p).fns, (*p).display, (*p).repeat_next) };
-    // A read is only allowed with nothing pending: dispatch first, and deliver what that produced.
+    let (f, d) = unsafe { ((*p).fns, (*p).display) };
+    // A read is only allowed with nothing pending. Dispatch before retrying the prepare.
     // SAFETY: the live display.
     while unsafe { (f.prepare_read)(d) } != 0 {
         // SAFETY: per the contract.
         unsafe { dispatch(p) };
         // SAFETY: per the contract.
-        if unsafe { (*p).dead || !(*p).events.is_empty() } {
+        if unsafe { (*p).dead } {
             return;
         }
     }
@@ -952,11 +950,17 @@ unsafe fn wait(p: *mut Inner, timeout: Option<Duration>) {
         }
         return;
     }
-    let mut limit = timeout;
-    if let Some(at) = repeat_at {
-        let until = at.duration_since(Instant::now());
-        limit = Some(limit.map_or(until, |t| t.min(until)));
-    }
+    // Queued events or a due repeat must not block delivery, but still poll the socket:
+    // a key release in that read cancels the repeat before it is emitted.
+    let (queued, repeat_at) = unsafe { (!(*p).events.is_empty(), (*p).repeat_next) };
+    let limit = match (queued, repeat_at) {
+        (true, _) => Some(Duration::ZERO),
+        (false, Some(at)) => {
+            let until = at.duration_since(Instant::now());
+            Some(timeout.map_or(until, |t| t.min(until)))
+        }
+        (false, None) => timeout,
+    };
     let ms: c_int = match limit {
         None => -1,
         Some(t) => t.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as c_int,

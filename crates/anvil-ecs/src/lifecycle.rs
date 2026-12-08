@@ -353,6 +353,12 @@ pub struct RemovedComponentMessages {
 }
 
 impl RemovedComponentMessages {
+    pub(crate) fn clear(&mut self) {
+        for (_, messages) in self.event_sets.iter_mut() {
+            messages.clear();
+        }
+    }
+
     /// For each type of component, swaps the event buffers and clears the oldest event buffer.
     /// In general, this should be called once per frame/update.
     pub fn update(&mut self) {

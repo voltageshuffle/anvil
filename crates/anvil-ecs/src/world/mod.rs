@@ -1166,8 +1166,10 @@ impl World {
         self.storages.tables.clear();
         self.storages.sparse_sets.clear_entities();
         self.archetypes.clear_entities();
-        self.entities.clear();
-        self.entity_allocator.restart();
+        self.entities.clear_spawned(&mut self.entity_allocator);
+        self.resource_entities = Default::default();
+        self.observers = Default::default();
+        self.removed_components.clear();
         self.storages.non_sends.clear();
     }
 

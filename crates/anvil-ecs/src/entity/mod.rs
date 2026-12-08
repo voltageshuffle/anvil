@@ -331,11 +331,6 @@ pub struct EntityAllocator {
 }
 
 impl EntityAllocator {
-    /// Restarts the allocator.
-    pub(crate) fn restart(&mut self) {
-        self.inner = allocator::Allocator::new();
-    }
-
     /// This allows `freed` to be retrieved from [`alloc`](Self::alloc), etc.
     /// Freeing an [`Entity`] such that one [`EntityIndex`] is in the allocator in multiple places can cause panics when spawning the allocated entity.
     /// Additionally, to differentiate versions of an [`Entity`], updating the [`EntityGeneration`] before freeing is a good idea
@@ -385,6 +380,22 @@ impl Entities {
     /// Clears all entity information
     pub fn clear(&mut self) {
         self.meta.clear();
+    }
+
+    // ANVIL-PATCH: preserve generations and the allocator's free list across world reuse.
+    pub(crate) fn clear_spawned(&mut self, allocator: &mut EntityAllocator) {
+        for (index, meta) in self.meta.iter_mut().enumerate() {
+            if meta.location.take().is_some() {
+                let (generation, aliased) = meta.generation.after_versions_and_could_alias(1);
+                meta.generation = generation;
+                if aliased {
+                    warn!("EntityIndex({index}) generation wrapped on world clear, aliasing may occur");
+                }
+                let index = EntityIndex::new(NonMaxU32::new(index as u32).unwrap());
+                allocator.free(Entity::from_index_and_generation(index, generation));
+            }
+        }
+        allocator.inner.flush_freed();
     }
 
     /// Returns the [`EntityLocation`] of an [`Entity`] if it is valid and spawned.

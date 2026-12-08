@@ -477,9 +477,9 @@ fn lookup_vec_val_decode(lup: &CodebookVqLookup, codebook_entries: u32, codebook
 		let codebook_lookup_values = lup.codebook_multiplicands.len();
 		for lookup_offset in 0..codebook_entries {
 			let mut last = 0.;
-			let mut index_divisor = 1;
+			let mut index_divisor = 1u64;
 			for _ in 0..codebook_dimensions {
-				let multiplicand_offset = (lookup_offset / index_divisor as u32) as usize % codebook_lookup_values;
+				let multiplicand_offset = (lookup_offset as u64 / index_divisor) as usize % codebook_lookup_values;
 				let vec_elem = lup.codebook_multiplicands[multiplicand_offset] as f32 * lup.codebook_delta_value
 					+ lup.codebook_minimum_value
 					+ last;
@@ -487,7 +487,8 @@ fn lookup_vec_val_decode(lup: &CodebookVqLookup, codebook_entries: u32, codebook
 					last = vec_elem;
 				}
 				value_vectors.push(vec_elem);
-				index_divisor *= codebook_lookup_values;
+				// Divisors beyond the entry range give zero for all remaining digits.
+				index_divisor = index_divisor.saturating_mul(codebook_lookup_values as u64);
 			}
 		}
 	} else {
@@ -616,6 +617,15 @@ fn lookup1_values(codebook_entries: u32, codebook_dimensions: u16) -> u32 {
 	return base_bits;
 }
 
+// Bound expansion of untrusted setup headers, including compact ordered and type-1 books.
+const MAX_CODEBOOK_ENTRIES: u32 = 1 << 20;
+const MAX_CODEBOOK_VALUES: u64 = 1 << 22;
+
+fn codebook_size_valid(entries: u32, dimensions: u16, has_lookup: bool) -> bool {
+	entries != 0 && dimensions != 0 && entries <= MAX_CODEBOOK_ENTRIES
+		&& (!has_lookup || entries as u64 * dimensions as u64 <= MAX_CODEBOOK_VALUES)
+}
+
 /// Reads a codebook which is part of the setup header packet.
 fn read_codebook(rdr: &mut BitpackCursor) -> Result<Codebook, HeaderReadError> {
 	// 1. Read the sync pattern
@@ -627,6 +637,9 @@ fn read_codebook(rdr: &mut BitpackCursor) -> Result<Codebook, HeaderReadError> {
 	// 2. Read the _dimension, _entries fields and the ordered bitflag
 	let codebook_dimensions = try!(rdr.read_u16());
 	let codebook_entries = try!(rdr.read_u24());
+	if !codebook_size_valid(codebook_entries, codebook_dimensions, false) {
+		return Err(HeaderReadError::HeaderBadFormat);
+	}
 	let ordered = try!(rdr.read_bit_flag());
 
 	// 3. Read the codeword lengths
@@ -654,15 +667,18 @@ fn read_codebook(rdr: &mut BitpackCursor) -> Result<Codebook, HeaderReadError> {
 		let mut current_entry: u32 = 0;
 		let mut current_length = try!(rdr.read_u5()) + 1;
 		while current_entry < codebook_entries {
+			if current_length > 32 {
+				return Err(HeaderReadError::HeaderBadFormat);
+			}
 			let number = try!(rdr.read_dyn_u32(::ilog((codebook_entries - current_entry) as u64)));
+			if number > codebook_entries - current_entry {
+				return Err(HeaderReadError::HeaderBadFormat);
+			}
 			for _ in current_entry..current_entry + number {
 				codebook_codeword_lengths.push(current_length);
 			}
 			current_entry += number;
 			current_length += 1;
-			if current_entry as u32 > codebook_entries {
-				try!(Err(HeaderReadError::HeaderBadFormat));
-			}
 		}
 	}
 
@@ -672,6 +688,10 @@ fn read_codebook(rdr: &mut BitpackCursor) -> Result<Codebook, HeaderReadError> {
 		// Not decodable per vorbis spec
 		try!(Err(HeaderReadError::HeaderBadFormat));
 	}
+	if !codebook_size_valid(codebook_entries, codebook_dimensions, codebook_lookup_type != 0) {
+		return Err(HeaderReadError::HeaderBadFormat);
+	}
+	let codebook_huffman_tree = try!(VorbisHuffmanTree::load_from_array(&codebook_codeword_lengths));
 	let codebook_lookup: Option<CodebookVqLookup> = if codebook_lookup_type == 0 {
 		None
 	} else {
@@ -704,7 +724,7 @@ fn read_codebook(rdr: &mut BitpackCursor) -> Result<Codebook, HeaderReadError> {
 		codebook_dimensions,
 		codebook_entries,
 		codebook_vq_lookup_vec,
-		codebook_huffman_tree: try!(VorbisHuffmanTree::load_from_array(&codebook_codeword_lengths)),
+		codebook_huffman_tree,
 	});
 }
 

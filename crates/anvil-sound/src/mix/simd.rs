@@ -57,7 +57,7 @@ unsafe fn add_weave(out: *mut f32, l: __m256, r: __m256) {
 /// `pos + k * step` linearly interpolated over `s` (`channels` interleaved; a mono file feeds both sides, a wider
 /// one its first two) and scaled by the ramp (`gl + dl * (k + 1)`, `gr + dr * (k + 1)`).
 ///
-/// Invariant (the caller's): for every k, `floor(pos + k * step) + 1` is a frame of `s`, and
+/// Invariant (the caller's): each frame is in `s`, and for fractional dispatches its next frame is too;
 /// `out.len() >= 16 * chunks`.
 #[inline]
 pub(super) fn interp(
@@ -85,7 +85,7 @@ pub(super) fn interp(
             match channels {
                 1 => unit_mono(p.add(i), chunks, o, gl, gr, dl, dr),
                 2 => unit_stereo(p.add(2 * i), chunks, o, gl, gr, dl, dr),
-                _ => gather_stereo::<true>(p, channels, pos, step, chunks, o, gl, gr, dl, dr),
+                _ => unit_wide(p.add(i * channels), channels, chunks, o, gl, gr, dl, dr),
             }
         } else {
             debug_assert!(
@@ -188,6 +188,40 @@ unsafe fn unit_mono(
             op.add(8),
             _mm256_fmadd_ps(b, g1, _mm256_loadu_ps(op.add(8))),
         );
+        g0 = _mm256_add_ps(g0, d8);
+        g1 = _mm256_add_ps(g1, d8);
+    }
+}
+
+/// Whole-frame steps in a wider file: load only the first two channels of each frame.
+#[inline(always)]
+unsafe fn unit_wide(
+    s: *const f32,
+    ch: usize,
+    chunks: usize,
+    out: *mut f32,
+    gl: f32,
+    gr: f32,
+    dl: f32,
+    dr: f32,
+) {
+    let mut g0 = ramp_pairs(gl, gr, dl, dr, 0.0);
+    let mut g1 = ramp_pairs(gl, gr, dl, dr, 4.0);
+    let d8 = _mm256_setr_ps(
+        8.0 * dl, 8.0 * dr, 8.0 * dl, 8.0 * dr,
+        8.0 * dl, 8.0 * dr, 8.0 * dl, 8.0 * dr,
+    );
+    for c in 0..chunks {
+        let p = s.add(8 * c * ch);
+        let group = |k: usize| {
+            let pair = |i: usize| _mm_loadu_si64(p.add(i * ch) as *const u8);
+            let a = _mm_castsi128_ps(_mm_unpacklo_epi64(pair(k), pair(k + 1)));
+            let b = _mm_castsi128_ps(_mm_unpacklo_epi64(pair(k + 2), pair(k + 3)));
+            _mm256_insertf128_ps::<1>(_mm256_castps128_ps256(a), b)
+        };
+        let o = out.add(16 * c);
+        _mm256_storeu_ps(o, _mm256_fmadd_ps(group(0), g0, _mm256_loadu_ps(o)));
+        _mm256_storeu_ps(o.add(8), _mm256_fmadd_ps(group(4), g1, _mm256_loadu_ps(o.add(8))));
         g0 = _mm256_add_ps(g0, d8);
         g1 = _mm256_add_ps(g1, d8);
     }

@@ -793,7 +793,8 @@ fn interp(
                 let a = (i + k) * channels;
                 gl += dl;
                 gr += dr;
-                put(out, f + k, a, a, 0.0, gl, gr);
+                out[2 * (f + k)] += s[a] * gl;
+                out[2 * (f + k) + 1] += s[a + usize::from(channels > 1)] * gr;
             }
             f += n;
             pos += n as f64;
