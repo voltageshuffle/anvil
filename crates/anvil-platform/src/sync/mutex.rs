@@ -60,19 +60,6 @@ impl<T: ?Sized> Mutex<T> {
         MutexGuard { lock: self }
     }
 
-    pub fn try_lock(&self) -> Option<MutexGuard<'_, T>> {
-        // An `if`, not `then_some`: a guard built on failure would unlock the mutex another thread holds.
-        if self
-            .state
-            .compare_exchange(UNLOCKED, LOCKED, Acquire, Relaxed)
-            .is_ok()
-        {
-            Some(MutexGuard { lock: self })
-        } else {
-            None
-        }
-    }
-
     pub fn get_mut(&mut self) -> &mut T {
         self.data.get_mut()
     }

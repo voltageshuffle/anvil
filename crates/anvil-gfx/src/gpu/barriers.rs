@@ -1,18 +1,17 @@
 //! The texture-state tracker: what every texture subresource was last used for, so a pass or a copy can emit
 //! exactly the image barriers it needs.
 //!
-//! A texture owns one slot (its state id) holding a [`Use`] per `layer * mips + mip`, or one [`Use`] for the
+//! A texture owns one slot (its texture id) holding a [`Use`] per `layer * mips + mip`, or one [`Use`] for the
 //! whole texture while they agree. [`TextureStates::transition`] moves a range to a new use and appends the
 //! barriers into a [`Batch`] (contiguous subresources with the same old use merge); the caller emits the batch as
-//! one `vkCmdPipelineBarrier2`. Only [`super::frame::Surface::end_frame`] transitions, under one lock, in
-//! submission order, so the tracker's view is the order the GPU executes.
+//! one `vkCmdPipelineBarrier2`. Transitions happen under one lock, in submission order, so the tracker's
+//! view is the order the GPU executes.
 //!
 //! A barrier is emitted when the use changes or the old use wrote (write-after-write and write-after-read need an
 //! execution dependency; read-after-read needs nothing).
 
 use alloc::vec::Vec;
 
-use anvil_platform::collections::HashMap;
 use anvil_vk as vk;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -76,6 +75,7 @@ impl Use {
     }
 }
 
+#[derive(Default)]
 struct State {
     layers: u32,
     mips: u32,
@@ -88,8 +88,8 @@ struct State {
 
 #[derive(Default)]
 pub(super) struct TextureStates {
-    slots: Vec<Option<State>>,
-    free: Vec<u32>,
+    /// Indexed by texture id; a freed row is the empty default.
+    slots: Vec<State>,
 }
 
 #[derive(Default)]
@@ -99,10 +99,42 @@ pub(super) struct Batch {
     pub(super) buffer_regions: Vec<vk::BufferCopy2>,
     pub(super) image_regions: Vec<vk::BufferImageCopy2>,
     pub(super) written: Vec<(u32, u32)>,
-    /// Per buffer, the bounding half-open range of the copies emitted since the last copy-to-copy barrier.
     /// The stage the frame's first use of the acquired swapchain image needs the acquire semaphore waited at.
     pub(super) acquire_stage: vk::PipelineStageFlags2,
-    pub(super) buffer_write_spans: HashMap<vk::Buffer, (u64, u64)>,
+    /// Per buffer, the bounding half-open range of the copies emitted since the last copy-to-copy barrier.
+    pub(super) buffer_write_spans: WriteSpans,
+}
+
+/// Per-[`super::Buffer`] index write ranges, `(u64::MAX, 0)` for none; `touched` lists the set ones for the reset.
+#[derive(Default)]
+pub(super) struct WriteSpans {
+    spans: Vec<(u64, u64)>,
+    touched: Vec<u32>,
+}
+
+impl WriteSpans {
+    pub(super) fn get(&self, id: u32) -> Option<(u64, u64)> {
+        self.spans.get(id as usize).copied().filter(|s| s.0 < s.1)
+    }
+
+    pub(super) fn widen(&mut self, id: u32, start: u64, end: u64) {
+        let i = id as usize;
+        if i >= self.spans.len() {
+            self.spans.resize(i + 1, (u64::MAX, 0));
+        }
+        let span = &mut self.spans[i];
+        if span.0 >= span.1 {
+            self.touched.push(id);
+        }
+        span.0 = span.0.min(start);
+        span.1 = span.1.max(end);
+    }
+
+    pub(super) fn clear(&mut self) {
+        for id in self.touched.drain(..) {
+            self.spans[id as usize] = (u64::MAX, 0);
+        }
+    }
 }
 
 // SAFETY: the barriers' and copy regions' `p_next` is always null; the vectors are plain data.
@@ -163,37 +195,31 @@ pub(super) struct Range {
 }
 
 impl TextureStates {
-    pub(super) fn alloc(&mut self, layers: u32, mips: u32, depth: bool, initial: Use) -> u32 {
-        let state = State {
+    pub(super) fn init(&mut self, id: u32, layers: u32, mips: u32, depth: bool, initial: Use) {
+        let id = id as usize;
+        if self.slots.len() <= id {
+            self.slots.resize_with(id + 1, State::default);
+        }
+        self.slots[id] = State {
             layers,
             mips,
             depth,
             uniform: Some(initial),
             uses: Vec::new(),
         };
-        if let Some(id) = self.free.pop() {
-            self.slots[id as usize] = Some(state);
-            id
-        } else {
-            self.slots.push(Some(state));
-            (self.slots.len() - 1) as u32
-        }
     }
 
     pub(super) fn free(&mut self, id: u32) {
-        self.slots[id as usize] = None;
-        self.free.push(id);
+        self.slots[id as usize] = State::default();
     }
 
     pub(super) fn reset(&mut self, id: u32, u: Use) {
-        if let Some(s) = &mut self.slots[id as usize] {
-            s.uniform = Some(u);
-        }
+        self.slots[id as usize].uniform = Some(u);
     }
 
     /// Moves `range` of texture `id` (image `image`) to `new`, appending the barriers it needs to `out`.
     /// `discard` drops the old contents (the pass clears or the whole range is overwritten): the barrier's old
-    /// layout is `UNDEFINED`. Returns whether a barrier waited on an earlier write.
+    /// layout is `UNDEFINED`.
     pub(super) fn transition(
         &mut self,
         id: u32,
@@ -202,15 +228,12 @@ impl TextureStates {
         new: Use,
         discard: bool,
         out: &mut Batch,
-    ) -> bool {
-        let Some(state) = self.slots[id as usize].as_mut() else {
-            return false;
-        };
+    ) {
+        let state = &mut self.slots[id as usize];
         let full = range.mip == 0
             && range.mips == state.mips
             && range.layer == 0
             && range.layers == state.layers;
-        let mut hazard = false;
         let depth = state.depth;
         let aspect = if depth {
             vk::ImageAspectFlags::DEPTH
@@ -221,7 +244,6 @@ impl TextureStates {
             if old == new && !old.is_write() {
                 return;
             }
-            hazard |= old.is_write();
             let (old_layout, mut src_stage, src_access) = old.params(depth);
             if old == Use::Acquired {
                 // The acquire semaphore is waited at the stage of the image's first use.
@@ -261,10 +283,10 @@ impl TextureStates {
             if full {
                 emit(old, 0, range.mips, 0, range.layers);
                 state.uniform = Some(new);
-                return hazard;
+                return;
             }
             if old == new && !old.is_write() {
-                return false;
+                return;
             }
             state.uses.clear();
             state.uses.resize((state.layers * state.mips) as usize, old);
@@ -294,6 +316,5 @@ impl TextureStates {
         if full {
             state.uniform = Some(new);
         }
-        hazard
     }
 }

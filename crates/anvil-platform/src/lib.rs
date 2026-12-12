@@ -2,7 +2,7 @@
 //!
 //! - [`time`]: monotonic [`time::Instant`], precise [`time::sleep`].
 //! - [`thread`]: named spawn with a stack size, [`thread::scope`], [`thread::available_parallelism`], a dense
-//!   per-thread [`thread::index`], [`thread::LocalKey`].
+//!   per-thread [`thread::index`].
 //! - [`sync`]: futex [`sync::Mutex`], [`sync::Parker`], [`sync::PerThread`] (one cache-line slot per thread).
 //! - [`dylib`]: `dlopen` / `LoadLibrary`, so `anvil-window` and the renderer reach system libraries without linking.
 //! - [`signal`]: Ctrl-C as a flag.

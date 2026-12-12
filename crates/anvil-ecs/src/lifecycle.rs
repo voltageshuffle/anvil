@@ -1,26 +1,12 @@
-//! This module contains various tools to allow you to react to component insertion or removal,
-//! as well as entity spawning and despawning.
-//!
-//! There are four main ways to react to these lifecycle events:
-//!
-//! 1. Using component hooks, which act as inherent constructors and destructors for components.
-//! 2. Using [observers], which are a user-extensible way to respond to events, including component lifecycle events.
-//! 3. Using the [`RemovedComponents`] system parameter, which offers an event-style interface.
-//! 4. Using the [`Added`] query filter, which checks each component to see if it has been added since the last time a system ran.
+//! Component lifecycle: hooks (`on_insert`, `on_discard`, `on_remove`, `on_despawn`; fixed per component type) and the
 use crate::{
-    bundle::Bundle,
     change_detection::Tick,
-    component::{Component, ComponentId, ComponentIdFor},
+    component::{Component, ComponentId},
     entity::Entity,
-    event::{EntityComponentsTrigger, EntityEvent, EventKey, EventPattern},
     message::{Message, MessageCursor, MessageIterator, Messages},
-    relationship::RelationshipHookMode,
     storage::SparseSet,
-    system::{
-        Local, ReadOnlySystemParam, SystemAccess, SystemMeta, SystemParam,
-        SystemParamValidationError,
-    },
-    world::{DeferredWorld, World, unsafe_world_cell::UnsafeWorldCell},
+    system::{Local, ReadOnlySystemParam, SystemAccess, SystemMeta, SystemParam},
+    world::{DeferredWorld, FromWorld, World, unsafe_world_cell::UnsafeWorldCell},
 };
 
 use core::{
@@ -28,41 +14,21 @@ use core::{
     iter,
     marker::PhantomData,
     ops::{Deref, DerefMut},
-    option,
 };
 
-/// The type used for [`Component`] lifecycle hooks such as `on_add`, `on_insert` or `on_remove`.
+/// The type used for [`Component`] lifecycle hooks such as `on_insert` or `on_remove`.
 pub type ComponentHook = for<'w> fn(DeferredWorld<'w>, HookContext);
 
 /// Context provided to a [`ComponentHook`].
 #[derive(Clone, Copy, Debug)]
 pub struct HookContext {
-    /// The [`Entity`] this hook was invoked for.
     pub entity: Entity,
-    /// The [`ComponentId`] this hook was invoked for.
     pub component_id: ComponentId,
-    /// Configures how relationship hooks will run
-    pub relationship_hook_mode: RelationshipHookMode,
 }
 
-/// [`World`]-mutating functions that run as part of lifecycle events of a [`Component`].
-///
-/// Hooks are functions that run when a component is added, overwritten, or removed from an entity.
-/// These are intended to be used for structural side effects that need to happen when a component is added or removed,
-/// and are not intended for general-purpose logic.
-///
-/// For example, you might use a hook to update a cached index when a component is added,
-/// to clean up resources when a component is removed,
-/// or to keep hierarchical data structures across entities in sync.
-///
-/// This information is stored in the [`ComponentInfo`](crate::component::ComponentInfo) of the associated component.
-///
-/// There are two ways of configuring hooks for a component:
-/// 1. Defining the relevant hooks on the [`Component`] implementation
-/// 2. Using the `World::register_component_hooks` method
+/// The hooks of a [`Component`], copied from its trait impl when it is registered.
 #[derive(Debug, Clone, Default)]
 pub struct ComponentHooks {
-    pub(crate) on_add: Option<ComponentHook>,
     pub(crate) on_insert: Option<ComponentHook>,
     pub(crate) on_discard: Option<ComponentHook>,
     pub(crate) on_remove: Option<ComponentHook>,
@@ -71,238 +37,15 @@ pub struct ComponentHooks {
 
 impl ComponentHooks {
     pub(crate) fn update_from_component<C: Component + ?Sized>(&mut self) -> &mut Self {
-        if let Some(hook) = C::on_add() {
-            self.on_add(hook);
-        }
-        if let Some(hook) = C::on_insert() {
-            self.on_insert(hook);
-        }
-        if let Some(hook) = C::on_discard() {
-            self.on_discard(hook);
-        }
-        if let Some(hook) = C::on_remove() {
-            self.on_remove(hook);
-        }
-        if let Some(hook) = C::on_despawn() {
-            self.on_despawn(hook);
-        }
-
+        self.on_insert = C::on_insert();
+        self.on_discard = C::on_discard();
+        self.on_remove = C::on_remove();
+        self.on_despawn = C::on_despawn();
         self
     }
-
-    /// Register a [`ComponentHook`] that will be run when this component is added to an entity.
-    /// An `on_add` hook will always run before `on_insert` hooks. Spawning an entity counts as
-    /// adding all of its components.
-    pub fn on_add(&mut self, hook: ComponentHook) -> &mut Self {
-        self.try_on_add(hook)
-            .expect("Component already has an on_add hook")
-    }
-
-    /// Register a [`ComponentHook`] that will be run when this component is added (with `.insert`)
-    /// or replaced.
-    ///
-    /// An `on_insert` hook always runs after any `on_add` hooks (if the entity didn't already have the component).
-    pub fn on_insert(&mut self, hook: ComponentHook) -> &mut Self {
-        self.try_on_insert(hook)
-            .expect("Component already has an on_insert hook")
-    }
-
-    /// Register a [`ComponentHook`] that will be run when this component is about to be dropped,
-    /// such as being replaced (with `.insert`) or removed.
-    ///
-    /// If this component is inserted onto an entity that already has it, this hook will run before the value is replaced,
-    /// allowing access to the previous data just before it is dropped.
-    /// This hook does *not* run if the entity did not already have this component.
-    ///
-    /// An `on_discard` hook always runs before any `on_remove` hooks (if the component is being removed from the entity).
-    pub fn on_discard(&mut self, hook: ComponentHook) -> &mut Self {
-        self.try_on_discard(hook)
-            .expect("Component already has an on_discard hook")
-    }
-
-    /// Register a [`ComponentHook`] that will be run when this component is removed from an entity.
-    /// Despawning an entity counts as removing all of its components.
-    pub fn on_remove(&mut self, hook: ComponentHook) -> &mut Self {
-        self.try_on_remove(hook)
-            .expect("Component already has an on_remove hook")
-    }
-
-    /// Register a [`ComponentHook`] that will be run for each component on an entity when it is despawned.
-    pub fn on_despawn(&mut self, hook: ComponentHook) -> &mut Self {
-        self.try_on_despawn(hook)
-            .expect("Component already has an on_despawn hook")
-    }
-
-    /// Attempt to register a [`ComponentHook`] that will be run when this component is added to an entity.
-    ///
-    /// This is a fallible version of [`Self::on_add`].
-    ///
-    /// Returns `None` if the component already has an `on_add` hook.
-    pub fn try_on_add(&mut self, hook: ComponentHook) -> Option<&mut Self> {
-        if self.on_add.is_some() {
-            return None;
-        }
-        self.on_add = Some(hook);
-        Some(self)
-    }
-
-    /// Attempt to register a [`ComponentHook`] that will be run when this component is added (with `.insert`)
-    ///
-    /// This is a fallible version of [`Self::on_insert`].
-    ///
-    /// Returns `None` if the component already has an `on_insert` hook.
-    pub fn try_on_insert(&mut self, hook: ComponentHook) -> Option<&mut Self> {
-        if self.on_insert.is_some() {
-            return None;
-        }
-        self.on_insert = Some(hook);
-        Some(self)
-    }
-
-    /// Attempt to register a [`ComponentHook`] that will be run when this component is replaced (with `.insert`) or removed
-    ///
-    /// This is a fallible version of [`Self::on_discard`].
-    ///
-    /// Returns `None` if the component already has an `on_discard` hook.
-    pub fn try_on_discard(&mut self, hook: ComponentHook) -> Option<&mut Self> {
-        if self.on_discard.is_some() {
-            return None;
-        }
-        self.on_discard = Some(hook);
-        Some(self)
-    }
-
-    /// Attempt to register a [`ComponentHook`] that will be run when this component is removed from an entity.
-    ///
-    /// This is a fallible version of [`Self::on_remove`].
-    ///
-    /// Returns `None` if the component already has an `on_remove` hook.
-    pub fn try_on_remove(&mut self, hook: ComponentHook) -> Option<&mut Self> {
-        if self.on_remove.is_some() {
-            return None;
-        }
-        self.on_remove = Some(hook);
-        Some(self)
-    }
-
-    /// Attempt to register a [`ComponentHook`] that will be run for each component on an entity when it is despawned.
-    ///
-    /// This is a fallible version of [`Self::on_despawn`].
-    ///
-    /// Returns `None` if the component already has an `on_despawn` hook.
-    pub fn try_on_despawn(&mut self, hook: ComponentHook) -> Option<&mut Self> {
-        if self.on_despawn.is_some() {
-            return None;
-        }
-        self.on_despawn = Some(hook);
-        Some(self)
-    }
-}
-
-/// [`EventKey`] for [`Add`]
-pub const ADD: EventKey = EventKey(crate::component::ADD);
-/// [`EventKey`] for [`Insert`]
-pub const INSERT: EventKey = EventKey(crate::component::INSERT);
-/// [`EventKey`] for [`Discard`]
-pub const DISCARD: EventKey = EventKey(crate::component::DISCARD);
-/// [`EventKey`] for [`Remove`]
-pub const REMOVE: EventKey = EventKey(crate::component::REMOVE);
-/// [`EventKey`] for [`Despawn`]
-pub const DESPAWN: EventKey = EventKey(crate::component::DESPAWN);
-
-/// Trigger emitted when a component is inserted onto an entity that does not already have that
-/// component. Runs before `Insert`.
-/// See [`ComponentHooks::on_add`](`crate::lifecycle::ComponentHooks::on_add`) for more information.
-#[derive(Debug, Clone, EntityEvent)]
-#[entity_event(trigger = EntityComponentsTrigger<'a>)]
-pub struct AddEvent {
-    /// The entity this component was added to.
-    pub entity: Entity,
-}
-
-/// [`EventPattern`] for an [`AddEvent`] on a given bundle of components.
-pub struct Add<B: Bundle>(PhantomData<B>);
-
-impl<B: Bundle> EventPattern for Add<B> {
-    type Event = AddEvent;
-    type Components = B;
-}
-
-/// Trigger emitted when a component is inserted, regardless of whether or not the entity already
-/// had that component. Runs after `Add`, if it ran.
-/// See [`ComponentHooks::on_insert`](`crate::lifecycle::ComponentHooks::on_insert`) for more information.
-#[derive(Debug, Clone, EntityEvent)]
-#[entity_event(trigger = EntityComponentsTrigger<'a>)]
-pub struct InsertEvent {
-    /// The entity this component was inserted into.
-    pub entity: Entity,
-}
-
-/// [`EventPattern`] for an [`InsertEvent`] on a given bundle of components.
-pub struct Insert<B: Bundle>(PhantomData<B>);
-
-impl<B: Bundle> EventPattern for Insert<B> {
-    type Event = InsertEvent;
-    type Components = B;
-}
-
-/// Trigger emitted when a component is removed from an entity, regardless
-/// of whether or not it is later replaced.
-///
-/// Runs before the value is replaced, so you can still access the original component data.
-/// See [`ComponentHooks::on_discard`](`crate::lifecycle::ComponentHooks::on_discard`) for more information.
-#[derive(Debug, Clone, EntityEvent)]
-#[entity_event(trigger = EntityComponentsTrigger<'a>)]
-pub struct DiscardEvent {
-    /// The entity that held this component before it was discarded.
-    pub entity: Entity,
-}
-
-/// [`EventPattern`] for a [`DiscardEvent`] on a given bundle of components.
-pub struct Discard<B: Bundle>(PhantomData<B>);
-
-impl<B: Bundle> EventPattern for Discard<B> {
-    type Event = DiscardEvent;
-    type Components = B;
-}
-
-/// Trigger emitted when a component is removed from an entity, and runs before the component is
-/// removed, so you can still access the component data.
-/// See [`ComponentHooks::on_remove`](`crate::lifecycle::ComponentHooks::on_remove`) for more information.
-#[derive(Debug, Clone, EntityEvent)]
-#[entity_event(trigger = EntityComponentsTrigger<'a>)]
-pub struct RemoveEvent {
-    /// The entity this component was removed from.
-    pub entity: Entity,
-}
-
-/// [`EventPattern`] for a [`RemoveEvent`] on a given bundle of components.
-pub struct Remove<B: Bundle>(PhantomData<B>);
-
-impl<B: Bundle> EventPattern for Remove<B> {
-    type Event = RemoveEvent;
-    type Components = B;
-}
-
-/// [`EntityEvent`] emitted for each component on an entity when it is despawned.
-/// See [`ComponentHooks::on_despawn`](`crate::lifecycle::ComponentHooks::on_despawn`) for more information.
-#[derive(Debug, Clone, EntityEvent)]
-#[entity_event(trigger = EntityComponentsTrigger<'a>)]
-pub struct DespawnEvent {
-    /// The entity that held this component before it was despawned.
-    pub entity: Entity,
-}
-
-/// [`EventPattern`] for a [`DespawnEvent`] on a given bundle of components.
-pub struct Despawn<B: Bundle>(PhantomData<B>);
-
-impl<B: Bundle> EventPattern for Despawn<B> {
-    type Event = DespawnEvent;
-    type Components = B;
 }
 
 /// Wrapper around [`Entity`] for [`RemovedComponents`].
-/// Internally, `RemovedComponents` uses these as an [`Messages<RemovedComponentEntity>`].
 #[derive(Message, Debug, Clone)]
 pub struct RemovedComponentEntity(Entity);
 
@@ -313,8 +56,6 @@ impl From<RemovedComponentEntity> for Entity {
     }
 }
 
-/// Wrapper around a [`MessageCursor<RemovedComponentEntity>`] so that we
-/// can differentiate messages between components.
 #[derive(Debug)]
 pub struct RemovedComponentReader<T>
 where
@@ -359,15 +100,12 @@ impl RemovedComponentMessages {
         }
     }
 
-    /// For each type of component, swaps the event buffers and clears the oldest event buffer.
-    /// In general, this should be called once per frame/update.
     pub fn update(&mut self) {
         for (_component_id, messages) in self.event_sets.iter_mut() {
             messages.update();
         }
     }
 
-    /// Gets the event storage for a given component.
     pub fn get(
         &self,
         component_id: impl Into<ComponentId>,
@@ -375,93 +113,87 @@ impl RemovedComponentMessages {
         self.event_sets.get(component_id.into())
     }
 
-    /// Writes a removal message for the specified component.
-    pub fn write(&mut self, component_id: impl Into<ComponentId>, entity: Entity) {
+    /// # Safety
+    /// `component_id` must have been passed to [`Self::watch`].
+    #[inline]
+    pub(crate) unsafe fn get_unchecked(
+        &self,
+        component_id: ComponentId,
+    ) -> &Messages<RemovedComponentEntity> {
+        // SAFETY: forwarded; queues are never removed once watched.
+        unsafe { self.event_sets.get_unchecked(component_id) }
+    }
+
+    /// Starts recording removals of `component_id`; called when a [`RemovedComponents`] param is initialised.
+    pub(crate) fn watch(&mut self, component_id: ComponentId) {
         self.event_sets
-            .get_or_insert_with(component_id.into(), Default::default)
-            .write(RemovedComponentEntity(entity));
+            .get_or_insert_with(component_id, Default::default);
+    }
+
+    /// Records a removal; component types no [`RemovedComponents`] reads have no queue and are skipped.
+    #[inline]
+    pub fn write(&mut self, component_id: impl Into<ComponentId>, entity: Entity) {
+        if let Some(messages) = self.event_sets.get_mut(component_id.into()) {
+            messages.write(RemovedComponentEntity(entity));
+        }
     }
 }
 
 /// A [`SystemParam`] that yields entities that had their `T` [`Component`]
-/// removed or have been despawned with it.
-///
-/// This acts effectively the same as a [`MessageReader`](crate::message::MessageReader).
-///
-/// Unlike hooks or observers (see the [lifecycle](crate) module docs),
-/// this does not allow you to see which data existed before removal.
-///
-/// If you are using `anvil_ecs` as a standalone crate,
-/// note that the [`RemovedComponents`] list will not be automatically cleared for you,
-/// and will need to be manually flushed using [`World::clear_trackers`](World::clear_trackers).
-///
-/// For users of `engine` and `anvil_appcore`, [`World::clear_trackers`](World::clear_trackers) is
-/// automatically called by `anvil_appcore::App::update` and `anvil_appcore::SubApp::update`.
-/// For the main world, this is delayed until after all `SubApp`s have run.
 #[derive(SystemParam)]
 pub struct RemovedComponents<'w, 's, T: Component> {
-    component_id: ComponentIdFor<'s, T>,
+    component_id: Local<'s, WatchedId<T>>,
     reader: Local<'s, RemovedComponentReader<T>>,
     message_sets: &'w RemovedComponentMessages,
 }
 
+/// The id of `T`, registered and watched for removals at param init.
+struct WatchedId<T: Component> {
+    id: ComponentId,
+    marker: PhantomData<T>,
+}
+
+impl<T: Component> FromWorld for WatchedId<T> {
+    fn from_world(world: &mut World) -> Self {
+        let id = world.register_component::<T>();
+        world.removed_components.watch(id);
+        Self {
+            id,
+            marker: PhantomData,
+        }
+    }
+}
+
 /// Iterator over entities that had a specific component removed.
-///
-/// See [`RemovedComponents`].
 pub type RemovedIter<'a> = iter::Map<
-    iter::Flatten<option::IntoIter<iter::Cloned<MessageIterator<'a, RemovedComponentEntity>>>>,
+    iter::Cloned<MessageIterator<'a, RemovedComponentEntity>>,
     fn(RemovedComponentEntity) -> Entity,
 >;
 
-// For all practical purposes, the api surface of `RemovedComponents<T>`
-// should be similar to `MessageReader<T>` to reduce confusion.
 impl<'w, 's, T: Component> RemovedComponents<'w, 's, T> {
-    /// Fetch underlying [`Messages`].
-    pub fn messages(&self) -> Option<&Messages<RemovedComponentEntity>> {
-        self.message_sets.get(self.component_id.get())
+    /// Invariant: `WatchedId::from_world` created this queue at param init and queues are never removed.
+    #[inline]
+    fn queue(&self) -> &'w Messages<RemovedComponentEntity> {
+        debug_assert!(self.message_sets.get(self.component_id.id).is_some());
+        // SAFETY: the invariant above.
+        unsafe { self.message_sets.get_unchecked(self.component_id.id) }
     }
 
-    /// Destructures to get a mutable reference to the `MessageCursor`
-    /// and a reference to `Messages`.
-    ///
-    /// This is necessary since Rust can't detect destructuring through methods and most
-    /// usecases of the reader uses the `Messages` as well.
-    pub fn reader_mut_with_messages(
-        &mut self,
-    ) -> Option<(
-        &mut RemovedComponentReader<T>,
-        &Messages<RemovedComponentEntity>,
-    )> {
-        self.message_sets
-            .get(self.component_id.get())
-            .map(|messages| (&mut *self.reader, messages))
-    }
-
-    /// Iterates over the messages this [`RemovedComponents`] has not seen yet. This updates the
-    /// [`RemovedComponents`]'s message counter, which means subsequent message reads will not include messages
-    /// that happened before now.
     pub fn read(&mut self) -> RemovedIter<'_> {
-        self.reader_mut_with_messages()
-            .map(|(reader, messages)| reader.read(messages).cloned())
-            .into_iter()
-            .flatten()
+        let messages = self.queue();
+        self.reader
+            .read(messages)
+            .cloned()
             .map(RemovedComponentEntity::into)
     }
 
-    /// Returns `true` if there are no messages available to read.
     pub fn is_empty(&self) -> bool {
-        self.messages()
-            .is_none_or(|messages| self.reader.is_empty(messages))
+        self.reader.is_empty(self.queue())
     }
 
-    /// Consumes all available messages.
-    ///
-    /// This means these messages will not appear in calls to [`RemovedComponents::read()`] or
-    /// [`RemovedComponents::read_with_id()`] and [`RemovedComponents::is_empty()`] will return `true`.
     pub fn clear(&mut self) {
-        if let Some((reader, messages)) = self.reader_mut_with_messages() {
-            reader.clear(messages);
-        }
+        let messages = self.queue();
+        self.reader.clear(messages);
     }
 }
 
@@ -490,7 +222,7 @@ unsafe impl<'a> SystemParam for &'a RemovedComponentMessages {
         _system_meta: &SystemMeta,
         world: UnsafeWorldCell<'w>,
         _change_tick: Tick,
-    ) -> Result<Self::Item<'w, 's>, SystemParamValidationError> {
-        Ok(world.removed_components())
+    ) -> Self::Item<'w, 's> {
+        world.removed_components()
     }
 }

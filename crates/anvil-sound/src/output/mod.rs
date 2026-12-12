@@ -15,7 +15,6 @@
 //! The callback runs on the backend's audio thread. It must write every sample of the slice it is given (the
 //! contents on entry are unspecified) and should not block.
 
-use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 #[cfg(all(target_os = "linux", any(feature = "pipewire", feature = "alsa")))]
@@ -46,8 +45,26 @@ unsafe fn function<F: Copy>(lib: &Library, name: &CStr) -> Option<F> {
 /// The sample rate every [`Output`] runs at.
 pub const OUT_HZ: u32 = 48_000;
 
-/// The callback that produces audio: it receives whole stereo frames (`len` is even, L then R).
-pub type Fill = Box<dyn FnMut(&mut [f32]) + Send>;
+/// The result a WASAPI render thread reports once its stream runs (the buffer event, to wake it on drop) or failed.
+/// One lives in each [`Playback`](crate::mix::Playback)'s leaked output slot.
+#[cfg(all(windows, feature = "wasapi"))]
+pub(crate) struct Startup {
+    pub(crate) result: anvil_platform::sync::Mutex<Option<Option<usize>>>,
+    pub(crate) parker: anvil_platform::sync::Parker,
+}
+
+#[cfg(all(windows, feature = "wasapi"))]
+impl Startup {
+    pub(crate) const fn new() -> Self {
+        Startup {
+            result: anvil_platform::sync::Mutex::new(None),
+            parker: anvil_platform::sync::Parker::new(),
+        }
+    }
+}
+
+/// The callback that produces audio: [`Fill::fill`] receives whole stereo frames (`len` is even, L then R).
+pub(crate) use crate::mix::PumpCallback as Fill;
 
 pub struct OutputDevice {
     /// What [`open`] takes: the PipeWire `node.name`, or the WASAPI endpoint id.
@@ -91,7 +108,7 @@ pub fn devices() -> Vec<OutputDevice> {
 /// Opens the stream on the device `id` of [`devices`], or on the system default for `None`, and starts calling
 /// `fill`. An id that no longer exists plays on the default device (WASAPI) or is left to the session manager's
 /// routing (PipeWire). `None` when no backend could be opened (or none is compiled in).
-pub fn open(app_name: &CStr, device: Option<&str>, fill: Fill) -> Option<Output> {
+pub(crate) fn open(app_name: &CStr, device: Option<&str>, fill: Fill) -> Option<Output> {
     // Only some backends read these.
     let _ = (app_name, device);
     #[cfg(all(target_os = "linux", feature = "pipewire"))]

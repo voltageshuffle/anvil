@@ -10,7 +10,6 @@ pub struct MessageIterator<'a, M: Message> {
 }
 
 impl<'a, M: Message> MessageIterator<'a, M> {
-    /// Creates an iterator over the `messages` that `reader` has not seen yet.
     pub fn new(reader: &'a mut MessageCursor<M>, messages: &'a Messages<M>) -> Self {
         let a_index = reader
             .last_message_count
@@ -24,7 +23,6 @@ impl<'a, M: Message> MessageIterator<'a, M> {
         let unread = a.len() + b.len();
         debug_assert_eq!(unread, reader.len(messages));
         reader.last_message_count = messages.message_count - unread;
-        // Oldest messages first.
         let chain = a.iter().chain(b.iter());
 
         Self {

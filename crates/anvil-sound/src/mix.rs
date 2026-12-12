@@ -1,54 +1,47 @@
 //! The mixer core: every [`Voice3d`] a game starts is summed in blocks of [`BLOCK`] frames on the audio thread
 //! ([`BusState`]), and an output stream (`output`) on the selected device plays that one stereo stream at
-//! [`OUT_HZ`] ([`Playback`], through the [`Pump`]). The update thread and the audio thread meet in [`VoiceCtl`]
-//! (volume, pause, stop and finished flags), [`EarGains`] (a 3D voice's two ear gains) and the voice inbox and
-//! grave ([`ring`](crate::ring)).
+//! [`OUT_HZ`] ([`Playback`], through the [`Pump`]). The update thread and the audio thread meet in a voice's slot
+//! of the control table (`ctl`: volume, pause, stop and finished flags, a 3D voice's two ear gains, written
+//! through its [`VoiceId`]) and in the voice inbox and grave ([`ring`](crate::ring)).
 //!
-//! WAVs are played from memory ([`Pcm`]); big WAVs are decoded while they play on the audio thread (`Stream`,
-//! rewound in place at a loop seam); `.ogg` files are decoded by one producer thread per bus ([`VoiceStarter`])
-//! into a ring the mixer drains. Pitch / rate conversion is linear interpolation, one AVX2 kernel (`simd`) for
-//! all kinds of voice: a streamed, queued or live voice stages a few decoded stereo frames ahead and interpolates
-//! over them like a file in memory. 2D voices (`ears` None) pass through without ear gains.
-use crate::decode::{Decoder, SoundFile};
+//! WAVs are played from memory (the [`bank`](crate::bank)'s decoded samples); big WAVs are decoded while they play
+//! on the audio thread (`Stream`, rewound in place at a loop seam); `.ogg` files are decoded by one producer
+//! thread per bus ([`VoiceStarter`]) into a ring the mixer drains. Pitch / rate conversion is linear
+//! interpolation, one AVX2 kernel (`simd`) for all kinds of voice: a streamed, queued or live voice stages a few
+//! decoded stereo frames ahead and interpolates over them like a file in memory. 2D voices (`ears` None) pass
+//! through without ear gains.
+//!
+//! The audio thread never allocates or frees: a voice leaves the mixer through the grave, and the game thread drops
+//! it (releasing its control slot and its hold on the file's bank slot).
+use crate::bank::Reader;
+use crate::decode::Decoder;
 use crate::output::{self, OUT_HZ};
 use crate::ring::{Rx, Tx, channel};
+use crate::stream::{self, Consumer, Producer};
 use alloc::boxed::Box;
-use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::ffi::CStr;
-use core::ptr::NonNull;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, Ordering};
 
+mod ctl;
 mod simd;
 #[cfg(feature = "vorbis")]
 mod vorbis;
 
-/// The two ears' gains of one playing 3D voice (distance gain × pan), shared with the mixing thread; they scale
-/// the voice's volume.
-#[derive(Clone, Default)]
-pub struct EarGains(Arc<[AtomicU32; 2]>);
+pub use ctl::VoiceId;
 
-impl EarGains {
-    pub fn set(&self, g: [f32; 2]) {
-        self.0[0].store(g[0].to_bits(), Ordering::Relaxed);
-        self.0[1].store(g[1].to_bits(), Ordering::Relaxed);
-    }
+/// Voices a bus's inbox and grave hold at most (the capacity the game's `channel` may ask for).
+pub const BUS_RING: usize = 512;
+/// The game's end of a bus's voice inbox.
+pub type VoiceTx = Tx<BusVoice, BUS_RING>;
+/// A bus's end of its voice inbox / the game's end of its grave.
+pub type VoiceRx = Rx<BusVoice, BUS_RING>;
 
-    fn get(&self) -> [f32; 2] {
-        [
-            f32::from_bits(self.0[0].load(Ordering::Relaxed)),
-            f32::from_bits(self.0[1].load(Ordering::Relaxed)),
-        ]
-    }
-}
-
-#[derive(Clone)]
-pub struct Pcm {
-    pub samples: Arc<[f32]>,
-    pub channels: u16,
-    pub rate: u32,
+/// A bus's voice inbox or grave of `cap` voices (at most [`BUS_RING`]): the producer's and the consumer's end.
+pub fn bus_channel(cap: usize) -> (VoiceTx, VoiceRx) {
+    channel(cap)
 }
 
 /// Staged sources (streams, queues) read at most this many source frames per output frame; the staging buffer is
@@ -68,124 +61,114 @@ fn stage_cap(step: f64) -> usize {
     2 * (anvil_platform::math::Float::ceil((BLOCK + 1) as f64 * step) as usize + 4)
 }
 
-/// One file to play: a mono one heard in 3D (`ears` Some), or a 2D one (music, ambient loops, stereo files: `ears`
+/// One file to play: a mono one heard in 3D (`ears` Some: its first gains, kept current through
+/// [`VoiceId::set_ears`]), or a 2D one (music, ambient loops, stereo files: `ears`
 /// None, the samples pass through). `looped` repeats the file inside the voice.
 pub struct Voice3d {
-    file: SoundFile,
-    pcm: Option<Pcm>,
+    source: Source,
     looped: bool,
-    ears: Option<EarGains>,
-    /// Samples the game pushes as it makes them ([`LiveAudio`]); the other fields are then unused.
-    live: Option<LiveInput>,
+    ears: Option<[f32; 2]>,
+}
+
+enum Source {
+    /// A file in the bank: played from its decoded samples when it has them, else decoded as it plays.
+    Sound(Reader),
+    /// Samples the game pushes as it makes them ([`LiveAudio`]).
+    Live(LiveInput),
 }
 
 impl Voice3d {
-    pub fn new(file: SoundFile, pcm: Option<Pcm>, looped: bool, ears: Option<EarGains>) -> Self {
+    /// A voice of bank file `sound` (see [`crate::bank`]); it holds the file until it is dropped or has ended.
+    pub fn new(sound: u32, looped: bool, ears: Option<[f32; 2]>) -> Self {
         Voice3d {
-            file,
-            pcm,
+            source: Source::Sound(Reader::new(sound)),
             looped,
             ears,
-            live: None,
         }
     }
 
     /// A voice of pushed samples: no file, never looped, no ear gains.
     pub fn live(input: LiveInput) -> Self {
         Voice3d {
-            file: SoundFile {
-                bytes: Arc::from([]),
-            },
-            pcm: None,
+            source: Source::Live(input),
             looped: false,
             ears: None,
-            live: Some(input),
         }
     }
 
-    /// The mixer's side of the voice, played at `speed` (the file's rate × `speed`, divided by the mixer's rate).
-    /// `None` when the voice cannot be admitted: no decoder, a zero rate, a speed that is not positive and finite,
-    /// a streamed step above 16 source frames per output frame, or a Vorbis file with no frames or whose decode
-    /// thread cannot start.
+    /// The mixer's side of the voice and its control handle, played at `speed` (the file's rate × `speed`, divided
+    /// by the mixer's rate). `None` when the voice cannot be admitted: no decoder, a zero rate, a speed that is not
+    /// positive and finite, a streamed step above 16 source frames per output frame, a Vorbis file with no frames
+    /// or whose decode thread cannot start, or no free control slot.
     ///
     /// A Vorbis file is decoded on the `starter`'s thread: the call parses the headers here, then waits (the
     /// update thread, never the mixer) until the decoder has queued about 0.34 s of audio or the whole clip.
-    pub fn start(
-        self,
-        starter: &mut VoiceStarter,
-        ctl: Arc<VoiceCtl>,
-        speed: f32,
-    ) -> Option<BusVoice> {
+    pub fn start(self, starter: &mut VoiceStarter, speed: f32) -> Option<(BusVoice, VoiceId)> {
         #[cfg(not(feature = "vorbis"))]
         let _ = &starter;
-        if let Some(live) = self.live {
-            let step = playback_step(live.state.rate, speed, true)?;
-            return Some(BusVoice {
-                ctl,
-                src: Src::Live(LiveSrc {
-                    q: QueuedSrc::new(live.rx, step),
-                    state: live.state,
-                }),
-                channels: 2,
-                step,
-                looped: false,
-                ears: None,
-                gain: None,
-            });
-        }
-        let (src, channels, step) = match self.pcm {
-            Some(p) => {
-                let step = playback_step(p.rate, speed, false)?;
-                (
-                    Src::Pcm {
-                        samples: p.samples,
-                        at: 0.0,
-                    },
-                    p.channels,
-                    step,
-                )
+        let Voice3d {
+            source,
+            looped,
+            ears,
+        } = self;
+        let (src, channels, step, looped) = match source {
+            Source::Live(live) => {
+                let step = playback_step(live.rx.rate(), speed, true)?;
+                (Src::Queued(QueuedSrc::new(live.rx, step)), 2, step, false)
             }
-            None => {
-                let dec = self.file.decoder()?;
-                let (channels, rate) = (dec.channels(), dec.rate());
-                let step = playback_step(rate, speed, true)?;
-                #[cfg(feature = "vorbis")]
-                if !dec.is_wav() {
-                    let (rx, state) = starter.start_vorbis(dec, self.looped, step)?;
-                    return Some(BusVoice {
-                        ctl,
-                        src: Src::Vorbis(vorbis::VorbisSrc {
-                            q: QueuedSrc::new(rx, step),
-                            state,
-                        }),
-                        channels: 2,
+            Source::Sound(file) => {
+                if let Some((_, channels, rate)) = file.pcm() {
+                    let step = playback_step(rate, speed, false)?;
+                    (
+                        Src::Pcm { file, at: 0.0 },
+                        channels.max(1) as usize,
                         step,
-                        looped: false,
-                        ears: self.ears,
-                        gain: None,
-                    });
-                }
-                (
-                    Src::Stream(Box::new(Stream {
+                        looped,
+                    )
+                } else {
+                    let dec = Decoder::new(file)?;
+                    let (channels, rate) = (dec.channels(), dec.rate());
+                    let step = playback_step(rate, speed, true)?;
+                    #[cfg(feature = "vorbis")]
+                    if !dec.is_wav() {
+                        let rx = starter.start_vorbis(dec, looped, step)?;
+                        let src = Src::Queued(QueuedSrc::new(rx, step));
+                        return Self::admit(src, 2, step, false, ears);
+                    }
+                    let src = Src::Stream(Box::new(Stream {
                         dec,
                         buf: Vec::with_capacity(stage_cap(step)),
                         pos: 0.0,
                         eof: false,
-                    })),
-                    channels,
-                    step,
-                )
+                    }));
+                    (src, channels.max(1) as usize, step, looped)
+                }
             }
         };
-        Some(BusVoice {
-            ctl,
+        Self::admit(src, channels, step, looped, ears)
+    }
+
+    fn admit(
+        src: Src,
+        channels: usize,
+        step: f64,
+        looped: bool,
+        ears: Option<[f32; 2]>,
+    ) -> Option<(BusVoice, VoiceId)> {
+        let id = VoiceId::alloc()?;
+        if let Some(g) = ears {
+            id.set_ears(g);
+        }
+        let voice = BusVoice {
+            id,
             src,
-            channels: channels.max(1) as usize,
+            channels,
             step,
-            looped: self.looped,
-            ears: self.ears,
+            looped,
+            ears: ears.is_some(),
             gain: None,
-        })
+        };
+        Some((voice, id))
     }
 }
 
@@ -207,12 +190,7 @@ impl VoiceStarter {
     }
 
     #[cfg(feature = "vorbis")]
-    fn start_vorbis(
-        &mut self,
-        dec: Decoder,
-        looped: bool,
-        step: f64,
-    ) -> Option<(Rx<[f32; 2]>, Arc<vorbis::StreamState>)> {
+    fn start_vorbis(&mut self, dec: Decoder, looped: bool, step: f64) -> Option<Consumer> {
         vorbis::start(&mut self.worker, dec, looped, step)
     }
 }
@@ -223,54 +201,6 @@ impl Default for VoiceStarter {
     }
 }
 
-/// What the game sets of a playing voice and what the mixer reports back.
-pub struct VoiceCtl {
-    /// Linear gain (f32 bits).
-    volume: AtomicU32,
-    paused: AtomicBool,
-    /// Set when the game drops the voice handle: the mixer lets it go.
-    stopped: AtomicBool,
-    done: AtomicBool,
-}
-
-impl Default for VoiceCtl {
-    /// Paused at zero volume until the game starts it.
-    fn default() -> Self {
-        VoiceCtl {
-            volume: AtomicU32::new(0),
-            paused: AtomicBool::new(true),
-            stopped: AtomicBool::new(false),
-            done: AtomicBool::new(false),
-        }
-    }
-}
-
-impl VoiceCtl {
-    /// Linear gain.
-    pub fn set_volume(&self, v: f32) {
-        self.volume.store(v.to_bits(), Ordering::Relaxed);
-    }
-
-    pub fn set_paused(&self, paused: bool) {
-        self.paused.store(paused, Ordering::Relaxed);
-    }
-
-    /// The mixer is done with the voice (its file ended or it was stopped).
-    pub fn finished(&self) -> bool {
-        self.done.load(Ordering::Relaxed)
-    }
-
-    /// Ends the voice without the mixer having taken it (it could not be queued).
-    pub fn finish(&self) {
-        self.done.store(true, Ordering::Relaxed);
-    }
-
-    /// The game let the voice go: the mixer drops it.
-    pub fn stop(&self) {
-        self.stopped.store(true, Ordering::Relaxed);
-    }
-}
-
 /// Frames mixed at a time (5.8 ms at 44.1 kHz); a voice's volume and pan changes ramp across one.
 pub const BLOCK: usize = 256;
 
@@ -278,8 +208,8 @@ pub const BLOCK: usize = 256;
 /// rate ([`OUT_HZ`]). Owned by the [`Pump`] of a [`Playback`], so a device switch keeps the voices. The audio thread
 /// never allocates or frees: new voices arrive through `inbox`, finished ones leave through `grave` to be dropped by the update thread.
 pub struct BusState {
-    inbox: Rx<BusVoice>,
-    grave: Tx<BusVoice>,
+    inbox: VoiceRx,
+    grave: VoiceTx,
     voices: Vec<BusVoice>,
     /// The most voices mixed at once; the rest waits in the inbox.
     cap: usize,
@@ -288,7 +218,7 @@ pub struct BusState {
 }
 
 impl BusState {
-    pub fn new(inbox: Rx<BusVoice>, grave: Tx<BusVoice>, cap: usize) -> BusState {
+    pub fn new(inbox: VoiceRx, grave: VoiceTx, cap: usize) -> BusState {
         BusState {
             inbox,
             grave,
@@ -317,16 +247,24 @@ impl BusState {
         let mut i = 0;
         while i < voices.len() {
             let v = &mut voices[i];
-            if !v.ctl.done.load(Ordering::Relaxed) && !v.mix(out) {
-                v.ctl.done.store(true, Ordering::Relaxed);
+            let c = v.id.ctl();
+            if !c.done.load(Ordering::Relaxed) && !v.mix(out) {
+                c.done.store(true, Ordering::Relaxed);
             }
-            if v.ctl.done.load(Ordering::Relaxed) && grave.has_room() {
+            if c.done.load(Ordering::Relaxed) && grave.has_room() {
                 let pushed = grave.push(voices.swap_remove(i)).is_ok();
                 debug_assert!(pushed);
             } else {
                 i += 1;
             }
         }
+    }
+}
+
+impl Drop for BusState {
+    /// Voices still queued go with the bus (the mixing list drops by itself).
+    fn drop(&mut self) {
+        while self.inbox.pop().is_some() {}
     }
 }
 
@@ -369,21 +307,55 @@ impl Pump {
     }
 }
 
-/// A [`Pump`] at a stable address: the active output's callback is its only user.
-struct PumpSlot(UnsafeCell<Pump>);
+/// What the active output's callback and its [`Playback`] share, leaked once per [`Playback`]: the [`Pump`] (the
+/// callback is its only user) and the output's stop flag.
+#[cfg_attr(
+    not(any(feature = "pipewire", feature = "alsa", feature = "wasapi")),
+    allow(dead_code, reason = "only output backends use the callback")
+)]
+struct PumpSlot {
+    pump: UnsafeCell<Pump>,
+    /// Asked of a thread-driven backend (ALSA, WASAPI) to end its loop; cleared when a stream opens.
+    stop: AtomicBool,
+    /// A WASAPI render thread's start-up result.
+    #[cfg(all(windows, feature = "wasapi"))]
+    startup: output::Startup,
+}
 
-/// The output callback's pointer to the [`PumpSlot`] of its [`Playback`].
-struct PumpCallback(NonNull<PumpSlot>);
+// SAFETY: the pump is touched only by the one live callback (`PumpCallback::fill`, on the audio thread) or, once the
+// stream is stopped, by `Playback::drop`; the stop flag and the start-up result are synchronised.
+unsafe impl Sync for PumpSlot {}
 
-// SAFETY: the callback is moved to the audio thread, which is the only code that touches the slot while the
-// output exists; `Playback` stops (and so quiesces) the output before touching or freeing the slot. Not `Sync`.
-unsafe impl Send for PumpCallback {}
+/// The output callback's handle on the [`PumpSlot`] of its [`Playback`].
+#[cfg_attr(
+    not(any(feature = "pipewire", feature = "alsa", feature = "wasapi")),
+    allow(dead_code, reason = "only output backends use the callback")
+)]
+pub(crate) struct PumpCallback(&'static PumpSlot);
 
 impl PumpCallback {
-    fn fill(&mut self, out: &mut [f32]) {
-        // SAFETY: the slot outlives the output (`Playback::drop` / `stop` drop the output first), and this is the
+    #[cfg_attr(
+        not(any(feature = "pipewire", feature = "alsa", feature = "wasapi")),
+        allow(dead_code, reason = "only output backends use the callback")
+    )]
+    pub(crate) fn fill(&mut self, out: &mut [f32]) {
+        // SAFETY: the pump outlives the output (`Playback::drop` / `stop` drop the output first), and this is the
         // only live callback, so this is the only `&mut Pump`.
-        unsafe { (*(*self.0.as_ptr()).0.get()).fill(out) }
+        unsafe { (*self.0.pump.get()).fill(out) }
+    }
+
+    /// The flag a thread-driven backend polls: set (by its stream's drop) to end the thread.
+    #[cfg(any(
+        all(target_os = "linux", feature = "alsa"),
+        all(windows, feature = "wasapi")
+    ))]
+    pub(crate) fn stop_flag(&self) -> &'static AtomicBool {
+        &self.0.stop
+    }
+
+    #[cfg(all(windows, feature = "wasapi"))]
+    pub(crate) fn startup(&self) -> &'static output::Startup {
+        &self.0.startup
     }
 }
 
@@ -393,24 +365,29 @@ impl PumpCallback {
 /// device's startup) are not regenerated.
 pub struct Playback {
     output: Option<output::Output>,
-    pump: Box<PumpSlot>,
+    slot: &'static PumpSlot,
 }
+
+// SAFETY: every method takes `&mut self`, so a shared `&Playback` reaches neither the pump nor the stream.
+unsafe impl Sync for Playback {}
 
 impl Playback {
     /// Idle: no stream until [`Playback::set_device`].
     pub fn new(state: BusState) -> Playback {
-        Playback {
-            output: None,
-            pump: Box::new(PumpSlot(UnsafeCell::new(Pump::new(state)))),
-        }
+        let slot = Box::leak(Box::new(PumpSlot {
+            pump: UnsafeCell::new(Pump::new(state)),
+            stop: AtomicBool::new(false),
+            #[cfg(all(windows, feature = "wasapi"))]
+            startup: output::Startup::new(),
+        }));
+        Playback { output: None, slot }
     }
 
     /// Plays on `device` (None = the system default), replacing any running stream. False (and idle, voices kept)
     /// when no backend could open the device.
     pub fn set_device(&mut self, app_name: &CStr, device: Option<&str>) -> bool {
         self.stop();
-        let mut callback = PumpCallback(NonNull::from(&*self.pump));
-        self.output = output::open(app_name, device, Box::new(move |out| callback.fill(out)));
+        self.output = output::open(app_name, device, PumpCallback(self.slot));
         self.output.is_some()
     }
 
@@ -423,51 +400,62 @@ impl Playback {
 impl Drop for Playback {
     fn drop(&mut self) {
         self.stop();
+        // SAFETY: no callback runs or will run (the stream is stopped and `Playback` is its only source), and
+        // the leaked slot's pump is never used again: this frees the voices and the mixing buffers it owns.
+        unsafe { core::ptr::drop_in_place(self.slot.pump.get()) };
     }
 }
 
 pub struct BusVoice {
-    ctl: Arc<VoiceCtl>,
+    id: VoiceId,
     src: Src,
     /// The file's channels; a mono file feeds both sides, a wider one its first two.
     channels: usize,
     /// File frames per output frame: the file's rate × speed / the mixer's ([`playback_step`]).
     step: f64,
     looped: bool,
-    ears: Option<EarGains>,
+    /// A 3D voice: its volume is scaled by the control slot's ear gains.
+    ears: bool,
     /// The gains the last block ended at (the ramp's start).
     gain: Option<[f32; 2]>,
 }
 
+impl Drop for BusVoice {
+    fn drop(&mut self) {
+        self.id.free();
+    }
+}
+
 enum Src {
-    /// A decoded WAV; `at` is the position in frames.
+    /// A decoded WAV in the bank; `at` is the position in frames.
     Pcm {
-        samples: Arc<[f32]>,
+        file: Reader,
         at: f64,
     },
     Stream(Box<Stream>),
-    Live(LiveSrc),
-    #[cfg(feature = "vorbis")]
-    Vorbis(vorbis::VorbisSrc),
+    /// A Vorbis voice's decode ring or a live voice's queue.
+    Queued(QueuedSrc),
 }
 
 impl BusVoice {
     /// Adds this voice's next block to `out` (interleaved stereo), its gains ramping from the last block's to the
     /// current volume × ears; false once the file ended or the game let the voice go.
     fn mix(&mut self, out: &mut [f32]) -> bool {
-        if self.ctl.stopped.load(Ordering::Relaxed) {
+        let c = self.id.ctl();
+        if c.stopped.load(Ordering::Relaxed) {
             return false;
         }
-        if self.ctl.paused.load(Ordering::Relaxed) {
+        if c.paused.load(Ordering::Relaxed) {
             return true;
         }
-        let vol = f32::from_bits(self.ctl.volume.load(Ordering::Relaxed));
-        let to = match &self.ears {
-            Some(e) => {
-                let [l, r] = e.get();
-                [l * vol, r * vol]
-            }
-            None => [vol, vol],
+        let vol = f32::from_bits(c.volume.load(Ordering::Relaxed));
+        let to = if self.ears {
+            [
+                f32::from_bits(c.ears[0].load(Ordering::Relaxed)) * vol,
+                f32::from_bits(c.ears[1].load(Ordering::Relaxed)) * vol,
+            ]
+        } else {
+            [vol, vol]
         };
         let from = self.gain.replace(to).unwrap_or(to);
         let n = (out.len() / 2) as f32;
@@ -476,8 +464,8 @@ impl BusVoice {
             step: [(to[0] - from[0]) / n, (to[1] - from[1]) / n],
         };
         match &mut self.src {
-            Src::Pcm { samples, at } => mix_pcm(
-                samples,
+            Src::Pcm { file, at } => mix_pcm(
+                file.pcm().map_or(&[], |p| p.0),
                 self.channels,
                 at,
                 self.step,
@@ -486,9 +474,7 @@ impl BusVoice {
                 ramp,
             ),
             Src::Stream(s) => s.mix(self.step, self.looped, out, ramp),
-            Src::Live(l) => l.mix(self.step, out, ramp),
-            #[cfg(feature = "vorbis")]
-            Src::Vorbis(v) => v.mix(self.step, out, ramp),
+            Src::Queued(q) => q.mix(self.step, out, ramp).0,
         }
     }
 }
@@ -502,73 +488,45 @@ const LIVE_FRAMES: usize = 16_384;
 /// silence that holds the position. [`LiveAudio::played`] is the clock a video follows: it only advances while the
 /// voice is mixed, so pausing the voice stops it.
 pub struct LiveAudio {
-    tx: Tx<[f32; 2]>,
-    state: Arc<LiveState>,
+    tx: Producer,
 }
 
 /// The mixer's end of a live voice ([`Voice3d::live`]).
 pub struct LiveInput {
-    rx: Rx<[f32; 2]>,
-    state: Arc<LiveState>,
-}
-
-struct LiveState {
-    closed: AtomicBool,
-    /// Frames taken from the queue.
-    pulled: AtomicU64,
-    rate: u32,
+    rx: Consumer,
 }
 
 impl LiveAudio {
-    /// A queue of [`LIVE_FRAMES`] frames for a source at `rate` Hz (a zero rate cannot be played).
-    pub fn new(rate: u32) -> (LiveAudio, LiveInput) {
-        let (tx, rx) = channel(LIVE_FRAMES);
-        let state = Arc::new(LiveState {
-            closed: AtomicBool::new(false),
-            pulled: AtomicU64::new(0),
-            rate,
-        });
-        (
-            LiveAudio {
-                tx,
-                state: state.clone(),
-            },
-            LiveInput { rx, state },
-        )
+    /// A queue of [`LIVE_FRAMES`] frames for a source at `rate` Hz (a zero rate cannot be played); `None` when all
+    /// the engine's streams are in use.
+    pub fn new(rate: u32) -> Option<(LiveAudio, LiveInput)> {
+        let (tx, rx) = stream::open(LIVE_FRAMES, rate)?;
+        Some((LiveAudio { tx }, LiveInput { rx }))
     }
 
     /// Queues as many whole frames of interleaved `samples` as fit and returns how many frames it took (the caller
     /// keeps the suffix from sample `2 * taken` and retries later); nothing once closed.
     pub fn push(&mut self, samples: &[f32]) -> usize {
-        if self.state.closed.load(Ordering::Relaxed) {
+        if self.tx.closed() {
             return 0;
         }
         self.tx.push_stereo(samples)
     }
 
-    /// No more samples: the voice ends when the queue is drained.
+    /// No more samples: the voice ends when the queue is drained (also when this end drops).
     pub fn close(&mut self) {
-        self.state.closed.store(true, Ordering::Release);
+        self.tx.close();
     }
 
     pub fn played(&self) -> f32 {
-        if self.state.rate == 0 {
-            return 0.0;
-        }
-        self.state.pulled.load(Ordering::Relaxed) as f32 / self.state.rate as f32
-    }
-}
-
-impl Drop for LiveAudio {
-    fn drop(&mut self) {
-        self.close();
+        self.tx.played()
     }
 }
 
 /// A queue's frames staged in `buf` and interpolated like a file in memory: the mixing half shared by live and
 /// Vorbis voices.
 struct QueuedSrc {
-    rx: Rx<[f32; 2]>,
+    rx: Consumer,
     /// Interleaved stereo frames taken from the queue and not yet passed; `pos` is the position in them.
     buf: Vec<f32>,
     pos: f64,
@@ -577,7 +535,7 @@ struct QueuedSrc {
 }
 
 impl QueuedSrc {
-    fn new(rx: Rx<[f32; 2]>, step: f64) -> Self {
+    fn new(rx: Consumer, step: f64) -> Self {
         QueuedSrc {
             rx,
             buf: Vec::with_capacity(stage_cap(step)),
@@ -586,12 +544,14 @@ impl QueuedSrc {
         }
     }
 
-    /// Mixes one block. `closed` is the producer's end flag, read (Acquire) before this call so that everything
-    /// pushed before it is in the queue. Frames the queue cannot give yet stall the voice (silence for the rest of
+    /// Mixes one block. The producer's end flag is read (Acquire) before the queue so that everything pushed before
+    /// it is in the queue. Frames the queue cannot give yet stall the voice (silence for the rest of
     /// the block, the position held); frames are never skipped. Returns whether the voice goes on and the source
     /// frames passed (consumed).
-    fn mix(&mut self, closed: bool, step: f64, out: &mut [f32], ramp: Ramp) -> (bool, usize) {
+    fn mix(&mut self, step: f64, out: &mut [f32], ramp: Ramp) -> (bool, usize) {
+        let closed = self.rx.closed();
         let n = out.len() / 2;
+
         // The block reads frames up to floor(pos + n step) + 1.
         let need = (self.pos + n as f64 * step) as usize + 2;
         if !self.eof {
@@ -642,24 +602,8 @@ impl QueuedSrc {
             self.buf.drain(..2 * passed);
             self.pos -= passed as f64;
         }
+        self.rx.pulled(passed);
         (alive, passed)
-    }
-}
-
-/// A [`LiveInput`] voice.
-struct LiveSrc {
-    q: QueuedSrc,
-    state: Arc<LiveState>,
-}
-
-impl LiveSrc {
-    fn mix(&mut self, step: f64, out: &mut [f32], ramp: Ramp) -> bool {
-        let closed = self.state.closed.load(Ordering::Acquire);
-        let (alive, passed) = self.q.mix(closed, step, out, ramp);
-        self.state
-            .pulled
-            .fetch_add(passed as u64, Ordering::Relaxed);
-        alive
     }
 }
 

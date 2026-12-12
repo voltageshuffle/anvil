@@ -2,14 +2,6 @@ use crate::message::{Message, MessageIterator, Messages};
 use core::marker::PhantomData;
 
 /// Stores the state for a [`MessageReader`].
-///
-/// Access to the [`Messages<M>`] resource is required to read any incoming messages.
-///
-/// In almost all cases, you should just use a [`MessageReader`] to read messages,
-/// or a `MessageMutator` to modify messages or to read and write messages in the same system,
-/// which will automatically manage the state for you.
-///
-/// However, this type can be useful if you need to manually track messages.
 #[derive(Debug)]
 pub struct MessageCursor<M: Message> {
     pub(super) last_message_count: usize,
@@ -35,28 +27,21 @@ impl<M: Message> Clone for MessageCursor<M> {
 }
 
 impl<M: Message> MessageCursor<M> {
-    /// Iterates over the messages not seen yet and marks them as seen.
     pub fn read<'a>(&'a mut self, messages: &'a Messages<M>) -> MessageIterator<'a, M> {
         MessageIterator::new(self, messages)
     }
 
-    /// See [`MessageReader::len`](super::MessageReader::len)
     pub fn len(&self, messages: &Messages<M>) -> usize {
-        // The number of messages in this reader is the difference between the most recent message
-        // and the last message seen by it. This will be at most the number of messages contained
-        // with the messages (any others have already been dropped)
         messages
             .message_count
             .saturating_sub(self.last_message_count)
             .min(messages.len())
     }
 
-    /// See [`MessageReader::is_empty()`](super::MessageReader::is_empty)
     pub fn is_empty(&self, messages: &Messages<M>) -> bool {
         self.len(messages) == 0
     }
 
-    /// See [`MessageReader::clear()`](super::MessageReader::clear)
     pub fn clear(&mut self, messages: &Messages<M>) {
         self.last_message_count = messages.message_count;
     }

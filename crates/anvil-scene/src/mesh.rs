@@ -14,9 +14,8 @@ use alloc::vec::Vec;
 use crate::math::{Vec3, Vec3A};
 use anvil_ecs::component::Component;
 use anvil_ecs::prelude::{Res, ResMut, Resource};
-use anvil_platform::collections::{HashMap, HashSet};
 
-use crate::assets::{AssetEvent, AssetId, Assets, Handle};
+use crate::assets::{AssetEvent, AssetId, AssetTable, Assets, Handle};
 use crate::primitives::Aabb;
 use crate::transform::Transform;
 use crate::visibility::Visibility;
@@ -70,49 +69,69 @@ pub struct JointBounds {
 /// (the gfx upload) read it instead of rescanning positions. `None` is an empty mesh.
 #[derive(Resource, Default)]
 pub struct MeshAabbs {
-    bounds: HashMap<AssetId<Mesh>, Option<Aabb>>,
-    changed: HashSet<AssetId<Mesh>>,
+    bounds: AssetTable<Mesh, Aabb>,
+    changed: AssetTable<Mesh, ()>,
+    /// The ids set in `changed`, to clear it without a sweep.
+    changed_ids: Vec<AssetId<Mesh>>,
     initialized: bool,
 }
 
 impl MeshAabbs {
+    #[inline]
     pub fn get(&self, id: AssetId<Mesh>) -> Option<Aabb> {
-        self.bounds.get(&id).copied().flatten()
+        self.bounds.get(id).copied()
     }
 
     /// Whether the latest refresh saw `id` added, modified or removed.
+    #[inline]
     pub(crate) fn changed(&self, id: AssetId<Mesh>) -> bool {
-        self.changed.contains(&id)
+        self.changed.get(id).is_some()
     }
 
     pub(crate) fn has_changes(&self) -> bool {
-        !self.changed.is_empty()
+        !self.changed_ids.is_empty()
+    }
+
+    fn mark(&mut self, id: AssetId<Mesh>) {
+        self.changed.insert(id, ());
+        self.changed_ids.push(id);
+    }
+
+    fn set(&mut self, id: AssetId<Mesh>, aabb: Option<Aabb>) {
+        match aabb {
+            Some(aabb) => self.bounds.insert(id, aabb),
+            None => {
+                self.bounds.remove(id);
+            }
+        }
     }
 }
 
 /// Brings [`MeshAabbs`] up to date with the latest asset events.
 pub(crate) fn refresh_mesh_aabbs(meshes: Res<Assets<Mesh>>, mut cache: ResMut<MeshAabbs>) {
     let cache = &mut *cache;
-    cache.changed.clear();
+    for id in cache.changed_ids.drain(..) {
+        cache.changed.remove(id);
+    }
     if !cache.initialized {
         cache.initialized = true;
         for (id, mesh) in meshes.iter() {
-            cache.bounds.insert(id, mesh.aabb());
-            cache.changed.insert(id);
+            cache.set(id, mesh.aabb());
+            cache.mark(id);
         }
         return;
     }
     for event in meshes.events() {
         let id = event.id();
-        cache.changed.insert(id);
+        cache.mark(id);
         match event {
             AssetEvent::Added { .. } | AssetEvent::Modified { .. } => {
                 if let Some(mesh) = meshes.get(id) {
-                    cache.bounds.insert(id, mesh.aabb());
+                    cache.set(id, mesh.aabb());
                 }
             }
             AssetEvent::Removed { .. } => {
-                cache.bounds.remove(&id);
+                cache.bounds.remove(id);
             }
         }
     }

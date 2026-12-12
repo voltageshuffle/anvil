@@ -10,36 +10,11 @@ use anvil_ptr::{OwningPtr, Ptr};
 use core::{cell::UnsafeCell, hash::Hash, marker::PhantomData, num::NonZero};
 use nonmax::{NonMaxU32, NonMaxUsize};
 
-/// A map from `I` to `V` implemented as a `Vec<Option<V>>`.
-///
-/// The key type, `I`, must implement [`SparseSetIndex`]
-/// to allow conversion to and from array indexes.
-///
-/// This supports fast O(1) lookups, since they are simple
-/// array indexing operations with no calculations.
-///
-/// However, it may use a lot of excess memory if the
-/// values are large or the set is sparsely populated.
 #[derive(Debug)]
 pub(crate) struct SparseArray<I, V = I> {
     values: Vec<Option<V>>,
     marker: PhantomData<I>,
 }
-
-/// A map from `I` to `V` implemented as a `Box<[Option<V>]>`.
-///
-/// This uses less space than [`SparseArray`] because it does not
-/// need to store both length and capacity,
-/// but it cannot be changed after construction.
-///
-/// The key type, `I`, must implement [`SparseSetIndex`]
-/// to allow conversion to and from array indexes.
-///
-/// This supports fast O(1) lookups, since they are simple
-/// array indexing operations with no calculations.
-///
-/// However, it may use a lot of excess memory if the
-/// values are large or the set is sparsely populated.
 
 #[derive(Debug)]
 pub(crate) struct ImmutableSparseArray<I, V = I> {
@@ -66,16 +41,12 @@ impl<I, V> SparseArray<I, V> {
 macro_rules! impl_sparse_array {
     ($ty:ident) => {
         impl<I: SparseSetIndex, V> $ty<I, V> {
-            /// Returns `true` if the collection contains a value for the specified `index`.
             #[inline]
             pub fn contains(&self, index: I) -> bool {
                 let index = index.sparse_set_index();
                 self.values.get(index).is_some_and(Option::is_some)
             }
 
-            /// Returns a reference to the value at `index`.
-            ///
-            /// Returns `None` if `index` does not have a value or if `index` is out of bounds.
             #[inline]
             pub fn get(&self, index: I) -> Option<&V> {
                 let index = index.sparse_set_index();
@@ -89,7 +60,6 @@ impl_sparse_array!(SparseArray);
 impl_sparse_array!(ImmutableSparseArray);
 
 impl<I: SparseSetIndex, V> SparseArray<I, V> {
-    /// Inserts `value` at `index` in the array.
     #[inline]
     pub fn insert(&mut self, index: I, value: V) {
         let index = index.sparse_set_index();
@@ -99,30 +69,22 @@ impl<I: SparseSetIndex, V> SparseArray<I, V> {
         self.values[index] = Some(value);
     }
 
-    /// Returns a mutable reference to the value at `index`.
-    ///
-    /// Returns `None` if `index` does not have a value or if `index` is out of bounds.
     #[inline]
     pub fn get_mut(&mut self, index: I) -> Option<&mut V> {
         let index = index.sparse_set_index();
         self.values.get_mut(index).and_then(Option::as_mut)
     }
 
-    /// Removes and returns the value stored at `index`.
-    ///
-    /// Returns `None` if `index` did not have a value or if `index` is out of bounds.
     #[inline]
     pub fn remove(&mut self, index: I) -> Option<V> {
         let index = index.sparse_set_index();
         self.values.get_mut(index).and_then(Option::take)
     }
 
-    /// Removes all of the values stored within.
     pub fn clear(&mut self) {
         self.values.clear();
     }
 
-    /// Converts the [`SparseArray`] into an immutable variant.
     pub(crate) fn into_immutable(self) -> ImmutableSparseArray<I, V> {
         ImmutableSparseArray {
             values: self.values.into_boxed_slice(),
@@ -132,15 +94,9 @@ impl<I: SparseSetIndex, V> SparseArray<I, V> {
 }
 
 /// A sparse data structure of [`Component`](crate::component::Component)s.
-///
-/// Designed for relatively fast insertions and deletions.
 #[derive(Debug)]
 pub struct ComponentSparseSet {
-    /// Capacity and length match those of `entities`.
     dense: Column,
-    // Internally this only relies on the Entity index to keep track of where the component data is
-    // stored for entities that are alive. The generation is not required, but is stored
-    // in debug builds to validate that access is correct.
     #[cfg(not(debug_assertions))]
     entities: Vec<EntityIndex>,
     #[cfg(debug_assertions)]
@@ -149,8 +105,6 @@ pub struct ComponentSparseSet {
 }
 
 impl ComponentSparseSet {
-    /// Creates a new [`ComponentSparseSet`] with a given component type layout and
-    /// initial `capacity`.
     pub(crate) fn new(component_info: &ComponentInfo, capacity: usize) -> Self {
         let entities = Vec::with_capacity(capacity);
         Self {
@@ -160,7 +114,6 @@ impl ComponentSparseSet {
         }
     }
 
-    /// Removes all of the values stored within.
     pub(crate) fn clear(&mut self) {
         // SAFETY: This is using the size of the ComponentSparseSet.
         unsafe { self.dense.clear(self.len()) };
@@ -168,21 +121,16 @@ impl ComponentSparseSet {
         self.sparse.clear();
     }
 
-    /// Returns the number of component values in the sparse set.
     #[inline]
+    #[allow(
+        clippy::len_without_is_empty,
+        reason = "nothing asks whether it is empty"
+    )]
     pub fn len(&self) -> usize {
         self.entities.len()
     }
 
-    /// Returns `true` if the sparse set contains no component values.
-    #[inline]
-    pub fn is_empty(&self) -> bool {
-        self.entities.is_empty()
-    }
-
     /// Inserts the `entity` key and component `value` pair into this sparse
-    /// set.
-    ///
     /// # Safety
     /// The `value` pointer must point to a valid address that matches the [`Layout`](std::alloc::Layout)
     /// inside the [`ComponentInfo`] given when constructing this sparse set.
@@ -205,9 +153,6 @@ impl ComponentSparseSet {
             #[cfg(debug_assertions)]
             self.entities.push(entity);
 
-            // If any of the following operations panic due to an allocation error, the state
-            // of the `ComponentSparseSet` will be left in an invalid state and potentially cause UB.
-            // We create an AbortOnPanic guard to force panics to terminate the process if this occurs.
             let _guard = AbortOnPanic;
             if capacity != self.entities.capacity() {
                 // SAFETY: An entity was just pushed onto `entities`, its capacity cannot be zero.
@@ -230,9 +175,6 @@ impl ComponentSparseSet {
         }
     }
 
-    /// Returns a reference to the entity's component value.
-    ///
-    /// Returns `None` if `entity` does not have a component in the sparse set.
     #[inline]
     pub fn get(&self, entity: Entity) -> Option<Ptr<'_>> {
         self.sparse.get(entity.index()).map(|&dense_index| {
@@ -243,9 +185,6 @@ impl ComponentSparseSet {
         })
     }
 
-    /// Returns references to the entity's component value and its added and changed ticks.
-    ///
-    /// Returns `None` if `entity` does not have a component in the sparse set.
     #[inline]
     pub fn get_with_ticks(&self, entity: Entity) -> Option<(Ptr<'_>, ComponentTickCells<'_>)> {
         let dense_index = *self.sparse.get(entity.index())?;
@@ -264,9 +203,6 @@ impl ComponentSparseSet {
         }
     }
 
-    /// Returns a reference to the "added" tick of the entity's component value.
-    ///
-    /// Returns `None` if `entity` does not have a component in the sparse set.
     #[inline]
     pub fn get_added_tick(&self, entity: Entity) -> Option<&UnsafeCell<Tick>> {
         let dense_index = *self.sparse.get(entity.index())?;
@@ -276,9 +212,6 @@ impl ComponentSparseSet {
         unsafe { Some(self.dense.get_added_tick_unchecked(dense_index)) }
     }
 
-    /// Returns a reference to the "changed" tick of the entity's component value.
-    ///
-    /// Returns `None` if `entity` does not have a component in the sparse set.
     #[inline]
     pub fn get_changed_tick(&self, entity: Entity) -> Option<&UnsafeCell<Tick>> {
         let dense_index = *self.sparse.get(entity.index())?;
@@ -288,9 +221,6 @@ impl ComponentSparseSet {
         unsafe { Some(self.dense.get_changed_tick_unchecked(dense_index)) }
     }
 
-    /// Returns a reference to the "added" and "changed" ticks of the entity's component value.
-    ///
-    /// Returns `None` if `entity` does not have a component in the sparse set.
     #[inline]
     pub fn get_ticks(&self, entity: Entity) -> Option<ComponentTicks> {
         let dense_index = *self.sparse.get(entity.index())?;
@@ -300,15 +230,11 @@ impl ComponentSparseSet {
         unsafe { Some(self.dense.get_ticks_unchecked(dense_index)) }
     }
 
-    /// Returns the drop function for the component type stored in the sparse set,
-    /// or `None` if it doesn't need to be dropped.
     #[inline]
     pub fn get_drop(&self) -> Option<unsafe fn(OwningPtr<'_>)> {
         self.dense.get_drop()
     }
 
-    /// Removes the `entity` from this sparse set and returns a pointer to the associated value (if
-    /// it exists).
     #[must_use = "The returned pointer must be used to drop the removed component."]
     pub(crate) fn remove_and_forget(&mut self, entity: Entity) -> Option<OwningPtr<'_>> {
         self.sparse.remove(entity.index()).map(|dense_index| {
@@ -357,9 +283,6 @@ impl ComponentSparseSet {
         })
     }
 
-    /// Removes (and drops) the entity's component value from the sparse set.
-    ///
-    /// Returns `true` if `entity` had a component value in the sparse set.
     pub(crate) fn remove(&mut self, entity: Entity) -> bool {
         self.sparse
             .remove(entity.index())
@@ -424,89 +347,32 @@ impl Drop for ComponentSparseSet {
 }
 
 /// A map from `I` to `V` that combines dense and sparse storage.
-///
-/// This is implemented as a sparse array mapping keys to dense indexes,
-/// plus dense arrays of indexes and keys.
-///
-/// The key type, `I`, must implement [`SparseSetIndex`]
-/// to allow conversion to and from array indexes.
-///
-/// This supports fast O(1) lookups, since they consist of one array index to map
-/// the key to a dense index, followed by a second array index to find the value.
-///
-/// This may use a lot of excess memory if the set is sparsely populated,
-/// since it stores an empty entry for each key.
-///
-/// Compared to a simple `Vec<Option<V>>`,
-/// the dense storage of values takes less memory when `V` is large,
-/// although the overhead of tracking which entries have values
-/// may make it larger when `V` is small or the set is densely populated.
 #[derive(Debug)]
 pub struct SparseSet<I, V: 'static> {
-    /// The mapping from dense index to value.
-    ///
-    /// `dense[sparse[k]]` holds the value for `k`.
     dense: Vec<V>,
 
-    /// The reverse mapping from dense index to key.
-    ///
-    /// `indices[sparse[k]] == k`
     indices: Vec<I>,
 
-    /// The mapping from keys to dense indexes.
     sparse: SparseArray<I, NonMaxUsize>,
 }
 
-/// A map from `I` to `V` that combines dense and sparse storage.
-///
-/// This is implemented as a sparse array mapping keys to dense indexes,
-/// plus dense arrays of indexes and keys.
-///
-/// This uses less space than [`SparseSet`] because it does not
-/// need to store both length and capacity,
-/// but it cannot be changed after construction.
-///
-/// The key type, `I`, must implement [`SparseSetIndex`]
-/// to allow conversion to and from array indexes.
-///
-/// This supports fast O(1) lookups, since they consist of one array index to map
-/// the key to a dense index, followed by a second array index to find the value.
-///
-/// This may use a lot of excess memory if the set is sparsely populated,
-/// since it stores an empty entry for each key.
-///
-/// Compared to a simple `Vec<Option<V>>`,
-/// the dense storage of values takes less memory when `V` is large,
-/// although the overhead of tracking which entries have values
-/// may make it larger when `V` is small or the set is densely populated.
 #[derive(Debug)]
 pub(crate) struct ImmutableSparseSet<I, V: 'static> {
-    /// The mapping from dense index to value.
-    ///
-    /// `dense[sparse[k]]` holds the value for `k`.
     dense: Box<[V]>,
 
-    /// The reverse mapping from dense index to key.
-    ///
-    /// `indices[sparse[k]] == k`
     indices: Box<[I]>,
 
-    /// The mapping from keys to dense indexes.
     sparse: ImmutableSparseArray<I, NonMaxUsize>,
 }
 
 macro_rules! impl_sparse_set {
     ($ty:ident) => {
         impl<I: SparseSetIndex, V> $ty<I, V> {
-            /// Returns `true` if the sparse set contains a value for `index`.
             #[inline]
             pub fn contains(&self, index: I) -> bool {
                 self.sparse.contains(index)
             }
 
-            /// Returns a reference to the value for `index`.
-            ///
-            /// Returns `None` if `index` does not have a value in the sparse set.
             pub fn get(&self, index: I) -> Option<&V> {
                 self.sparse.get(index).map(|dense_index| {
                     // SAFETY: if the sparse index points to something in the dense vec, it exists
@@ -514,9 +380,6 @@ macro_rules! impl_sparse_set {
                 })
             }
 
-            /// Returns a mutable reference to the value for `index`.
-            ///
-            /// Returns `None` if `index` does not have a value in the sparse set.
             pub fn get_mut(&mut self, index: I) -> Option<&mut V> {
                 let dense = &mut self.dense;
                 self.sparse.get(index).map(move |dense_index| {
@@ -525,22 +388,18 @@ macro_rules! impl_sparse_set {
                 })
             }
 
-            /// Returns an iterator visiting all keys (indices) in arbitrary order.
             pub fn indices(&self) -> &[I] {
                 &self.indices
             }
 
-            /// Returns an iterator visiting all values mutably in arbitrary order.
             pub fn values_mut(&mut self) -> impl Iterator<Item = &mut V> {
                 self.dense.iter_mut()
             }
 
-            /// Returns an iterator visiting all key-value pairs in arbitrary order, with references to the values.
             pub fn iter(&self) -> impl Iterator<Item = (&I, &V)> {
                 self.indices.iter().zip(self.dense.iter())
             }
 
-            /// Returns an iterator visiting all key-value pairs in arbitrary order, with mutable references to the values.
             pub fn iter_mut(&mut self) -> impl Iterator<Item = (&I, &mut V)> {
                 self.indices.iter().zip(self.dense.iter_mut())
             }
@@ -558,7 +417,6 @@ impl<I: SparseSetIndex, V> Default for SparseSet<I, V> {
 }
 
 impl<I, V> SparseSet<I, V> {
-    /// Creates a new [`SparseSet`].
     pub const fn new() -> Self {
         Self {
             dense: Vec::new(),
@@ -569,7 +427,17 @@ impl<I, V> SparseSet<I, V> {
 }
 
 impl<I: SparseSetIndex, V> SparseSet<I, V> {
-    /// Creates a new [`SparseSet`] with a specified initial capacity.
+    /// # Safety
+    /// `index` must be present in the set.
+    #[inline]
+    pub unsafe fn get_unchecked(&self, index: I) -> &V {
+        // SAFETY: caller guarantees presence, so the sparse slot is `Some` and points into `dense`.
+        unsafe {
+            let dense_index = self.sparse.get(index).unwrap_unchecked();
+            self.dense.get_unchecked(dense_index.get())
+        }
+    }
+
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
             dense: Vec::with_capacity(capacity),
@@ -578,9 +446,6 @@ impl<I: SparseSetIndex, V> SparseSet<I, V> {
         }
     }
 
-    /// Inserts `value` at `index`.
-    ///
-    /// If a value was already present at `index`, it will be overwritten.
     pub fn insert(&mut self, index: I, value: V) {
         if let Some(dense_index) = self.sparse.get(index.clone()).cloned() {
             // SAFETY: dense indices stored in self.sparse always exist
@@ -595,8 +460,6 @@ impl<I: SparseSetIndex, V> SparseSet<I, V> {
         }
     }
 
-    /// Returns a reference to the value for `index`, inserting one computed from `func`
-    /// if not already present.
     pub fn get_or_insert_with(&mut self, index: I, func: impl FnOnce() -> V) -> &mut V {
         if let Some(dense_index) = self.sparse.get(index.clone()).cloned() {
             // SAFETY: dense indices stored in self.sparse always exist
@@ -613,20 +476,17 @@ impl<I: SparseSetIndex, V> SparseSet<I, V> {
         }
     }
 
-    /// Returns `true` if the sparse set contains no elements.
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.dense.len() == 0
     }
 
-    /// Clears all of the elements from the sparse set.
     pub fn clear(&mut self) {
         self.dense.clear();
         self.indices.clear();
         self.sparse.clear();
     }
 
-    /// Converts the sparse set into its immutable variant.
     pub(crate) fn into_immutable(self) -> ImmutableSparseSet<I, V> {
         ImmutableSparseSet {
             dense: self.dense.into_boxed_slice(),
@@ -637,12 +497,7 @@ impl<I: SparseSetIndex, V> SparseSet<I, V> {
 }
 
 /// Represents something that can be stored in a [`SparseSet`] as an integer.
-///
-/// Ideally, the `usize` values should be very small (ie: incremented starting from
-/// zero), as the number of bits needed to represent a `SparseSetIndex` in a `FixedBitSet`
-/// is proportional to the **value** of those `usize`.
 pub trait SparseSetIndex: Clone + PartialEq + Eq + Hash {
-    /// Gets the sparse set index corresponding to this instance.
     fn sparse_set_index(&self) -> usize;
 }
 
@@ -660,28 +515,17 @@ macro_rules! impl_sparse_set_index {
 impl_sparse_set_index!(u8, u16, u32, u64, usize);
 
 /// A collection of [`ComponentSparseSet`] storages, indexed by [`ComponentId`]
-///
-/// Can be accessed via [`Storages`](crate::storage::Storages)
 #[derive(Default)]
 pub struct SparseSets {
     sets: SparseSet<ComponentId, ComponentSparseSet>,
 }
 
 impl SparseSets {
-    /// Returns true if this collection contains no [`ComponentSparseSet`]s.
-    #[inline]
-    pub fn is_empty(&self) -> bool {
-        self.sets.is_empty()
-    }
-
-    /// Gets a reference to the [`ComponentSparseSet`] of a [`ComponentId`]. This may be `None` if the component has never been spawned.
     #[inline]
     pub fn get(&self, component_id: ComponentId) -> Option<&ComponentSparseSet> {
         self.sets.get(component_id)
     }
 
-    /// Gets a mutable reference of [`ComponentSparseSet`] of a [`ComponentInfo`].
-    /// Create a new [`ComponentSparseSet`] if not exists.
     pub(crate) fn get_or_insert(
         &mut self,
         id: ComponentId,
@@ -695,12 +539,10 @@ impl SparseSets {
         self.sets.get_mut(id).unwrap()
     }
 
-    /// Gets a mutable reference to the [`ComponentSparseSet`] of a [`ComponentId`]. This may be `None` if the component has never been spawned.
     pub(crate) fn get_mut(&mut self, component_id: ComponentId) -> Option<&mut ComponentSparseSet> {
         self.sets.get_mut(component_id)
     }
 
-    /// Clear entities stored in each [`ComponentSparseSet`]
     pub(crate) fn clear_entities(&mut self) {
         for set in self.sets.values_mut() {
             set.clear();

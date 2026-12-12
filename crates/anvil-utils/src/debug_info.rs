@@ -1,4 +1,6 @@
-use alloc::{borrow::Cow, fmt, string::String};
+#[cfg(feature = "debug")]
+use alloc::borrow::Cow;
+use alloc::fmt;
 #[cfg(feature = "debug")]
 use core::any::type_name;
 use core::ops::Deref;
@@ -7,10 +9,8 @@ use disqualified::ShortName;
 #[cfg(not(feature = "debug"))]
 const FEATURE_DISABLED: &str = "<Enable the debug feature to see the name>";
 
-/// Wrapper to help debugging ECS issues. This is used to display the names of systems, components, ...
-///
-/// * If the `debug` feature is enabled, the actual name will be used
-/// * If it is disabled, a string mentioning the disabled feature will be used
+/// The name of a system, component, ... for diagnostics. Without the `debug` feature it holds nothing and reads as
+/// a fixed placeholder string.
 #[derive(Clone, PartialEq, Eq)]
 pub struct DebugName {
     #[cfg(feature = "debug")]
@@ -19,28 +19,20 @@ pub struct DebugName {
 
 impl fmt::Display for DebugName {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        // Deref to `str`, which will use `FEATURE_DISABLED` if necessary
         write!(f, "{}", &**self)
     }
 }
 
 impl fmt::Debug for DebugName {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        // Deref to `str`, which will use `FEATURE_DISABLED` if necessary
         write!(f, "{:?}", &**self)
     }
 }
 
 impl DebugName {
-    /// Create a new `DebugName` from a `&str`
-    ///
-    /// The value will be ignored if the `debug` feature is not enabled
     #[cfg_attr(
         not(feature = "debug"),
-        expect(
-            unused_variables,
-            reason = "The value will be ignored if the `debug` feature is not enabled"
-        )
+        expect(unused_variables, reason = "ignored without the `debug` feature")
     )]
     pub const fn borrowed(value: &'static str) -> Self {
         DebugName {
@@ -49,26 +41,7 @@ impl DebugName {
         }
     }
 
-    /// Create a new `DebugName` from a `String`
-    ///
-    /// The value will be ignored if the `debug` feature is not enabled
-    #[cfg_attr(
-        not(feature = "debug"),
-        expect(
-            unused_variables,
-            reason = "The value will be ignored if the `debug` feature is not enabled"
-        )
-    )]
-    pub fn owned(value: String) -> Self {
-        DebugName {
-            #[cfg(feature = "debug")]
-            name: Cow::Owned(value),
-        }
-    }
-
-    /// Create a new `DebugName` from a type by using its [`core::any::type_name`]
-    ///
-    /// The value will be ignored if the `debug` feature is not enabled
+    /// The type's [`core::any::type_name`].
     pub fn type_name<T>() -> Self {
         DebugName {
             #[cfg(feature = "debug")]
@@ -76,9 +49,6 @@ impl DebugName {
         }
     }
 
-    /// Get the [`ShortName`] corresponding to this debug name
-    ///
-    /// The value will be a static string if the `debug` feature is not enabled
     pub fn shortname(&self) -> ShortName<'_> {
         #[cfg(feature = "debug")]
         return ShortName(self.name.as_ref());
@@ -95,53 +65,5 @@ impl Deref for DebugName {
         return &self.name;
         #[cfg(not(feature = "debug"))]
         return FEATURE_DISABLED;
-    }
-}
-
-impl From<Cow<'static, str>> for DebugName {
-    #[cfg_attr(
-        not(feature = "debug"),
-        expect(
-            unused_variables,
-            reason = "The value will be ignored if the `debug` feature is not enabled"
-        )
-    )]
-    fn from(value: Cow<'static, str>) -> Self {
-        Self {
-            #[cfg(feature = "debug")]
-            name: value,
-        }
-    }
-}
-
-impl From<String> for DebugName {
-    fn from(value: String) -> Self {
-        Self::owned(value)
-    }
-}
-
-impl From<DebugName> for Cow<'static, str> {
-    #[cfg_attr(
-        not(feature = "debug"),
-        expect(
-            unused_variables,
-            reason = "The value will be ignored if the `debug` feature is not enabled"
-        )
-    )]
-    fn from(value: DebugName) -> Self {
-        #[cfg(feature = "debug")]
-        {
-            value.name
-        }
-        #[cfg(not(feature = "debug"))]
-        {
-            Cow::Borrowed(FEATURE_DISABLED)
-        }
-    }
-}
-
-impl From<&'static str> for DebugName {
-    fn from(value: &'static str) -> Self {
-        Self::borrowed(value)
     }
 }

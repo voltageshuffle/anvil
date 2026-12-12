@@ -5,12 +5,18 @@
 //! the entities marked [`DespawnOnExit`]`(old)`, then runs `OnEnter(new)`: setting the current value again
 //! re-runs both. A schedule nothing was added to is skipped.
 use anvil_appcore::{App, MainScheduleOrder, PreStartup, PreUpdate};
+use anvil_ecs::label;
 use anvil_ecs::prelude::*;
 use anvil_ecs::schedule::{ScheduleLabel, Schedules};
+use core::any::{TypeId, type_name};
 use core::fmt::Debug;
 use core::hash::Hash;
 
-pub trait States: Copy + Debug + Eq + Hash + Send + Sync + 'static {}
+pub trait States: Copy + Debug + Eq + Hash + Send + Sync + 'static {
+    /// The value's index among its type's variants (`self as u32` for a fieldless enum); the [`OnEnter`] and
+    /// [`OnExit`] schedule ids derive from it.
+    fn index(self) -> u32;
+}
 
 #[derive(Resource)]
 pub struct State<S: States>(S);
@@ -32,11 +38,21 @@ impl<S: States> NextState<S> {
     }
 }
 
-#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct OnEnter<S: States>(pub S);
 
-#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+impl<S: States> ScheduleLabel for OnEnter<S> {
+    fn schedule_id(&self) -> u32 {
+        label::register_schedule(TypeId::of::<Self>(), self.0.index(), type_name::<Self>())
+    }
+}
+
 pub struct OnExit<S: States>(pub S);
+
+impl<S: States> ScheduleLabel for OnExit<S> {
+    fn schedule_id(&self) -> u32 {
+        label::register_schedule(TypeId::of::<Self>(), self.0.index(), type_name::<Self>())
+    }
+}
 
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct StateTransition;
@@ -78,8 +94,9 @@ fn due<S: States>(next: Res<NextState<S>>, mut started: Local<bool>) -> bool {
 }
 
 fn run_present(world: &mut World, label: impl ScheduleLabel) {
-    if world.resource::<Schedules>().contains(label.intern()) {
-        world.run_schedule(label);
+    let id = label.schedule_id();
+    if world.resource::<Schedules>().contains_id(id) {
+        let _ = world.try_run_schedule_id(id);
     }
 }
 

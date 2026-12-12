@@ -1,23 +1,22 @@
 //! The window's swapchain and the two frame slots.
 //!
 //! A slot is a command pool with two command buffers (the frame's uploads and its commands), an acquire semaphore, a
-//! fence, the frame arena and (`gputime`) a timestamp query pool (created when timestamps
-//! are turned on). The swapchain is B8G8R8A8_UNORM,
-//! else R8G8B8A8_UNORM, in SRGB_NONLINEAR (the frame holds gamma bytes already), with TRANSFER_SRC usage when
-//! supported, 3 images preferred and one render-finished semaphore per image.
+//! fence, the frame arena and (`gputime`) a timestamp query pool, created when timestamps are turned on. The
+//! swapchain is B8G8R8A8_UNORM, else R8G8B8A8_UNORM, in SRGB_NONLINEAR (the frame holds gamma bytes already), with
+//! TRANSFER_SRC usage when supported, 3 images preferred and one render-finished semaphore per image.
 //!
-//! [`Surface::begin_frame`] waits for the slot's fence, destroys what the graveyard released, resets the pool and the
-//! arena, acquires an image (OUT_OF_DATE: recreate and retry once), begins the frame's command buffer and binds the
-//! bindless set once. The frame's commands record straight into it ([`CommandEncoder`]). [`Surface::end_frame`]
-//! moves the swapchain image to present, ends it, records the queued uploads and the clears of the render targets
-//! created since the last frame into the second command buffer (only on a frame with uploads), submits it ahead of the first with `vkQueueSubmit2`
-//! (waiting for the acquire at colour output, signalling the image's semaphore and the slot fence) and presents
-//! (SUBOPTIMAL / OUT_OF_DATE: recreate next frame). The swapchain is recreated after `vkDeviceWaitIdle`, on resize or a present-mode change.
+//! [`Surface::begin_frame`] waits for the slot's fence (polling up to [`FENCE_SPIN`] before blocking, so a GPU-bound
+//! frame keeps the CPU clock up), destroys what the graveyard released, resets the pool and the arena, acquires an
+//! image (OUT_OF_DATE: recreate and retry once), begins the frame's command buffer and binds the bindless set once.
+//! The frame's commands record straight into it ([`CommandEncoder`]). [`Surface::end_frame`] moves the swapchain
+//! image to present, ends it, records the queued uploads and the clears of the render targets created since the last
+//! frame into the second command buffer (only on a frame with uploads), submits it ahead of the first with
+//! `vkQueueSubmit2` (waiting for the acquire at colour output, signalling the image's semaphore and the slot fence)
+//! and presents (SUBOPTIMAL / OUT_OF_DATE: recreate next frame). The swapchain is recreated after `vkDeviceWaitIdle`,
+//! on resize or a present-mode change.
 
-use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::ptr::null;
-use core::sync::atomic::AtomicBool;
 
 use anvil_vk as vk;
 
@@ -27,13 +26,15 @@ use super::conv;
 use super::device::{Device, check};
 use super::encoder::CommandEncoder;
 use super::loader::{InitError, enumerate};
-use super::resources::{Texture, TextureInner, TextureView, TextureViewInner};
-use super::types::{Extent3d, PresentMode, TextureFormat, TextureUsages};
+use super::resources::{Texture, TextureView};
+use super::types::{PresentMode, TextureFormat, TextureUsages, TextureViewDescriptor};
 use super::upload::Uploads;
 
 #[cfg(feature = "gputime")]
 pub(super) const TIMESTAMPS: u32 = 64;
 const FRAMES: usize = 2;
+/// How long [`Surface::begin_frame`] polls the slot fence before blocking on it.
+const FENCE_SPIN: core::time::Duration = core::time::Duration::from_millis(4);
 
 struct Slot {
     pool: vk::CommandPool,
@@ -58,8 +59,8 @@ struct Slot {
 }
 
 impl Slot {
-    fn new(device: &Device) -> Self {
-        let d = &*device.0;
+    fn new(device: Device) -> Self {
+        let d = device.0;
         let mut pool_info = vk::CommandPoolCreateInfo::default();
         pool_info.flags = vk::CommandPoolCreateFlags::TRANSIENT;
         pool_info.queue_family_index = d.queue_family;
@@ -105,7 +106,7 @@ impl Slot {
             serial: 0,
             uploads: Uploads::default(),
             batch: Batch::default(),
-            arena: Some(FrameArena::new(device.clone())),
+            arena: Some(FrameArena::new(device)),
         }
     }
 }
@@ -185,6 +186,10 @@ pub struct Surface {
     suboptimal: Suboptimal,
     #[cfg(feature = "gputime")]
     timestamps_on: bool,
+    /// Time the CPU spent blocked on the GPU or the presentation engine (slot fence, acquire, present) since
+    /// [`Self::take_blocked`].
+    #[cfg(feature = "gputime")]
+    blocked: core::time::Duration,
     slots: [Slot; FRAMES],
     frame: u64,
     acquired: u32,
@@ -193,7 +198,7 @@ pub struct Surface {
 
 impl Surface {
     pub(super) fn new(device: Device, surface: vk::SurfaceKHR) -> Result<Self, InitError> {
-        let d = &*device.0;
+        let d = device.0;
         let inst = &d.instance;
         let destroy_surface = || {
             // SAFETY: the surface belongs to this instance and nothing uses it.
@@ -232,7 +237,7 @@ impl Surface {
         } else {
             (caps.current_extent.width, caps.current_extent.height)
         };
-        let slots = [Slot::new(&device), Slot::new(&device)];
+        let slots = [Slot::new(device), Slot::new(device)];
         Ok(Self {
             device,
             surface,
@@ -246,6 +251,8 @@ impl Surface {
             suboptimal: Suboptimal::default(),
             #[cfg(feature = "gputime")]
             timestamps_on: false,
+            #[cfg(feature = "gputime")]
+            blocked: core::time::Duration::ZERO,
             slots,
             frame: 0,
             acquired: 0,
@@ -286,11 +293,18 @@ impl Surface {
         self.timestamps_on = on && self.device.supports_timestamps();
     }
 
+    /// The time spent blocked in fence waits, acquire and present since the last call (frame pacing: a frame's
+    /// CPU work is its wall time minus this).
+    #[cfg(feature = "gputime")]
+    pub fn take_blocked(&mut self) -> core::time::Duration {
+        core::mem::take(&mut self.blocked)
+    }
+
     /// (Re)creates the swapchain for the current size and present mode; `false` when there is nothing to draw
     /// into (zero extent, or the surface is gone).
     fn recreate(&mut self) -> bool {
-        let device = self.device.clone();
-        let d = &*device.0;
+        let device = self.device;
+        let d = device.0;
         let inst = &d.instance;
         let mut caps = vk::SurfaceCapabilitiesKHR::default();
         // SAFETY: valid out pointer.
@@ -402,56 +416,10 @@ impl Surface {
         let images = images
             .into_iter()
             .map(|image| {
-                let mut view_info = vk::ImageViewCreateInfo::default();
-                view_info.image = image;
-                view_info.view_type = vk::ImageViewType::TYPE_2D;
-                view_info.format = self.format;
-                view_info.subresource_range = vk::ImageSubresourceRange {
-                    aspect_mask: vk::ImageAspectFlags::COLOR,
-                    base_mip_level: 0,
-                    level_count: 1,
-                    base_array_layer: 0,
-                    layer_count: 1,
-                };
-                let mut raw_view = vk::ImageView::NULL;
-                // SAFETY: valid create info and out pointer.
-                check(
-                    unsafe {
-                        (d.fns.create_image_view)(d.handle, &view_info, null(), &mut raw_view)
-                    },
-                    "vkCreateImageView",
-                );
-                let state = d.states.lock().alloc(1, 1, false, Use::Undefined);
-                let texture = Texture(Arc::new(TextureInner {
-                    dev: Arc::clone(&device.0),
-                    raw: image,
-                    alloc: None,
-                    state,
-                    size: Extent3d {
-                        width: extent.width,
-                        height: extent.height,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    format: self.texture_format,
-                    usage: texture_usage,
-                    uploaded: false,
-                    written: AtomicBool::new(false),
-                }));
-                let view = TextureView(Arc::new(TextureViewInner {
-                    texture: texture.clone(),
-                    raw: raw_view,
-                    owned: false,
-                    base_mip: 0,
-                    mips: 1,
-                    base_layer: 0,
-                    layers: 1,
-                    index: u32::MAX,
-                    binding: 0,
-                }));
+                let texture = d.add_swap_image(image, extent, self.texture_format, texture_usage);
                 SwapImage {
                     texture,
-                    view,
+                    view: device.create_view(texture, &TextureViewDescriptor::default()),
                     done: new_semaphore(d.handle, &d.fns),
                 }
             })
@@ -468,14 +436,12 @@ impl Surface {
     }
 
     fn destroy_swapchain(&self, sw: Swapchain) {
-        let d = &*self.device.0;
+        let d = self.device.0;
         for image in &sw.images {
-            // SAFETY: the device is idle; the view and semaphore belong to this swapchain.
-            unsafe {
-                (d.fns.destroy_image_view)(d.handle, image.view.0.raw, null());
-                (d.fns.destroy_semaphore)(d.handle, image.done, null());
-            }
-            d.states.lock().free(image.texture.0.state);
+            // The device is idle: the views and the tracker row go now; the swapchain owns the image.
+            d.destroy_texture(image.texture);
+            // SAFETY: the semaphore belongs to this swapchain.
+            unsafe { (d.fns.destroy_semaphore)(d.handle, image.done, null()) };
         }
         // SAFETY: the device is idle.
         unsafe { (d.fns.destroy_swapchain_khr)(d.handle, sw.handle, null()) };
@@ -484,18 +450,42 @@ impl Surface {
     /// The next frame, or `None` when there is nothing to draw into (minimised, zero extent, acquire failed).
     /// Every `Some` must go back through [`Self::end_frame`].
     pub fn begin_frame(&mut self) -> Option<Frame> {
-        let device = self.device.clone();
-        let d = &*device.0;
+        let device = self.device;
+        let d = device.0;
         if (self.dirty || self.swapchain.is_none()) && !self.recreate() {
             return None;
         }
         let index = (self.frame % FRAMES as u64) as usize;
+        #[cfg(feature = "gputime")]
+        let waited = anvil_platform::time::Instant::now();
         let slot = &mut self.slots[index];
-        // SAFETY: valid fence.
-        check(
-            unsafe { (d.fns.wait_for_fences)(d.handle, 1, &slot.fence, vk::TRUE, u64::MAX) },
-            "vkWaitForFences",
-        );
+        // Spin first: blocking parks the thread, and under a load-following governor (Linux `powersave` with HWP)
+        // the clock drops while a GPU-bound frame waits, so the next frames' CPU work runs slower (2-3× in bursts).
+        // Past `FENCE_SPIN` the wait blocks.
+        let spin = anvil_platform::time::Instant::now();
+        loop {
+            // SAFETY: valid fence; a zero timeout only polls.
+            let r = unsafe { (d.fns.wait_for_fences)(d.handle, 1, &slot.fence, vk::TRUE, 0) };
+            if r == vk::VkResult::SUCCESS {
+                break;
+            }
+            if spin.elapsed() > FENCE_SPIN {
+                // SAFETY: valid fence.
+                check(
+                    unsafe {
+                        (d.fns.wait_for_fences)(d.handle, 1, &slot.fence, vk::TRUE, u64::MAX)
+                    },
+                    "vkWaitForFences",
+                );
+                break;
+            }
+            core::hint::spin_loop();
+        }
+        #[cfg(feature = "gputime")]
+        {
+            self.blocked += waited.elapsed();
+        }
+        let slot = &mut self.slots[index];
         // The slot's previous frame completed: what it (and the ones before it) may have used can go.
         d.drain(slot.serial);
         slot.uploads.trim(d);
@@ -557,6 +547,8 @@ impl Surface {
 
         let mut image = 0u32;
         let mut retried = false;
+        #[cfg(feature = "gputime")]
+        let acquiring = anvil_platform::time::Instant::now();
         loop {
             let sw = self.swapchain.as_ref()?;
             let slot = &self.slots[index];
@@ -591,6 +583,10 @@ impl Surface {
             self.stale = true;
             return None;
         }
+        #[cfg(feature = "gputime")]
+        {
+            self.blocked += acquiring.elapsed();
+        }
         let slot = &mut self.slots[index];
         // SAFETY: valid fence, signalled (waited above) and about to be signalled by this frame's submit.
         check(
@@ -598,13 +594,10 @@ impl Surface {
             "vkResetFences",
         );
         self.frame += 1;
-        d.next_serial();
-        self.acquired = image;
         let sw = self.swapchain.as_ref()?;
+        self.acquired = image;
         let sw_image = &sw.images[image as usize];
-        d.states
-            .lock()
-            .reset(sw_image.texture.0.state, Use::Acquired);
+        d.states.lock().reset(sw_image.texture.0, Use::Acquired);
         #[cfg(feature = "gputime")]
         let timestamps_on = self.timestamps_on && slot.query_pool != vk::QueryPool::NULL;
         let cb = slot.cb;
@@ -634,12 +627,12 @@ impl Surface {
                 null(),
             )
         };
-        let encoder = CommandEncoder::new(device.clone(), cb, core::mem::take(&mut slot.batch));
+        let encoder = CommandEncoder::new(device, cb, core::mem::take(&mut slot.batch));
         #[cfg(feature = "gputime")]
         let encoder = encoder.with_timestamps(slot.query_pool, timestamps_on);
         Some(Frame {
-            texture: sw_image.texture.clone(),
-            view: sw_image.view.clone(),
+            texture: sw_image.texture,
+            view: sw_image.view,
             encoder,
             slot: index,
             #[cfg(feature = "gputime")]
@@ -649,8 +642,8 @@ impl Surface {
     }
 
     pub fn end_frame(&mut self, frame: Frame) {
-        let device = self.device.clone();
-        let d = &*device.0;
+        let device = self.device;
+        let d = device.0;
         let Frame {
             texture,
             view: _,
@@ -670,8 +663,8 @@ impl Surface {
                 layers: 1,
             };
             d.states.lock().transition(
-                texture.0.state,
-                texture.0.raw,
+                texture.0,
+                d.textures.hot(texture.0).raw,
                 range,
                 Use::Present,
                 false,
@@ -692,7 +685,7 @@ impl Surface {
         // The writes queued since the last frame become this frame's uploads, recorded into their own command
         // buffer that the submit runs first (none on a frame without uploads). The swap hands the device the
         // slot's previous uploads, whose staging the GPU finished with at this slot's fence wait.
-        core::mem::swap(&mut *device.1.pending.lock(), &mut slot.uploads);
+        core::mem::swap(&mut *d.pending.lock(), &mut slot.uploads);
         let uploading = !slot.uploads.is_empty();
         let upload_cb = slot.upload_cb;
         if uploading {
@@ -741,7 +734,7 @@ impl Surface {
             "vkQueueSubmit2",
         );
 
-        slot.serial = d.serial();
+        slot.serial = d.submit_serial();
         #[cfg(feature = "gputime")]
         {
             slot.ts_count = if timestamps_on { timestamps } else { 0 };
@@ -761,8 +754,14 @@ impl Surface {
         present.swapchain_count = 1;
         present.p_swapchains = &sw.handle;
         present.p_image_indices = &self.acquired;
+        #[cfg(feature = "gputime")]
+        let presenting = anvil_platform::time::Instant::now();
         // SAFETY: valid present info; the image was acquired and rendered by this frame.
         let r = unsafe { (d.fns.queue_present_khr)(d.queue, &present) };
+        #[cfg(feature = "gputime")]
+        {
+            self.blocked += presenting.elapsed();
+        }
         if r == vk::VkResult::SUCCESS || r == vk::VkResult::SUBOPTIMAL_KHR {
             if self.suboptimal.present(r == vk::VkResult::SUBOPTIMAL_KHR) {
                 self.dirty = true;
@@ -782,7 +781,7 @@ impl Surface {
 
     pub fn wait_last_frame(&mut self) {
         let Some(index) = self.last else { return };
-        let d = &*self.device.0;
+        let d = self.device.0;
         // SAFETY: valid fence.
         check(
             unsafe {
@@ -795,8 +794,8 @@ impl Surface {
 
 impl Drop for Surface {
     fn drop(&mut self) {
-        let device = self.device.clone();
-        let d = &*device.0;
+        let device = self.device;
+        let d = device.0;
         // SAFETY: valid device; after this nothing the surface owns is in use.
         unsafe { (d.fns.device_wait_idle)(d.handle) };
         if let Some(sw) = self.swapchain.take() {
@@ -813,19 +812,15 @@ impl Drop for Surface {
                     (d.fns.destroy_query_pool)(d.handle, slot.query_pool, null());
                 }
             }
-            slot.uploads.staging.release(d);
+            slot.uploads.release(d);
             if let Some(arena) = &mut slot.arena {
                 arena.release();
             }
         }
-        // Writes queued but never submitted: release them here so nothing pending outlives the surface's drain.
-        let mut pending = core::mem::take(&mut *device.1.pending.lock());
-        pending.clear();
-        pending.staging.release(d);
-        drop(pending);
         // SAFETY: the swapchain is gone.
         unsafe { (d.instance.fns.destroy_surface_khr)(d.instance.handle, self.surface, null()) };
-        d.drain(u64::MAX);
+        // SAFETY: the surface owns the device; every other copy of the handle is dead with it (see `Device`).
+        unsafe { device.destroy() };
     }
 }
 

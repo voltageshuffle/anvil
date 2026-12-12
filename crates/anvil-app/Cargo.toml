@@ -12,7 +12,7 @@ license = "MIT"
 shell = []
 # The dev stderr logger (`shell::logger`).
 logger = ["shell"]
-# Linux window backends (see anvil-window); Unix needs at least one.
+# Linux window backends (see anvil-window);.
 wayland = ["anvil-window/wayland"]
 x11 = ["anvil-window/x11"]
 

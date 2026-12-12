@@ -11,11 +11,9 @@
 //! `PKEY_Device_FriendlyName`.
 #![allow(non_snake_case, non_camel_case_types, clippy::upper_case_acronyms)]
 
-use super::{Fill, OUT_HZ, OutputDevice};
+use super::{Fill, OUT_HZ, OutputDevice, Startup};
 use alloc::string::String;
-use alloc::sync::Arc;
 use alloc::vec::Vec;
-use anvil_platform::sync::{Mutex, Parker};
 use anvil_platform::thread::{self, JoinHandle};
 use core::ffi::c_void;
 use core::ptr::{self, NonNull};
@@ -413,14 +411,9 @@ fn friendly_name(dev: &Device) -> Option<String> {
     }
 }
 
-/// The result the render thread reports once its stream runs (the buffer event, to wake it on drop) or failed.
-struct Startup {
-    result: Mutex<Option<Option<usize>>>,
-    parker: Parker,
-}
-
 pub struct Stream {
-    stop: Arc<AtomicBool>,
+    /// The render thread's stop flag, a field of the leaked output slot.
+    stop: &'static AtomicBool,
     /// The buffer event: created by the render thread, closed here after the thread is joined.
     event: HANDLE,
     thread: Option<JoinHandle>,
@@ -432,16 +425,13 @@ unsafe impl Send for Stream {}
 /// Starts the render thread on `device` (an endpoint id, falling back to the default endpoint when it is gone) or
 /// the default endpoint, and waits until the stream runs.
 pub fn open(device: Option<&str>, fill: Fill) -> Option<Stream> {
-    let stop = Arc::new(AtomicBool::new(false));
-    let startup = Arc::new(Startup {
-        result: Mutex::new(None),
-        parker: Parker::new(),
-    });
+    let stop = fill.stop_flag();
+    stop.store(false, Relaxed);
+    let startup = fill.startup();
     let thread = {
-        let (stop, startup) = (Arc::clone(&stop), Arc::clone(&startup));
         let device = device.map(String::from);
         thread::spawn("anvil-audio-wasapi", move || {
-            render(device.as_deref(), fill, &stop, &startup)
+            render(device.as_deref(), fill, stop, startup)
         })
         .ok()?
     };
@@ -585,7 +575,7 @@ fn write_frames(render: &RenderClient, frames: u32, fill: &mut Fill) -> bool {
         return false;
     }
     // SAFETY: the engine's buffer holds `frames` float stereo frames, 4-byte aligned, ours until released.
-    fill(unsafe { core::slice::from_raw_parts_mut(data.cast::<f32>(), frames as usize * 2) });
+    fill.fill(unsafe { core::slice::from_raw_parts_mut(data.cast::<f32>(), frames as usize * 2) });
     // SAFETY: releases exactly the frames taken.
     let hr = unsafe { (render.vtbl().release_buffer)(render.this(), frames, 0) };
     hr >= 0

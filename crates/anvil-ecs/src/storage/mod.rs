@@ -4,21 +4,19 @@
 )]
 
 //! Storage layouts for ECS data.
-//!
-//! This module implements the low-level collections that store data in a [`World`]. These all offer minimal and often
-//! unsafe APIs, and have been made `pub` primarily for debugging and monitoring purposes.
-//!
 //! # Safety
 //! To avoid trivially unsound use of the APIs in this module, it is explicitly impossible to get a mutable
 //! reference to [`Storages`] from [`World`], and none of the types publicly expose a mutable interface.
 
 mod blob_array;
 mod non_send;
+mod resources;
 mod sparse_set;
 mod table;
 mod thin_array_ptr;
 
 pub use non_send::*;
+pub use resources::*;
 pub use sparse_set::*;
 pub use table::*;
 
@@ -28,22 +26,16 @@ use alloc::vec::Vec;
 /// The raw data stores of a [`World`](crate::world::World)
 #[derive(Default)]
 pub struct Storages {
-    /// Backing storage for [`SparseSet`] components.
-    /// Note that sparse sets are only present for components that have been spawned or have had a relevant bundle registered.
     pub sparse_sets: SparseSets,
-    /// Backing storage for [`Table`] components.
     pub tables: Tables,
-    /// Backing storage for `!Send` data.
     pub non_sends: NonSends,
+    pub resources: Resources,
 }
 
 impl Storages {
-    /// ensures that the component has its necessary storage initialize.
     pub fn prepare_component(&mut self, id: ComponentId, component: &ComponentInfo) {
         match component.storage_type() {
-            StorageType::Table => {
-                // table needs no preparation
-            }
+            StorageType::Table => {}
             StorageType::SparseSet => {
                 self.sparse_sets.get_or_insert(id, component);
             }
@@ -51,24 +43,16 @@ impl Storages {
     }
 }
 
-/// Guards against allocator panics. Needs to be `mem::forget`en on success.
 struct AbortOnPanic;
 
 impl Drop for AbortOnPanic {
     fn drop(&mut self) {
-        // Panicking while unwinding will force an abort.
         panic!("Aborting due to allocator error");
     }
 }
 
-/// Unsafe extension functions for `Vec<T>`
 trait VecExtensions<T> {
     /// Removes an element from the vector and returns it.
-    ///
-    /// The removed element is replaced by the last element of the vector.
-    ///
-    /// This does not preserve ordering of the remaining elements, but is O(1). If you need to preserve the element order, use [`remove`] instead.
-    ///
     /// # Safety
     ///
     /// All of the following must be true:
@@ -81,8 +65,6 @@ impl<T> VecExtensions<T> for Vec<T> {
     #[inline]
     unsafe fn swap_remove_nonoverlapping_unchecked(&mut self, index: usize) -> T {
         // SAFETY: The caller must ensure that the element at `index` must be valid.
-        // This function, and then the caller takes ownership of the value, and it cannot be
-        // accessed due to the length being decremented immediately after this.
         let value = unsafe { self.as_mut_ptr().add(index).read() };
         let len = self.len();
         let base_ptr = self.as_mut_ptr();

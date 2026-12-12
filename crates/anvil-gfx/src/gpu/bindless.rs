@@ -15,7 +15,7 @@
 //! | 4 | SAMPLER, immutable, comparison | 1 |
 //!
 //! The pipeline layout is this set plus one push-constant range, [`PUSH_BYTES`] bytes for the vertex and fragment
-//! stages. Slots return to their free list when the graveyard releases the dropped view, so a slot is never
+//! stages. Slots return to their free list when the graveyard destroys the view's texture, so a slot is never
 //! rewritten while a frame that may sample it is in flight.
 
 use alloc::vec::Vec;

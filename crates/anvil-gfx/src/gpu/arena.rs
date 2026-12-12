@@ -15,9 +15,10 @@ use alloc::vec::Vec;
 
 use anvil_vk as vk;
 
-use super::device::{Dead, Device};
-use super::memory::{Allocation, Place};
-use super::resources::BufferRange;
+use super::device::Device;
+use super::memory::{MappedPtr, Place};
+use super::resources::{Buffer, BufferRange};
+use super::types::BufferUsages;
 
 const FIRST_CHUNK: u64 = 16 << 20;
 const ALIGN: u64 = 16;
@@ -29,8 +30,8 @@ pub struct ArenaRange {
 }
 
 struct Chunk {
-    buffer: vk::Buffer,
-    alloc: Allocation,
+    buffer: Buffer,
+    mapped: MappedPtr,
     size: u64,
     address: u64,
 }
@@ -53,16 +54,21 @@ impl FrameArena {
     }
 
     fn push_chunk(&mut self, size: u64) {
-        let d = &*self.dev.0;
+        let d = self.dev.0;
         let usage = vk::BufferUsageFlags::VERTEX_BUFFER | vk::BufferUsageFlags::INDEX_BUFFER;
-        let (buffer, alloc) = d.create_raw_buffer(size, usage, Place::Stream, true);
-        d.name(vk::ObjectType::BUFFER, buffer.0, Some("frame arena"));
-        let address = d.buffer_address(buffer);
+        let buffer = d.new_buffer(
+            size,
+            usage,
+            BufferUsages::empty(),
+            Place::Stream,
+            true,
+            Some("frame arena"),
+        );
         self.chunks.push(Chunk {
             buffer,
-            alloc,
+            mapped: d.buffers.cold(buffer.0).alloc.mapped,
             size,
-            address,
+            address: d.buffers.hot(buffer.0).address,
         });
         self.offset = 0;
     }
@@ -80,10 +86,7 @@ impl FrameArena {
 
     pub(super) fn release(&mut self) {
         for c in self.chunks.drain(..) {
-            self.dev.0.bury(Dead::Buffer {
-                buffer: c.buffer,
-                alloc: c.alloc,
-            });
+            self.dev.destroy_buffer(c.buffer);
         }
     }
 
@@ -104,15 +107,14 @@ impl FrameArena {
         let range = ArenaRange {
             address: c.address + at,
             range: BufferRange {
-                raw: c.buffer,
+                buffer: c.buffer,
                 offset: at,
             },
         };
         // SAFETY: the chunk is persistently mapped and `at + size <= c.size`; no other allocation overlaps
         // these bytes and the GPU reads them only after this frame is submitted.
-        let bytes = unsafe {
-            core::slice::from_raw_parts_mut(c.alloc.mapped.0.add(at as usize), size as usize)
-        };
+        let bytes =
+            unsafe { core::slice::from_raw_parts_mut(c.mapped.0.add(at as usize), size as usize) };
         (bytes, range)
     }
 

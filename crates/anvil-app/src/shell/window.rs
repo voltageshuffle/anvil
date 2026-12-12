@@ -5,10 +5,9 @@
 //! (`set_cursor_position`), the OS pointer's visibility and the [`WantedCursor`] image. Everything else is fixed
 //! at creation (resizable, 180 x 120 minimum). The window layer's resize / scale-factor / focus /
 //! pointer events are written back into the resource by the `on_*` methods.
-use super::cursor::{CursorImage, WantedCursor};
+use super::cursor::{CursorImages, WantedCursor};
 use crate::prelude::*;
 use crate::window_handles::WindowHandles;
-use alloc::sync::Arc;
 use anvil_scene::math::{DVec2, IVec2, UVec2};
 use anvil_scene::window::{Monitor, Monitors, VideoMode, WindowMode};
 use anvil_window::{Config, CursorId, Mode, Platform};
@@ -24,7 +23,7 @@ fn mode_of(mode: WindowMode) -> Mode {
 pub fn config(world: &World) -> Config {
     let window = world.resource::<Window>();
     Config {
-        title: window.title.clone(),
+        title: window.title().into(),
         app_id: window.app_id,
         logical_size: (
             window.width().round() as u32,
@@ -93,7 +92,7 @@ pub fn refresh_monitors(platform: &Platform, world: &mut World) {
 }
 
 struct Applied {
-    title: String,
+    title_generation: u32,
     mode: WindowMode,
     size: UVec2,
     cursor: Option<Vec2>,
@@ -102,8 +101,12 @@ struct Applied {
 
 pub struct MainWindow {
     applied: Applied,
-    shown: Option<Arc<CursorImage>>,
-    cursors: Vec<(Arc<CursorImage>, CursorId)>,
+    /// The cursor index last handed to the window (`None` outside: nothing applied yet, or the images were
+    /// replaced).
+    shown: Option<Option<u32>>,
+    /// The window cursor of each `CursorImages` index, made the first time it is shown.
+    cursors: Vec<Option<CursorId>>,
+    cursor_generation: u32,
 }
 
 impl MainWindow {
@@ -124,7 +127,7 @@ impl MainWindow {
             ));
         }
         let applied = Applied {
-            title: window.title.clone(),
+            title_generation: window.title_generation(),
             mode: window.mode,
             size: window.physical_size(),
             cursor: window.physical_cursor_position(),
@@ -135,16 +138,18 @@ impl MainWindow {
             applied,
             shown: None,
             cursors: Vec::new(),
+            cursor_generation: 0,
         }
     }
 
     pub fn apply(&mut self, platform: &mut Platform, world: &mut World) {
-        let wanted = &world.resource::<WantedCursor>().0;
+        let wanted = world.resource::<WantedCursor>().0;
+        let images = world.resource::<CursorImages>();
         let window = world.resource::<Window>();
         let applied = &mut self.applied;
-        if window.title != applied.title {
-            platform.set_title(&window.title);
-            applied.title.clone_from(&window.title);
+        if window.title_generation() != applied.title_generation {
+            applied.title_generation = window.title_generation();
+            platform.set_title(window.title());
         }
         if window.mode != applied.mode {
             applied.mode = window.mode;
@@ -176,35 +181,32 @@ impl MainWindow {
             applied.visible = window.cursor_visible;
             platform.set_cursor_visible(window.cursor_visible);
         }
-        let same = match (wanted, &self.shown) {
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            (None, None) => true,
-            _ => false,
-        };
-        if !same {
-            if let Some(image) = wanted {
-                let at = match self.cursors.iter().position(|(i, _)| Arc::ptr_eq(i, image)) {
-                    Some(at) => Some(at),
-                    None => match platform.create_cursor(
+        if images.generation() != self.cursor_generation {
+            self.cursor_generation = images.generation();
+            self.cursors.clear();
+            self.shown = None;
+        }
+        if self.shown != Some(wanted) {
+            let cursor = wanted.and_then(|index| {
+                let index = index as usize;
+                if self.cursors.len() <= index {
+                    self.cursors.resize(index + 1, None);
+                }
+                if self.cursors[index].is_none() {
+                    let image = images.image(index as u32);
+                    self.cursors[index] = platform.create_cursor(
                         &image.rgba,
                         u32::from(image.width),
                         u32::from(image.height),
-                    ) {
-                        Some(id) => {
-                            self.cursors.push((image.clone(), id));
-                            Some(self.cursors.len() - 1)
-                        }
-                        None => {
-                            warn!("cursor image rejected");
-                            None
-                        }
-                    },
-                };
-                platform.set_cursor(at.map(|at| self.cursors[at].1));
-            } else {
-                platform.set_cursor(None);
-            }
-            self.shown = wanted.clone();
+                    );
+                    if self.cursors[index].is_none() {
+                        warn!("cursor image rejected");
+                    }
+                }
+                self.cursors[index]
+            });
+            platform.set_cursor(cursor);
+            self.shown = Some(wanted);
         }
         if let Some(done) = resized {
             self.on_resized(world, done);

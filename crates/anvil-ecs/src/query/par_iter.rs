@@ -4,8 +4,6 @@ use crate::{
 
 use super::{QueryData, QueryFilter, QueryItem, QueryState};
 
-/// A parallel iterator over query results of a [`Query`](crate::system::Query), created by
-/// [`Query::par_iter`](crate::system::Query::par_iter) and [`Query::par_iter_mut`](crate::system::Query::par_iter_mut).
 pub struct QueryParIter<'w, 's, D: QueryData, F: QueryFilter> {
     pub(crate) world: UnsafeWorldCell<'w>,
     pub(crate) state: &'s QueryState<D, F>,
@@ -15,24 +13,17 @@ pub struct QueryParIter<'w, 's, D: QueryData, F: QueryFilter> {
 }
 
 impl<'w, 's, D: QueryData, F: QueryFilter> QueryParIter<'w, 's, D, F> {
-    /// Sets how the largest matched table or archetype is split into batches.
     #[inline]
     pub fn batching_strategy(mut self, strategy: BatchingStrategy) -> Self {
         self.batching = strategy;
         self
     }
 
-    /// Runs `func` on each query result in parallel.
-    ///
-    /// The [`ComputeTaskPool`](anvil_tasks::ComputeTaskPool) must be initialized.
     #[inline]
     pub fn for_each<FN: Fn(QueryItem<'w, D>) + Send + Sync + Clone>(self, func: FN) {
         self.for_each_init(|| {}, |_, item| func(item));
     }
 
-    /// Runs `func` on each query result in parallel on a value returned by `init`.
-    ///
-    /// `init` may be called multiple times per thread, and the values it returns may be discarded between tasks.
     #[inline]
     pub fn for_each_init<FN, INIT, T>(self, init: INIT, func: FN)
     where
@@ -60,8 +51,6 @@ impl<'w, 's, D: QueryData, F: QueryFilter> QueryParIter<'w, 's, D, F> {
                     .fold(init, func);
             }
         } else {
-            // Full claims account for their rows. Each short claim exhausts at least one storage,
-            // including when the small-storage queue fills before the row limit.
             let worker_jobs = thread_count.min(total / batch_size as usize + nonempty_storages);
             // SAFETY: as above.
             unsafe {
@@ -77,7 +66,6 @@ impl<'w, 's, D: QueryData, F: QueryFilter> QueryParIter<'w, 's, D, F> {
         }
     }
 
-    /// The batch size, total rows, and number of nonempty storages.
     fn get_batch_size(&self, thread_count: usize) -> (u32, usize, usize) {
         let id_iter = self.state.matched_storage_ids.iter();
         let (max_items, total, nonempty) = if self.state.is_dense {

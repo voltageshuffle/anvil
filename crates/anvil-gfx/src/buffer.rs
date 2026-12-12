@@ -5,8 +5,7 @@
 
 use alloc::vec::Vec;
 use anvil_base::collections::AlignedVec;
-use anvil_platform::collections::HashMap;
-use anvil_scene::assets::{AssetId, Assets};
+use anvil_scene::assets::{AssetId, AssetTable, Assets};
 
 use super::gpu;
 
@@ -141,7 +140,7 @@ impl<T: bytemuck::NoUninit> From<Vec<T>> for ShaderBuffer {
 
 #[derive(Default)]
 pub struct ShaderBufferFrame {
-    addrs: HashMap<AssetId<ShaderBuffer>, u64>,
+    addrs: AssetTable<ShaderBuffer, u64>,
     /// The address of a 16-byte zero header: what a missing or empty asset reads as (no particles).
     empty: u64,
 }
@@ -161,7 +160,7 @@ impl ShaderBufferFrame {
         assets: &Assets<ShaderBuffer>,
         id: AssetId<ShaderBuffer>,
     ) -> u64 {
-        if let Some(&a) = self.addrs.get(&id) {
+        if let Some(&a) = self.addrs.get(id) {
             return a;
         }
         let bytes = assets.get(id).and_then(|b| match &b.data {

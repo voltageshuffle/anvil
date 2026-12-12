@@ -2,37 +2,22 @@ use crate::fq_std::{FQDefault, FQOption, FQSend, FQSync};
 use proc_macro2::{Span, TokenStream};
 use quote::{ToTokens, quote};
 use syn::{
-    Data, DataStruct, DeriveInput, Expr, ExprCall, ExprPath, Field, Fields, Ident, Member, Path,
-    Result, Token, Type, Visibility, braced, parenthesized,
-    parse::Parse,
-    parse_quote,
-    punctuated::Punctuated,
-    spanned::Spanned,
-    token::{Brace, Comma, Paren},
+    Data, DataStruct, DeriveInput, Expr, ExprPath, Field, Fields, Ident, Member, Path, Result,
+    Token, Type, parse::Parse, parse_quote, punctuated::Punctuated, spanned::Spanned, token::Comma,
 };
 
-/// Derived `Component` trait specification, which can be used to generate a component implementation.
 pub(crate) struct DeriveComponent {
-    /// The parsed punctuated list of required components.
     requires: Option<Punctuated<Require, Comma>>,
-    /// The `on_insert` hook.
-    on_insert: Option<HookAttributeKind>,
-    /// The `on_discard` hook.
-    on_discard: Option<HookAttributeKind>,
-    /// The `on_remove` hook.
-    on_remove: Option<HookAttributeKind>,
-    /// The `on_despawn` hook.
-    on_despawn: Option<HookAttributeKind>,
-    /// The relationship attribute information.
+    on_insert: Option<ExprPath>,
+    on_discard: Option<ExprPath>,
+    on_remove: Option<ExprPath>,
+    on_despawn: Option<ExprPath>,
     relationship: Option<Relationship>,
-    /// The relationship target attribute information.
     relationship_target: Option<RelationshipTarget>,
-    /// Additional required component registrations that are added in `Component::register_required_components`
     pub(crate) additional_requires: Vec<TokenStream>,
 }
 
 impl DeriveComponent {
-    /// Parse [`DeriveComponent`] from the given `ast`.
     pub(crate) fn parse(ast: &DeriveInput) -> Result<DeriveComponent> {
         let mut attrs = DeriveComponent {
             on_insert: None,
@@ -50,22 +35,22 @@ impl DeriveComponent {
             if attr.path().is_ident(COMPONENT) {
                 attr.parse_nested_meta(|nested| {
                     if nested.path.is_ident(ON_INSERT) {
-                        attrs.on_insert = Some(HookAttributeKind::parse(nested.input, || {
+                        attrs.on_insert = Some(parse_hook(nested.input, || {
                             parse_quote! { Self::on_insert }
                         })?);
                         Ok(())
                     } else if nested.path.is_ident(ON_DISCARD) {
-                        attrs.on_discard = Some(HookAttributeKind::parse(nested.input, || {
+                        attrs.on_discard = Some(parse_hook(nested.input, || {
                             parse_quote! { Self::on_discard }
                         })?);
                         Ok(())
                     } else if nested.path.is_ident(ON_REMOVE) {
-                        attrs.on_remove = Some(HookAttributeKind::parse(nested.input, || {
+                        attrs.on_remove = Some(parse_hook(nested.input, || {
                             parse_quote! { Self::on_remove }
                         })?);
                         Ok(())
                     } else if nested.path.is_ident(ON_DESPAWN) {
-                        attrs.on_despawn = Some(HookAttributeKind::parse(nested.input, || {
+                        attrs.on_despawn = Some(parse_hook(nested.input, || {
                             parse_quote! { Self::on_despawn }
                         })?);
                         Ok(())
@@ -103,17 +88,12 @@ impl DeriveComponent {
         Ok(attrs)
     }
 
-    /// Generates a new `Component` trait implementation from this specification.
-    ///
-    /// Note that this will add Send + Sync + 'static to the where clause
     pub(crate) fn impl_component(
         self,
         ast: &mut DeriveInput,
         anvil_ecs: &Path,
         default_storage: StorageTy,
     ) -> Result<TokenStream> {
-        // We want to raise a compile time error when the generic lifetimes
-        // are not bound to 'static lifetime
         let non_static_lifetime_error = ast
             .generics
             .lifetimes()
@@ -138,17 +118,13 @@ impl DeriveComponent {
 
         let storage = storage_path(anvil_ecs, default_storage);
 
-        let on_remove_path =
-            Vec::from_iter(self.on_remove.map(|path| path.to_token_stream(anvil_ecs)));
+        let on_remove_path = Vec::from_iter(self.on_remove.map(ToTokens::into_token_stream));
 
-        let mut on_insert_path =
-            Vec::from_iter(self.on_insert.map(|path| path.to_token_stream(anvil_ecs)));
+        let mut on_insert_path = Vec::from_iter(self.on_insert.map(ToTokens::into_token_stream));
 
-        let mut on_discard_path =
-            Vec::from_iter(self.on_discard.map(|path| path.to_token_stream(anvil_ecs)));
+        let mut on_discard_path = Vec::from_iter(self.on_discard.map(ToTokens::into_token_stream));
 
-        let mut on_despawn_path =
-            Vec::from_iter(self.on_despawn.map(|path| path.to_token_stream(anvil_ecs)));
+        let mut on_despawn_path = Vec::from_iter(self.on_despawn.map(ToTokens::into_token_stream));
 
         if relationship.is_some() {
             on_insert_path
@@ -258,39 +234,19 @@ impl DeriveComponent {
         let field = relationship_field(fields, "Relationship", struct_token.span())?;
 
         let relationship_member = field.ident.clone().map_or(Member::from(0), Member::Named);
-        let members = fields
-            .members()
-            .filter(|member| member != &relationship_member);
 
         let struct_name = &ast.ident;
         let (impl_generics, type_generics, where_clause) = &ast.generics.split_for_impl();
 
         let relationship_target = &relationship.relationship_target;
-        let allow_self_referential = relationship.allow_self_referential;
-
-        let fqdefault = FQDefault.into_token_stream();
 
         Ok(Some(quote! {
             impl #impl_generics #anvil_ecs::relationship::Relationship for #struct_name #type_generics #where_clause {
                 type RelationshipTarget = #relationship_target;
-                const ALLOW_SELF_REFERENTIAL: bool = #allow_self_referential;
 
                 #[inline(always)]
                 fn get(&self) -> #anvil_ecs::entity::Entity {
                     self.#relationship_member
-                }
-
-                #[inline]
-                fn from(entity: #anvil_ecs::entity::Entity) -> Self {
-                    Self {
-                        #(#members: #fqdefault::default(),)*
-                        #relationship_member: entity
-                    }
-                }
-
-                #[inline]
-                fn set_risky(&mut self, entity: #anvil_ecs::entity::Entity) {
-                    self.#relationship_member = entity;
                 }
             }
         }))
@@ -318,13 +274,6 @@ impl DeriveComponent {
         };
         let field = relationship_field(fields, "RelationshipTarget", struct_token.span())?;
 
-        if !matches!(field.vis, Visibility::Inherited) {
-            return Err(syn::Error::new(
-                field.span(),
-                "The collection in RelationshipTarget must be private to prevent users from directly mutating it, which could invalidate the correctness of relationships.",
-            ));
-        }
-        let collection = &field.ty;
         let relationship_member = field.ident.clone().map_or(Member::from(0), Member::Named);
 
         let members = fields
@@ -336,24 +285,24 @@ impl DeriveComponent {
         let (impl_generics, type_generics, where_clause) = &ast.generics.split_for_impl();
         let linked_spawn = relationship_target.linked_spawn;
         let fqdefault = FQDefault.into_token_stream();
+        let alloc_vec = quote!(#anvil_ecs::__macro_exports::Vec);
         Ok(Some(quote! {
             impl #impl_generics #anvil_ecs::relationship::RelationshipTarget for #struct_name #type_generics #where_clause {
                 const LINKED_SPAWN: bool = #linked_spawn;
                 type Relationship = #relationship;
-                type Collection = #collection;
 
                 #[inline]
-                fn collection(&self) -> &Self::Collection {
+                fn collection(&self) -> &#alloc_vec<#anvil_ecs::entity::Entity> {
                     &self.#relationship_member
                 }
 
                 #[inline]
-                fn collection_mut_risky(&mut self) -> &mut Self::Collection {
+                fn collection_mut_risky(&mut self) -> &mut #alloc_vec<#anvil_ecs::entity::Entity> {
                     &mut self.#relationship_member
                 }
 
                 #[inline]
-                fn from_collection_risky(collection: Self::Collection) -> Self {
+                fn from_collection_risky(collection: #alloc_vec<#anvil_ecs::entity::Entity>) -> Self {
                     Self {
                         #(#members: #fqdefault::default(),)*
                         #relationship_member: collection
@@ -374,87 +323,32 @@ const ON_DISCARD: &str = "on_discard";
 const ON_REMOVE: &str = "on_remove";
 const ON_DESPAWN: &str = "on_despawn";
 
-/// All allowed attribute value expression kinds for component hooks.
-/// This doesn't simply use general expressions because of conflicting needs:
-/// - we want to be able to use `Self` & generic parameters in paths
-/// - call expressions producing a closure need to be wrapped in a function
-///   to turn them into function pointers, which prevents access to the outer generic params
-enum HookAttributeKind {
-    /// expressions like function or struct names
-    ///
-    /// structs will throw compile errors on the code generation so this is safe
-    Path(ExprPath),
-    /// function call like expressions
-    Call(ExprCall),
-}
-
-impl HookAttributeKind {
-    fn parse(
-        input: syn::parse::ParseStream,
-        default_hook_path: impl FnOnce() -> ExprPath,
-    ) -> Result<Self> {
-        if input.peek(Token![=]) {
-            input.parse::<Token![=]>()?;
-            input.parse::<Expr>().and_then(Self::from_expr)
-        } else {
-            Ok(Self::Path(default_hook_path()))
-        }
-    }
-
-    fn from_expr(value: Expr) -> Result<Self> {
-        match value {
-            Expr::Path(path) => Ok(HookAttributeKind::Path(path)),
-            Expr::Call(call) => Ok(HookAttributeKind::Call(call)),
-            // throw meaningful error on all other expressions
-            _ => Err(syn::Error::new(
-                value.span(),
-                [
-                    "Not supported in this position, please use one of the following:",
-                    "- path to function",
-                    "- call to function yielding closure",
-                ]
-                .join("\n"),
-            )),
-        }
-    }
-
-    fn to_token_stream(&self, ecs_path: &Path) -> TokenStream {
-        match self {
-            HookAttributeKind::Path(path) => path.to_token_stream(),
-            HookAttributeKind::Call(call) => {
-                quote!({
-                    fn _internal_hook(world: #ecs_path::world::DeferredWorld, ctx: #ecs_path::lifecycle::HookContext) {
-                        (#call)(world, ctx)
-                    }
-                    _internal_hook
-                })
-            }
-        }
+fn parse_hook(
+    input: syn::parse::ParseStream,
+    default_hook_path: impl FnOnce() -> ExprPath,
+) -> Result<ExprPath> {
+    if input.peek(Token![=]) {
+        input.parse::<Token![=]>()?;
+        input.parse::<ExprPath>()
+    } else {
+        Ok(default_hook_path())
     }
 }
 
-/// The derived component storage type
 #[derive(Clone, Copy)]
 pub(crate) enum StorageTy {
-    /// Table storage
     Table,
-    /// Sparse set storage
-    SparseSet,
 }
 
-/// Derived required component from the `#[require]` attribute.
 struct Require {
     path: Path,
     func: Option<TokenStream>,
 }
 
-/// Derived `#[relationship]` attribute information.
 struct Relationship {
     relationship_target: Type,
-    allow_self_referential: bool,
 }
 
-/// Derived `#[relationship_target]` attribute information.
 struct RelationshipTarget {
     relationship: Type,
     linked_spawn: bool,
@@ -462,64 +356,14 @@ struct RelationshipTarget {
 
 impl Parse for Require {
     fn parse(input: syn::parse::ParseStream) -> Result<Self> {
-        let mut path = input.parse::<Path>()?;
-        let mut last_segment_is_lower = false;
-        let mut is_constructor_call = false;
-
-        // Use the case of the type name to check if it's an enum
-        // This doesn't match everything that can be an enum according to the rust spec
-        // but it matches what clippy is OK with
-        let is_enum = {
-            let mut first_chars = path
-                .segments
-                .iter()
-                .rev()
-                .filter_map(|s| s.ident.to_string().chars().next());
-            if let Some(last) = first_chars.next() {
-                if last.is_uppercase() {
-                    if let Some(last) = first_chars.next() {
-                        last.is_uppercase()
-                    } else {
-                        false
-                    }
-                } else {
-                    last_segment_is_lower = true;
-                    false
-                }
-            } else {
-                false
-            }
-        };
-
+        let path = input.parse::<Path>()?;
         let func = if input.peek(Token![=]) {
-            // If there is an '=', then this is a "function style" require
             input.parse::<Token![=]>()?;
             let expr: Expr = input.parse()?;
             Some(quote!(|| #expr ))
-        } else if input.peek(Brace) {
-            // This is a "value style" named-struct-like require
-            let content;
-            braced!(content in input);
-            let content = content.parse::<TokenStream>()?;
-            Some(quote!(|| #path { #content }))
-        } else if input.peek(Paren) {
-            // This is a "value style" tuple-struct-like require
-            let content;
-            parenthesized!(content in input);
-            let content = content.parse::<TokenStream>()?;
-            is_constructor_call = last_segment_is_lower;
-            Some(quote!(|| #path (#content)))
-        } else if is_enum {
-            // if this is an enum, then it is an inline enum component declaration
-            Some(quote!(|| #path))
         } else {
-            // if this isn't any of the above, then it is a component ident, which will use Default
             None
         };
-        if is_enum || is_constructor_call {
-            path.segments.pop();
-            path.segments.pop_punct();
-        }
         Ok(Require { path, func })
     }
 }
@@ -527,7 +371,6 @@ impl Parse for Require {
 fn storage_path(ecs_path: &Path, ty: StorageTy) -> TokenStream {
     let storage_type = match ty {
         StorageTy::Table => Ident::new("Table", Span::call_site()),
-        StorageTy::SparseSet => Ident::new("SparseSet", Span::call_site()),
     };
 
     quote! { #ecs_path::component::StorageType::#storage_type }
@@ -560,20 +403,15 @@ mod kw {
     syn::custom_keyword!(relationship_target);
     syn::custom_keyword!(relationship);
     syn::custom_keyword!(linked_spawn);
-    syn::custom_keyword!(allow_self_referential);
 }
 
 impl Parse for Relationship {
     fn parse(input: syn::parse::ParseStream) -> Result<Self> {
         let mut relationship_target: Option<Type> = None;
-        let mut allow_self_referential: bool = false;
 
         while !input.is_empty() {
             let lookahead = input.lookahead1();
-            if lookahead.peek(kw::allow_self_referential) {
-                input.parse::<kw::allow_self_referential>()?;
-                allow_self_referential = true;
-            } else if lookahead.peek(kw::relationship_target) {
+            if lookahead.peek(kw::relationship_target) {
                 input.parse::<kw::relationship_target>()?;
                 input.parse::<Token![=]>()?;
                 relationship_target = Some(input.parse()?);
@@ -588,7 +426,6 @@ impl Parse for Relationship {
             relationship_target: relationship_target.ok_or_else(|| {
                 syn::Error::new(input.span(), "Missing `relationship_target = X` attribute")
             })?,
-            allow_self_referential,
         })
     }
 }
@@ -623,8 +460,6 @@ impl Parse for RelationshipTarget {
     }
 }
 
-/// Returns the field with the `#[relationship]` attribute, the only field if unnamed,
-/// or the only field in a [`Fields::Named`] with one field, otherwise `Err`.
 fn relationship_field<'a>(
     fields: &'a Fields,
     derive: &'static str,

@@ -11,20 +11,21 @@
 use alloc::vec::Vec;
 
 use super::gpu::{Extent3d, TextureFormat, TextureUsages, TextureViewDimension};
-use anvil_platform::collections::{HashMap, HashSet};
-use anvil_scene::assets::{AssetEvent, AssetId, Assets};
+use anvil_scene::assets::{AssetEvent, AssetId, AssetTable, Assets};
 use anvil_scene::image::{Image, ImageSampler};
 
-use super::device::GfxDevice;
 use super::gpu;
 
 pub struct GpuTexture {
     pub texture: gpu::Texture,
     pub view: gpu::TextureView,
+    /// The view's bindless index (what shaders take).
+    pub view_index: u32,
     pub sampler_index: u32,
     pub size: Extent3d,
     pub format: TextureFormat,
-    pub mip_level_count: u32,
+    /// A render target: no CPU data, so the state tracker owns its layout.
+    pub target: bool,
 }
 
 impl GpuTexture {
@@ -35,12 +36,14 @@ impl GpuTexture {
 
 #[derive(Default)]
 pub struct GpuTextures {
-    entries: HashMap<AssetId<Image>, Entry>,
-    changed: HashSet<AssetId<Image>>,
+    entries: AssetTable<Image, Entry>,
+    changed: Vec<AssetId<Image>>,
     /// The ids of the entries without CPU data (render targets). Passes that sample
     /// them without listing them in their `reads` rely on the driver's `read_barrier` over [`Self::targets`].
     target_ids: Vec<AssetId<Image>>,
     initialized: bool,
+    /// Bumped whenever a texture is created, recreated or removed (its view index or tracked flag may differ).
+    generation: u64,
 }
 
 struct Entry {
@@ -48,6 +51,9 @@ struct Entry {
     shape: Shape,
     /// Length of the validated CPU payload (0 without CPU data).
     byte_len: usize,
+    /// The plain 2D view of layer 0 of an array image, made by [`GpuTextures::first_layer_view`]; it dies with
+    /// the texture.
+    layer0: Option<gpu::TextureView>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -86,21 +92,27 @@ impl GpuTextures {
     }
 
     pub fn get(&self, id: AssetId<Image>) -> Option<&GpuTexture> {
-        self.entries.get(&id).map(|e| &e.gpu)
+        self.entries.get(id).map(|e| &e.gpu)
     }
 
-    pub fn targets(&self) -> impl Iterator<Item = &gpu::Texture> {
+    /// Moves whenever an entry is created, recreated or removed; a cache of [`Self::get`] results stays valid
+    /// while it is unchanged.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn targets(&self) -> impl Iterator<Item = gpu::Texture> {
         self.target_ids
             .iter()
-            .filter_map(|id| self.entries.get(id))
-            .map(|e| &e.gpu.texture)
+            .filter_map(|&id| self.entries.get(id))
+            .map(|e| e.gpu.texture)
     }
 
     /// Bootstrap from all images, then upload only changed assets; pass every image asset event since the last call,
     /// including across skipped renders.
     pub fn update<'a>(
         &mut self,
-        gfx: &GfxDevice,
+        gfx: &gpu::Device,
         images: &Assets<Image>,
         events: impl IntoIterator<Item = &'a AssetEvent<Image>>,
     ) {
@@ -113,20 +125,26 @@ impl GpuTextures {
         }
 
         let mut changed = core::mem::take(&mut self.changed);
+        changed.clear();
         changed.extend(events.into_iter().map(|event| event.id()));
-        for id in changed.drain() {
+        // Index order, oldest generation first: a slot's removal lands before its successor's upload.
+        changed.sort_unstable();
+        changed.dedup();
+        for &id in &changed {
             if let Some(img) = images.get(id) {
                 self.upload_one(gfx, id, img);
-            } else if self.entries.remove(&id).is_some() {
+            } else if let Some(entry) = self.entries.remove(id) {
+                gfx.destroy_texture(entry.gpu.texture);
                 self.target_ids.retain(|t| *t != id);
+                self.generation += 1;
             }
         }
         self.changed = changed;
     }
 
-    fn upload_one(&mut self, gfx: &GfxDevice, id: AssetId<Image>, img: &Image) {
+    fn upload_one(&mut self, gfx: &gpu::Device, id: AssetId<Image>, img: &Image) {
         let shape = Shape::of(img);
-        if let Some(entry) = self.entries.get_mut(&id) {
+        if let Some(entry) = self.entries.get_mut(id) {
             if entry.shape == shape {
                 // Same texture: re-upload CPU data if present (the per-frame mutable images).
                 if let Some(data) = &img.data {
@@ -135,13 +153,16 @@ impl GpuTextures {
                         entry.byte_len,
                         "image payload length differs from its layout"
                     );
-                    write_texture_data(gfx, &entry.gpu, data);
+                    gfx.write_texture_data(entry.gpu.texture, data);
                 }
                 return;
             }
             // Shape changed (resize): recreate.
+            gfx.destroy_texture(entry.gpu.texture);
             entry.gpu = create_texture(gfx, img);
             entry.shape = shape;
+            entry.layer0 = None;
+            self.generation += 1;
             entry.byte_len = img.data.as_ref().map_or(0, |d| d.len());
             self.target_ids.retain(|t| *t != id);
             if img.data.is_none() {
@@ -149,6 +170,7 @@ impl GpuTextures {
             }
             return;
         }
+        self.generation += 1;
         let gpu = create_texture(gfx, img);
         let byte_len = img.data.as_ref().map_or(0, |d| d.len());
         self.entries.insert(
@@ -157,15 +179,40 @@ impl GpuTextures {
                 gpu,
                 shape,
                 byte_len,
+                layer0: None,
             },
         );
         if img.data.is_none() {
             self.target_ids.push(id);
         }
     }
+
+    /// Layer 0 of `id`'s image as a plain 2D view (the image's own view when that is one): what a shader reads
+    /// when it samples a flipbook or another array image as one picture. Made on first use.
+    pub fn first_layer_view(
+        &mut self,
+        gfx: &gpu::Device,
+        id: AssetId<Image>,
+    ) -> Option<gpu::TextureView> {
+        let entry = self.entries.get_mut(id)?;
+        if entry.shape.view == TextureViewDimension::D2 {
+            return Some(entry.gpu.view);
+        }
+        Some(*entry.layer0.get_or_insert_with(|| {
+            gfx.create_view(
+                entry.gpu.texture,
+                &gpu::TextureViewDescriptor {
+                    dimension: Some(TextureViewDimension::D2),
+                    base_array_layer: 0,
+                    array_layer_count: Some(1),
+                    ..Default::default()
+                },
+            )
+        }))
+    }
 }
 
-fn create_texture(gfx: &GfxDevice, img: &Image) -> GpuTexture {
+fn create_texture(gfx: &gpu::Device, img: &Image) -> GpuTexture {
     let size = Extent3d {
         width: img.width,
         height: img.height,
@@ -179,23 +226,23 @@ fn create_texture(gfx: &GfxDevice, img: &Image) -> GpuTexture {
         usage: img.usage | TextureUsages::COPY_DST | TextureUsages::COPY_SRC,
     };
     let texture = match &img.data {
-        Some(data) => gfx.device.create_texture_with_data(&desc, data),
-        None => gfx.device.create_texture(&desc),
+        Some(data) => gfx.create_texture_with_data(&desc, data),
+        None => gfx.create_texture(&desc),
     };
-    let view = texture.create_view(&gpu::TextureViewDescriptor {
-        dimension: Some(img.view),
-        ..Default::default()
-    });
+    let view = gfx.create_view(
+        texture,
+        &gpu::TextureViewDescriptor {
+            dimension: Some(img.view),
+            ..Default::default()
+        },
+    );
     GpuTexture {
         texture,
         view,
+        view_index: gfx.view_index(view),
         sampler_index: gpu::sampler_index(img.sampler.repeat, img.sampler.anisotropy),
         size,
         format: img.format,
-        mip_level_count: img.mip_levels,
+        target: img.data.is_none(),
     }
-}
-
-fn write_texture_data(gfx: &GfxDevice, gpu: &GpuTexture, data: &[u8]) {
-    gfx.device.write_texture_data(&gpu.texture, data);
 }

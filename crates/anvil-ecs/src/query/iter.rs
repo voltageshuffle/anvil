@@ -11,8 +11,6 @@ use core::{iter::FusedIterator, ops::Range};
 use nonmax::NonMaxU32;
 
 /// An [`Iterator`] over query results of a [`Query`](crate::system::Query).
-///
-/// Created by [`Query::iter`](crate::system::Query::iter) and [`Query::iter_mut`](crate::system::Query::iter_mut).
 pub struct QueryIter<'w, 's, D: QueryData, F: QueryFilter> {
     tables: &'w Tables,
     archetypes: &'w Archetypes,
@@ -41,8 +39,6 @@ impl<'w, 's, D: QueryData, F: QueryFilter> QueryIter<'w, 's, D, F> {
     }
 
     /// Executes the equivalent of [`Iterator::fold`] over a contiguous segment
-    /// from a storage.
-    ///
     ///  # Safety
     ///  - `range` must be in `[0, storage::entity_count)` or None.
     #[inline]
@@ -64,10 +60,7 @@ impl<'w, 's, D: QueryData, F: QueryFilter> QueryIter<'w, 's, D, F> {
 
             let range = range.unwrap_or(0..table.entity_count());
             accum =
-                // SAFETY:
-                // - The fetched table matches both D and F
-                // - caller ensures `range` is within `[0, table.entity_count)`
-                // - The if block ensures that the query iteration is dense
+                // SAFETY: The fetched table matches both D and F; caller ensures `range` is within `[0, table.entity_count)`.
                 unsafe { self.fold_over_table_range(accum, func, table, range) };
         } else {
             // SAFETY: `self.cursor.is_dense` is false, so storage ids are guaranteed to be archetype ids.
@@ -79,22 +72,13 @@ impl<'w, 's, D: QueryData, F: QueryFilter> QueryIter<'w, 's, D, F> {
 
             let range = range.unwrap_or(0..archetype.len());
 
-            // When an archetype and its table have equal entity counts, dense iteration can be safely used.
-            // this leverages cache locality to optimize performance.
             if table.entity_count() == archetype.len() {
                 accum =
-                // SAFETY:
-                // - The fetched archetype matches both D and F
-                // - The provided archetype and its' table have the same length.
-                // - caller ensures `range` is within `[0, archetype.len)`
-                // - The if block ensures that the query iteration is not dense.
+                // SAFETY: The fetched archetype matches both D and F; The provided archetype and its' table have the same length.
                 unsafe { self.fold_over_dense_archetype_range(accum, func, archetype,range) };
             } else {
                 accum =
-                // SAFETY:
-                // - The fetched archetype matches both D and F
-                // - caller ensures `range` is within `[0, archetype.len)`
-                // - The if block ensures that the query iteration is not dense.
+                // SAFETY: The fetched archetype matches both D and F; caller ensures `range` is within `[0, archetype.len)`.
                 unsafe { self.fold_over_archetype_range(accum, func, archetype,range) };
             }
         }
@@ -102,8 +86,6 @@ impl<'w, 's, D: QueryData, F: QueryFilter> QueryIter<'w, 's, D, F> {
     }
 
     /// Executes the equivalent of [`Iterator::fold`] over a contiguous segment
-    /// from a table.
-    ///
     /// # Safety
     ///  - all `rows` must be in `[0, table.entity_count)`.
     ///  - `table` must match D and F
@@ -151,10 +133,7 @@ impl<'w, 's, D: QueryData, F: QueryFilter> QueryIter<'w, 's, D, F> {
                 continue;
             }
 
-            // SAFETY:
-            // - set_table was called prior.
-            // - Caller assures `row` in range of the current archetype.
-            // - Each row is unique, so each entity is only alive once
+            // SAFETY: set_table was called prior; Caller assures `row` in range of the current archetype.
             if let Some(item) = D::fetch(
                 &self.query_state.fetch_state,
                 &mut self.cursor.fetch,
@@ -168,8 +147,6 @@ impl<'w, 's, D: QueryData, F: QueryFilter> QueryIter<'w, 's, D, F> {
     }
 
     /// Executes the equivalent of [`Iterator::fold`] over a contiguous segment
-    /// from an archetype.
-    ///
     /// # Safety
     ///  - all `indices` must be in `[0, archetype.len())`.
     ///  - `archetype` must match D and F
@@ -221,10 +198,7 @@ impl<'w, 's, D: QueryData, F: QueryFilter> QueryIter<'w, 's, D, F> {
                 continue;
             }
 
-            // SAFETY:
-            // - set_archetype was called prior, `index` is an archetype index in range of the current archetype
-            // - Caller assures `index` in range of the current archetype.
-            // - Each row is unique, so each entity is only alive once
+            // SAFETY: set_archetype was called prior, `index` is an archetype index in range of the current archetype.
             if let Some(item) = unsafe {
                 D::fetch(
                     &self.query_state.fetch_state,
@@ -240,8 +214,6 @@ impl<'w, 's, D: QueryData, F: QueryFilter> QueryIter<'w, 's, D, F> {
     }
 
     /// Executes the equivalent of [`Iterator::fold`] over a contiguous segment
-    /// from an archetype which has the same entity count as its table.
-    ///
     /// # Safety
     ///  - all `indices` must be in `[0, archetype.len())`.
     ///  - `archetype` must match D and F
@@ -300,10 +272,7 @@ impl<'w, 's, D: QueryData, F: QueryFilter> QueryIter<'w, 's, D, F> {
                 continue;
             }
 
-            // SAFETY:
-            // - set_table was called prior.
-            // - Caller assures `row` in range of the current archetype.
-            // - Each row is unique, so each entity is only alive once
+            // SAFETY: set_table was called prior; Caller assures `row` in range of the current archetype.
             if let Some(item) = D::fetch(
                 &self.query_state.fetch_state,
                 &mut self.cursor.fetch,
@@ -322,9 +291,7 @@ impl<'w, 's, D: QueryData, F: QueryFilter> Iterator for QueryIter<'w, 's, D, F> 
 
     #[inline(always)]
     fn next(&mut self) -> Option<Self::Item> {
-        // SAFETY:
-        // - `tables` and `archetypes` belong to the same world that the cursor was initialized for.
-        // - `query_state` is the state that was passed to `QueryIterationCursor::init`.
+        // SAFETY: `tables` and `archetypes` belong to the same world that the cursor was initialized for.
         unsafe {
             self.cursor
                 .next(self.tables, self.archetypes, self.query_state)
@@ -344,22 +311,19 @@ impl<'w, 's, D: QueryData, F: QueryFilter> Iterator for QueryIter<'w, 's, D, F> 
         Func: FnMut(B, Self::Item) -> B,
     {
         let mut accum = init;
-        // Empty any remaining uniterated values from the current table/archetype
         while self.cursor.current_row != self.cursor.current_len {
             let Some(item) = self.next() else { break };
             accum = func(accum, item);
         }
 
         for id in self.cursor.storage_id_iter.clone().copied() {
-            // SAFETY:
-            // - The range(None) is equivalent to [0, storage.entity_count)
+            // SAFETY: The range(None) is equivalent to [0, storage.entity_count)
             accum = unsafe { self.fold_over_storage_range(accum, &mut func, id, None) };
         }
         accum
     }
 }
 
-// This is correct as [`QueryIter`] always returns `None` once exhausted.
 impl<'w, 's, D: QueryData, F: QueryFilter> FusedIterator for QueryIter<'w, 's, D, F> {}
 
 impl<'w, 's, D: QueryData, F: ArchetypeFilter> ExactSizeIterator for QueryIter<'w, 's, D, F> {
@@ -369,16 +333,13 @@ impl<'w, 's, D: QueryData, F: ArchetypeFilter> ExactSizeIterator for QueryIter<'
 }
 
 struct QueryIterationCursor<'w, 's, D: QueryData, F: QueryFilter> {
-    // whether the query iteration is dense or not. Mirrors QueryState's `is_dense` field.
     is_dense: bool,
     storage_id_iter: core::slice::Iter<'s, StorageId>,
     table_entities: &'w [Entity],
     archetype_entities: &'w [ArchetypeEntity],
     fetch: D::Fetch<'w>,
     filter: F::Fetch<'w>,
-    // length of the table or length of the archetype, depending on whether both `D`'s and `F`'s fetches are dense
     current_len: u32,
-    // either table row or archetype index, depending on whether both `D`'s and `F`'s fetches are dense
     current_row: u32,
 }
 
@@ -406,10 +367,6 @@ impl<'w, 's, D: QueryData, F: QueryFilter> QueryIterationCursor<'w, 's, D, F> {
         }
     }
 
-    /// How many values will this cursor return at most?
-    ///
-    /// Note that if `F::IS_ARCHETYPAL`, the return value
-    /// will be **the exact count of remaining values**.
     fn max_remaining(&self, tables: &'w Tables, archetypes: &'w Archetypes) -> u32 {
         let ids = self.storage_id_iter.clone();
         let remaining_matched: u32 = if self.is_dense {
@@ -422,7 +379,6 @@ impl<'w, 's, D: QueryData, F: QueryFilter> QueryIterationCursor<'w, 's, D, F> {
         remaining_matched + self.current_len - self.current_row
     }
 
-    // NOTE: keep in sync with `QueryIter::fold_over_*` and `QueryState::par_fold_init_unchecked_manual`.
     /// # Safety
     /// - `tables` and `archetypes` must belong to the same world that the [`QueryIterationCursor`]
     ///   was initialized for.
@@ -437,7 +393,6 @@ impl<'w, 's, D: QueryData, F: QueryFilter> QueryIterationCursor<'w, 's, D, F> {
     ) -> Option<D::Item<'w>> {
         if self.is_dense {
             loop {
-                // we are on the beginning of the query, or finished processing a table, so skip to the next
                 if self.current_row == self.current_len {
                     let table_id = self.storage_id_iter.next()?.table_id;
                     let table = tables.get(table_id).debug_checked_unwrap();
@@ -467,12 +422,7 @@ impl<'w, 's, D: QueryData, F: QueryFilter> QueryIterationCursor<'w, 's, D, F> {
                     continue;
                 }
 
-                // SAFETY:
-                // - set_table was called prior.
-                // - `current_row` must be a table row in range of the current table,
-                //   because if it was not, then the above would have been executed.
-                // - fetch is only called once for each `entity`.
-                // - caller ensures no conflicting `Item`s are alive
+                // SAFETY: set_table was called prior.
                 let item =
                     unsafe { D::fetch(&query_state.fetch_state, &mut self.fetch, *entity, row) };
                 if let Some(item) = item {
@@ -526,12 +476,7 @@ impl<'w, 's, D: QueryData, F: QueryFilter> QueryIterationCursor<'w, 's, D, F> {
                     continue;
                 }
 
-                // SAFETY:
-                // - set_archetype was called prior.
-                // - `current_row` must be an archetype index row in range of the current archetype,
-                //   because if it was not, then the if above would have been executed.
-                // - fetch is only called once for each `archetype_entity`.
-                // - caller ensures no conflicting `Item`s are alive
+                // SAFETY: set_archetype was called prior.
                 let item = unsafe {
                     D::fetch(
                         &query_state.fetch_state,

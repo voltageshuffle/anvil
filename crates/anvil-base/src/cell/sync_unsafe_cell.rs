@@ -40,17 +40,6 @@ impl<T: ?Sized> SyncUnsafeCell<T> {
     }
 }
 
-impl<T> SyncUnsafeCell<[T]> {
-    /// A `&[SyncUnsafeCell<T>]` from a `&SyncUnsafeCell<[T]>`.
-    #[inline]
-    pub fn as_slice_of_cells(&self) -> &[SyncUnsafeCell<T>] {
-        let self_ptr: *const SyncUnsafeCell<[T]> = ptr::from_ref(self);
-        let slice_ptr = self_ptr as *const [SyncUnsafeCell<T>];
-        // SAFETY: both are #[repr(transparent)] over `T`, so `[T]` and `[SyncUnsafeCell<T>]` share a layout.
-        unsafe { &*slice_ptr }
-    }
-}
-
 impl<T: Default> Default for SyncUnsafeCell<T> {
     fn default() -> Self {
         Self::new(Default::default())

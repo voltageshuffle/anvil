@@ -24,19 +24,8 @@ struct CommandMeta {
 }
 
 /// Densely and efficiently stores a queue of heterogenous types implementing [`Command`].
-// NOTE: [`CommandQueue`] is implemented via a `Vec<MaybeUninit<u8>>` instead of a `Vec<Box<dyn Command>>`
-// as an optimization. Since commands are used frequently in systems as a way to spawn
-// entities/components/resources, and it's not currently possible to parallelize these
-// due to mutable [`World`] access, maximizing performance for [`CommandQueue`] is
-// preferred to simplicity of implementation.
 pub struct CommandQueue {
-    /// This buffer densely stores all queued commands.
-    ///
-    /// For each command, one `CommandMeta` is stored, followed by zero or more bytes
-    /// to store the command itself. To interpret these bytes, a pointer must
-    /// be passed to the corresponding `CommandMeta.apply_command_and_get_size` fn pointer.
     pub(crate) bytes: Vec<MaybeUninit<u8>>,
-    /// Warn if a command is dropped before it is applied (off for the world's own queue).
     warn_on_unapplied: bool,
 }
 
@@ -49,7 +38,6 @@ impl Default for CommandQueue {
     }
 }
 
-// Manual `Debug`: the bytes may be padding or uninitialized, so only the length is printed.
 impl Debug for CommandQueue {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("CommandQueue")
@@ -65,7 +53,6 @@ unsafe impl Send for CommandQueue {}
 unsafe impl Sync for CommandQueue {}
 
 impl CommandQueue {
-    /// Create a queue that does not warn when dropped.
     pub fn silent() -> Self {
         CommandQueue {
             bytes: Default::default(),
@@ -73,14 +60,10 @@ impl CommandQueue {
         }
     }
 
-    /// Push a [`Command`] onto the queue.
     #[inline]
-    pub fn push<C: Command<Out = ()>>(&mut self, command: C) {
-        // Stores a command alongside its metadata.
-        // `repr(C)` prevents the compiler from reordering the fields,
-        // while `repr(packed)` prevents the compiler from inserting padding bytes.
+    pub fn push<C: Command>(&mut self, command: C) {
         #[repr(C, packed)]
-        struct Packed<C: Command<Out = ()>> {
+        struct Packed<C: Command> {
             meta: CommandMeta,
             command: C,
         }
@@ -96,15 +79,10 @@ impl CommandQueue {
                 let command: C = unsafe { command.read_unaligned() };
 
                 match world.as_deref_mut() {
-                    // Apply command to the provided world...
                     Some(world) => {
                         command.apply(world);
-                        // The command may have queued up world commands, which we flush here to ensure they are also picked up.
-                        // If the current command queue already the World Command queue, this will still behave appropriately because the global cursor
-                        // is still at the current `stop`, ensuring only the newly queued Commands will be applied.
                         flush_after_command(world);
                     }
-                    // ...or discard it.
                     None => drop(command),
                 }
             },
@@ -112,7 +90,6 @@ impl CommandQueue {
 
         let old_len = self.bytes.len();
 
-        // Reserve enough bytes for both the metadata and the command itself.
         self.bytes.reserve(size_of::<Packed<C>>());
 
         // Pointer to the bytes at the end of the buffer.
@@ -122,8 +99,6 @@ impl CommandQueue {
         // Write the metadata into the buffer, followed by the command.
         // We are using a packed struct to write them both as one operation.
         // SAFETY: `ptr` must be non-null, since it is within a non-null buffer.
-        // The call to `reserve()` ensures that the buffer has enough space to fit a value of type `C`,
-        // and it is valid to write any bit pattern since the underlying buffer is of type `MaybeUninit<u8>`.
         unsafe {
             ptr.cast::<Packed<C>>()
                 .write_unaligned(Packed { meta, command });
@@ -137,32 +112,23 @@ impl CommandQueue {
         }
     }
 
-    /// Execute the queued [`Command`]s in the world after applying any commands in the world's internal queue.
-    /// This clears the queue.
     #[inline]
     pub fn apply(&mut self, world: &mut World) {
-        // flush the world's internal queue
         world.flush_commands();
-        // SAFETY:
-        // * `self` is always returned
-        // * The first command always start at 0
-        // * `&mut self` prevents all other access to this queue
+        // SAFETY: `self` is always returned; The first command always start at 0; `&mut self` prevents all other access to this queue.
         let mut runner = unsafe { CommandQueueRunner::new((self, world), |(queue, _)| queue, 0) };
         runner.run(|(_, world)| Some(world));
     }
 
-    /// Take all commands from `other` and append them to `self`, leaving `other` empty
     pub fn append(&mut self, other: &mut CommandQueue) {
         self.bytes.append(&mut other.bytes);
     }
 
-    /// Returns false if there are any commands in the queue
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.bytes.is_empty()
     }
 
-    /// The number of bytes of commands in the queue.
     pub(crate) fn len(&self) -> usize {
         self.bytes.len()
     }
@@ -176,10 +142,7 @@ impl Drop for CommandQueue {
             );
         }
         // Dropping a `CommandQueueRunner` will drop all unapplied commands.
-        // SAFETY:
-        // * `self` is always returned
-        // * The first command always start at 0
-        // * `&mut self` prevents all other access to this queue
+        // SAFETY: `self` is always returned; The first command always start at 0; `&mut self` prevents all other access to this queue.
         unsafe { drop(CommandQueueRunner::new(self, |queue| queue, 0)) };
     }
 }
@@ -196,7 +159,6 @@ impl SystemBuffer for CommandQueue {
     }
 }
 
-/// A RAII guard used while running commands: dropping it drops the unapplied commands.
 pub(crate) struct CommandQueueRunner<D, F>
 where
     F: Fn(&mut D) -> &mut CommandQueue,
@@ -213,14 +175,6 @@ where
     F: Fn(&mut D) -> &mut CommandQueue,
 {
     /// Constructs a new [`CommandQueueRunner`] for the given queue.
-    ///
-    /// This applies or drops commands from `start` to the current end of the queue,
-    /// and will truncate the queue to `start` when dropped.
-    ///
-    /// Stores references to just the [`World`] (when running the world command queue), to just a [`CommandQueue`] (when dropping), or both (when running any other queues).
-    /// In the case of the world's command queue, this allows us to fetch a new reference to the queue after every command, as the command can invalidate it due to receiving the `&mut World`.
-    /// References to other command queues can be stored directly.
-    ///
     /// # Safety
     ///
     /// * `command_queue(&mut data)` must always return the same queue.
@@ -239,10 +193,6 @@ where
         }
     }
 
-    /// Applies or drops the commands in the queue.
-    ///
-    /// If `world` returns [`Some`], this will apply the queued [commands](`Command`) to that `World`.
-    /// If `world` returns [`None`], this will drop the queued [commands](`Command`) (without applying them).
     pub fn run(&mut self, world: impl Fn(&mut D) -> Option<&mut World>) {
         while self.local_cursor < self.stop {
             let command_queue = (self.command_queue)(&mut self.data);
@@ -260,12 +210,9 @@ where
                     .read_unaligned()
             };
 
-            // Advance to the bytes just after `meta`, which represent a type-erased command.
             self.local_cursor += size_of::<CommandMeta>();
             // Construct an owned pointer to the command.
-            // SAFETY: It is safe to transfer ownership out of `self.bytes`, since the increment of `cursor` above
-            // guarantees that nothing stored in the buffer will get observed after this function ends.
-            // `cmd` points to a valid address of a stored command, so it must be non-null.
+            // SAFETY: It is safe to transfer ownership out of `self.bytes`, since the increment of `cursor` above.
             let cmd = unsafe {
                 OwningPtr::<Unaligned>::new(NonNull::new_unchecked(
                     command_queue
@@ -275,12 +222,7 @@ where
                         .cast(),
                 ))
             };
-            // SAFETY: The data underneath the cursor must correspond to the type erased in metadata,
-            // since they were stored next to each other by `.push()`.
-            // For ZSTs, the type doesn't matter as long as the pointer is non-null.
-            // This also advances the cursor past the command. For ZSTs, the cursor will not move.
-            // At this point, it will either point to the next `CommandMeta`,
-            // or the cursor will be out of bounds and the loop will end.
+            // SAFETY: The data underneath the cursor must correspond to the type erased in metadata.
             unsafe {
                 (meta.consume_command_and_get_size)(
                     cmd,
@@ -297,8 +239,6 @@ where
     F: Fn(&mut D) -> &mut CommandQueue,
 {
     fn drop(&mut self) {
-        // Drop any unapplied commands before resetting the length.
-        // If `run` completed successfully then this will do nothing.
         self.run(|_| None);
 
         let command_queue = (self.command_queue)(&mut self.data);

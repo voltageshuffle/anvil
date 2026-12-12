@@ -29,7 +29,8 @@ pub enum PresentMode {
 
 #[derive(Resource)]
 pub struct Window {
-    pub title: String,
+    title: String,
+    title_generation: u32,
     /// The app id the window layer registers the window under (see `anvil_window::Config::app_id`).
     pub app_id: &'static str,
     pub mode: WindowMode,
@@ -54,6 +55,7 @@ impl Window {
     ) -> Self {
         Self {
             title,
+            title_generation: 0,
             app_id,
             mode: WindowMode::Windowed,
             present_mode,
@@ -63,6 +65,22 @@ impl Window {
             scale_factor: 1.0,
             cursor: None,
         }
+    }
+
+    #[inline]
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    /// Bumped by every [`Self::set_title`]; the shell re-applies the title only when it moves.
+    #[inline]
+    pub fn title_generation(&self) -> u32 {
+        self.title_generation
+    }
+
+    pub fn set_title(&mut self, title: String) {
+        self.title = title;
+        self.title_generation = self.title_generation.wrapping_add(1);
     }
 
     #[inline]

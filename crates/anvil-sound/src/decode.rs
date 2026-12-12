@@ -1,11 +1,13 @@
 //! Sound file decoding: a file's samples as interleaved f32 frames, one [`Decoder`] per playing stream. WAVs are
 //! read straight out of the file's bytes ([`wav`]: integer PCM and float, as the stock files are); `.ogg`
 //! files demux through `ogg_nrp` and decode through lewton, a packet at a time.
+use crate::bank::Reader;
 #[cfg(feature = "wav")]
 use crate::wav::{self, Encoding};
-use alloc::sync::Arc;
 #[cfg(feature = "vorbis")]
-use alloc::{boxed::Box, vec::Vec};
+use alloc::boxed::Box;
+#[cfg(any(feature = "wav", feature = "vorbis"))]
+use alloc::vec::Vec;
 #[cfg(feature = "wav")]
 use core::ops::Range;
 #[cfg(feature = "vorbis")]
@@ -21,17 +23,16 @@ use ogg_nrp::{OggDemuxer, PacketOut};
 #[cfg(feature = "vorbis")]
 const CHUNK: usize = 16 << 10;
 
-/// A sound file's bytes (the engine's RIFF WAVEs and `.ogg` streams). The bytes
-/// sit behind an `Arc` and are decoded by [`Decoder`].
-#[derive(Clone)]
-pub struct SoundFile {
-    pub bytes: Arc<[u8]>,
-}
-
-impl SoundFile {
-    pub fn decoder(&self) -> Option<Decoder> {
-        Decoder::new(self)
-    }
+/// A WAV's samples, all of them as stored (`channels` interleaved per frame), with its channels and rate: what a
+/// small file is decoded to once, up front, from `bytes` it does not need to keep. `None` for anything but a
+/// parsable WAV.
+#[cfg(feature = "wav")]
+pub fn wav_samples(bytes: &[u8]) -> Option<(Vec<f32>, u16, u32)> {
+    let w = wav::parse(bytes)?;
+    let data = &bytes[w.data];
+    let mut samples = alloc::vec![0.0; data.len() / w.encoding.width()];
+    w.encoding.convert(data, &mut samples);
+    Some((samples, w.channels, w.rate))
 }
 
 pub struct Decoder {
@@ -50,7 +51,7 @@ enum Kind {
     None,
     #[cfg(feature = "wav")]
     Wav {
-        bytes: Arc<[u8]>,
+        file: Reader,
         encoding: Encoding,
         start: usize,
         at: usize,
@@ -65,15 +66,16 @@ enum Kind {
 }
 
 impl Decoder {
-    pub fn new(file: &SoundFile) -> Option<Decoder> {
+    /// A decoder over the file `file` reads (a WAV or an Ogg Vorbis stream); it keeps the reader until dropped.
+    pub fn new(file: Reader) -> Option<Decoder> {
         #[cfg(feature = "wav")]
-        if let Some(w) = wav::parse(&file.bytes) {
+        if let Some(w) = wav::parse(file.bytes()) {
             let Range { start, end } = w.data;
             return Some(Decoder {
                 channels: w.channels,
                 rate: w.rate,
                 kind: Kind::Wav {
-                    bytes: file.bytes.clone(),
+                    file,
                     encoding: w.encoding,
                     start,
                     at: start,
@@ -91,9 +93,9 @@ impl Decoder {
     }
 
     #[cfg(feature = "vorbis")]
-    fn ogg(file: &SoundFile) -> Option<Decoder> {
+    fn ogg(file: Reader) -> Option<Decoder> {
         let mut reader = OggReader {
-            bytes: file.bytes.clone(),
+            file,
             pos: 0,
             eof: false,
             demux: OggDemuxer::new(),
@@ -187,7 +189,7 @@ impl Decoder {
             }
             #[cfg(feature = "wav")]
             Kind::Wav {
-                bytes,
+                file,
                 encoding,
                 at,
                 end,
@@ -196,7 +198,7 @@ impl Decoder {
                 let w = encoding.width();
                 let frame = w * channels;
                 let n = want.min((*end - *at) / frame);
-                let src = &bytes[*at..*at + n * frame];
+                let src = &file.bytes()[*at..*at + n * frame];
                 let out = &mut out[..2 * n];
                 match channels {
                     2 => encoding.convert(src, out),
@@ -268,6 +270,8 @@ impl Decoder {
     }
 }
 
+/// Every sample as stored, one at a time (a test's reference; mixing reads whole frames through `read_stereo`).
+#[cfg(test)]
 impl Iterator for Decoder {
     type Item = f32;
 
@@ -278,7 +282,7 @@ impl Iterator for Decoder {
             Kind::None => None,
             #[cfg(feature = "wav")]
             Kind::Wav {
-                bytes,
+                file,
                 encoding,
                 at,
                 end,
@@ -288,7 +292,7 @@ impl Iterator for Decoder {
                 if *at >= *end {
                     return None;
                 }
-                let s = encoding.sample(&bytes[*at..*at + w]);
+                let s = encoding.sample(&file.bytes()[*at..*at + w]);
                 *at += w;
                 Some(s)
             }
@@ -326,7 +330,7 @@ impl Iterator for Decoder {
 /// An Ogg Vorbis stream read out of the file's bytes: the first Vorbis stream's three headers, then its audio.
 #[cfg(feature = "vorbis")]
 struct OggReader {
-    bytes: Arc<[u8]>,
+    file: Reader,
     pos: usize,
     eof: bool,
     demux: OggDemuxer,
@@ -369,11 +373,12 @@ impl OggReader {
         }
         loop {
             let Some((serial, packet_out)) = self.demux.next_packet() else {
-                if self.pos < self.bytes.len() {
-                    let end = (self.pos + CHUNK).min(self.bytes.len());
-                    self.demux.write(&self.bytes[self.pos..end]);
+                let len = self.file.bytes().len();
+                if self.pos < len {
+                    let end = (self.pos + CHUNK).min(len);
+                    self.demux.write(&self.file.bytes()[self.pos..end]);
                     self.pos = end;
-                    if end == self.bytes.len() {
+                    if end == len {
                         self.demux.mark_eof();
                         self.eof = true;
                     }

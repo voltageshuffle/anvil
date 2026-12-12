@@ -10,38 +10,15 @@
 //! vertex entry point declares as inputs ([`vertex_inputs`]). Unread attributes cost nothing on the GPU, but
 //! validation reports each one.
 
-use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::ptr::null;
 
 use anvil_vk as vk;
 
 use super::conv;
-use super::device::{Device, DeviceInner, check};
-use super::resources::{RenderPipeline, RenderPipelineInner};
-use super::types::{
-    ColorTargetState, DepthStencilState, PrimitiveState, RenderPipelineDescriptor,
-    VertexBufferLayout,
-};
-
-#[derive(Clone, Copy)]
-struct ShaderStage<'a> {
-    spirv: &'a [u32],
-    entry: &'a str,
-}
-
-fn shader_module(d: &DeviceInner, stage: &ShaderStage<'_>) -> vk::ShaderModule {
-    let mut info = vk::ShaderModuleCreateInfo::default();
-    info.code_size = core::mem::size_of_val(stage.spirv);
-    info.p_code = stage.spirv.as_ptr();
-    let mut module = vk::ShaderModule::NULL;
-    // SAFETY: valid create info (`spirv` outlives the call) and out pointer.
-    check(
-        unsafe { (d.fns.create_shader_module)(d.handle, &info, null(), &mut module) },
-        "vkCreateShaderModule",
-    );
-    module
-}
+use super::device::{Device, check};
+use super::resources::RenderPipeline;
+use super::types::{ColorTargetState, RenderPipelineDescriptor};
 
 fn entry_name(entry: &str) -> Vec<u8> {
     let mut v = Vec::with_capacity(entry.len() + 1);
@@ -120,65 +97,36 @@ fn blend_attachment(t: &ColorTargetState) -> vk::PipelineColorBlendAttachmentSta
 
 impl Device {
     pub fn create_render_pipeline(&self, desc: &RenderPipelineDescriptor<'_>) -> RenderPipeline {
-        let vertex = ShaderStage {
-            spirv: desc.spirv,
-            entry: desc.vertex_entry,
-        };
-        let fragment = desc.fragment_entry.map(|entry| ShaderStage {
-            spirv: desc.spirv,
-            entry,
-        });
-        let layout = self.0.bindless.layout;
-        let pipeline = self.build_pipeline(
-            layout,
-            desc.label,
-            &vertex,
-            fragment.as_ref(),
-            desc.vertex_buffers,
-            desc.targets,
-            desc.depth_stencil,
-            desc.primitive,
+        let d = self.0;
+        let mut module_info = vk::ShaderModuleCreateInfo::default();
+        module_info.code_size = core::mem::size_of_val(desc.spirv);
+        module_info.p_code = desc.spirv.as_ptr();
+        let mut module = vk::ShaderModule::NULL;
+        // SAFETY: valid create info (`spirv` outlives the call) and out pointer.
+        check(
+            unsafe { (d.fns.create_shader_module)(d.handle, &module_info, null(), &mut module) },
+            "vkCreateShaderModule",
         );
-        RenderPipeline(Arc::new(RenderPipelineInner {
-            dev: Arc::clone(&self.0),
-            pipeline,
-        }))
-    }
-
-    fn build_pipeline(
-        &self,
-        layout: vk::PipelineLayout,
-        label: Option<&str>,
-        vertex: &ShaderStage<'_>,
-        fragment: Option<&ShaderStage<'_>>,
-        vertex_buffers: &[VertexBufferLayout<'_>],
-        targets: &[Option<ColorTargetState>],
-        depth_stencil: Option<DepthStencilState>,
-        primitive: PrimitiveState,
-    ) -> vk::Pipeline {
-        let d = &*self.0;
-        let vs = shader_module(d, vertex);
-        let fs_shares = fragment.is_some_and(|f| core::ptr::eq(f.spirv, vertex.spirv));
-        let fs = match fragment {
-            Some(_) if fs_shares => Some(vs),
-            Some(f) => Some(shader_module(d, f)),
-            None => None,
-        };
-        let vs_name = entry_name(vertex.entry);
-        let fs_name = fragment.map(|f| entry_name(f.entry));
+        let vs_name = entry_name(desc.vertex_entry);
+        let fs_name = desc.fragment_entry.map(entry_name);
         let mut stages = [vk::PipelineShaderStageCreateInfo::default(); 2];
         stages[0].stage = vk::ShaderStageFlags::VERTEX;
-        stages[0].module = vs;
+        stages[0].module = module;
         stages[0].p_name = vs_name.as_ptr().cast();
         let mut stage_count = 1;
-        if let (Some(module), Some(name)) = (fs, &fs_name) {
+        if let Some(name) = &fs_name {
             stages[1].stage = vk::ShaderStageFlags::FRAGMENT;
             stages[1].module = module;
             stages[1].p_name = name.as_ptr().cast();
             stage_count = 2;
         }
-
-        let read = vertex_inputs(vertex.spirv, vertex.entry);
+        let (vertex_buffers, targets, depth_stencil, primitive) = (
+            desc.vertex_buffers,
+            desc.targets,
+            desc.depth_stencil,
+            desc.primitive,
+        );
+        let read = vertex_inputs(desc.spirv, desc.vertex_entry);
         let mut bindings: Vec<vk::VertexInputBindingDescription> =
             Vec::with_capacity(vertex_buffers.len());
         let mut attributes: Vec<vk::VertexInputAttributeDescription> = Vec::new();
@@ -282,7 +230,7 @@ impl Device {
         };
         info.p_color_blend_state = &blend;
         info.p_dynamic_state = &dynamic;
-        info.layout = layout;
+        info.layout = d.bindless.layout;
         let mut pipeline = vk::Pipeline::NULL;
         // SAFETY: every pointer in the create info is to a local that outlives the call.
         let r = unsafe {
@@ -295,17 +243,10 @@ impl Device {
                 &mut pipeline,
             )
         };
-        // SAFETY: the modules are only needed during pipeline creation.
-        unsafe {
-            (d.fns.destroy_shader_module)(d.handle, vs, null());
-            if let Some(m) = fs
-                && !fs_shares
-            {
-                (d.fns.destroy_shader_module)(d.handle, m, null());
-            }
-        }
+        // SAFETY: the module is only needed during pipeline creation.
+        unsafe { (d.fns.destroy_shader_module)(d.handle, module, null()) };
         check(r, "vkCreateGraphicsPipelines");
-        d.name(vk::ObjectType::PIPELINE, pipeline.0, label);
-        pipeline
+        d.name(vk::ObjectType::PIPELINE, pipeline.0, desc.label);
+        RenderPipeline(d.pipelines.insert(pipeline, ()))
     }
 }

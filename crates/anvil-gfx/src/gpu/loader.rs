@@ -108,6 +108,14 @@ pub(super) struct Instance {
 }
 
 impl Instance {
+    #[cfg_attr(
+        not(any(windows, feature = "wayland", feature = "x11")),
+        allow(
+            unreachable_code,
+            unused,
+            reason = "without a window backend `RawWindow` is uninhabited"
+        )
+    )]
     pub(super) fn new(window: Option<RawWindow>, validation: bool) -> Result<Self, InitError> {
         #[cfg(windows)]
         let names: &[&CStr] = &[c"vulkan-1.dll"];
@@ -355,6 +363,14 @@ impl Instance {
         Some((String::from(c_name(&p.device_name).to_string_lossy()), kind))
     }
 
+    #[cfg_attr(
+        not(any(windows, feature = "wayland", feature = "x11")),
+        allow(
+            unreachable_code,
+            unused,
+            reason = "without a window backend `RawWindow` is uninhabited"
+        )
+    )]
     pub(super) fn create_surface(&self, window: RawWindow) -> Result<vk::SurfaceKHR, InitError> {
         let mut surface = vk::SurfaceKHR::NULL;
         let missing = |name| InitError::MissingCommand(name);

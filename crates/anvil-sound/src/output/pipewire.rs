@@ -17,7 +17,6 @@ use super::{Fill, OUT_HZ, OutputDevice};
 use alloc::boxed::Box;
 use alloc::ffi::CString;
 use alloc::string::String;
-use alloc::sync::Arc;
 use alloc::vec::Vec;
 use anvil_platform::dylib::Library;
 use anvil_platform::sync::Mutex;
@@ -279,20 +278,20 @@ api! {
 }
 
 /// The library, loaded and `pw_init`ed on first use (`None` when it is not installed).
-fn api() -> Option<Arc<Api>> {
-    static API: Mutex<Option<Arc<Api>>> = Mutex::new(None);
+fn api() -> Option<&'static Api> {
+    static API: Mutex<Option<&'static Api>> = Mutex::new(None);
     let mut slot = API.lock();
     if slot.is_none() {
         let api = Api::load()?;
         // SAFETY: pw_init accepts null argc / argv.
         unsafe { (api.pw_init)(ptr::null_mut(), ptr::null_mut()) };
-        *slot = Some(Arc::new(api));
+        *slot = Some(Box::leak(Box::new(api)));
     }
-    slot.clone()
+    *slot
 }
 
 struct State {
-    api: Arc<Api>,
+    api: &'static Api,
     stream: *mut c_void,
     fill: Fill,
 }
@@ -341,7 +340,7 @@ unsafe extern "C" fn process(data: *mut c_void) {
     }
     // SAFETY: the mapped buffer holds `max_size` bytes, f32-aligned (page mapping), and is ours until queued.
     let out = unsafe { core::slice::from_raw_parts_mut(d.data.cast::<f32>(), frames as usize * 2) };
-    (st.fill)(out);
+    st.fill.fill(out);
     unsafe {
         let chunk = &mut *d.chunk;
         chunk.offset = 0;
@@ -354,7 +353,7 @@ unsafe extern "C" fn process(data: *mut c_void) {
 }
 
 pub struct Stream {
-    api: Arc<Api>,
+    api: &'static Api,
     lp: *mut c_void,
     stream: *mut c_void,
     state: *mut State,
@@ -368,7 +367,7 @@ unsafe impl Send for Stream {}
 pub fn open(app_name: &CStr, device: Option<&str>, fill: Fill) -> Result<Stream, Fill> {
     let Some(api) = api() else { return Err(fill) };
     let state = Box::into_raw(Box::new(State {
-        api: Arc::clone(&api),
+        api,
         stream: ptr::null_mut(),
         fill,
     }));
@@ -431,7 +430,7 @@ pub fn open(app_name: &CStr, device: Option<&str>, fill: Fill) -> Result<Stream,
             return Err(Box::from_raw(state).fill);
         }
         Ok(Stream {
-            api: Arc::clone(&api),
+            api,
             lp,
             stream,
             state,
@@ -441,7 +440,7 @@ pub fn open(app_name: &CStr, device: Option<&str>, fill: Fill) -> Result<Stream,
 
 impl Drop for Stream {
     fn drop(&mut self) {
-        let api = &*self.api;
+        let api = self.api;
         // SAFETY: destroying the stream under the loop lock detaches it from the data thread (it blocks until
         // `process` is not running), then the loop thread is stopped; only then is the callback state freed.
         unsafe {
@@ -545,14 +544,14 @@ pub fn devices() -> Vec<OutputDevice> {
             return Vec::new();
         }
         let mut scan = Scan {
-            api: &api,
+            api,
             lp,
             seq: -1,
             done: false,
             found: Vec::new(),
         };
         (api.pw_thread_loop_lock)(lp);
-        scan_registry(&api, lp, &mut scan);
+        scan_registry(api, lp, &mut scan);
         (api.pw_thread_loop_unlock)(lp);
         (api.pw_thread_loop_stop)(lp);
         (api.pw_thread_loop_destroy)(lp);

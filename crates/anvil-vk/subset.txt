@@ -119,7 +119,6 @@ command vkCmdCopyImage2
 command vkCmdCopyImageToBuffer2
 command vkCmdClearColorImage
 command vkCmdClearDepthStencilImage
-command vkSetDeviceMemoryPriorityEXT
 
 # Device: swapchain
 command vkCreateSwapchainKHR

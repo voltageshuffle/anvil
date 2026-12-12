@@ -31,7 +31,6 @@ fn query_sees_archetypes_created_after_the_state() {
     world.spawn(A(1));
     let mut q = world.query::<&A>();
     assert_eq!(q.iter(&world).count(), 1);
-    // New archetypes appear after the state has cached its matches.
     world.spawn((A(2), B));
     world.spawn((A(3), C));
     world.spawn((A(4), B, C));
@@ -66,10 +65,8 @@ fn required_components_use_default_and_explicit_constructor() {
     assert_eq!(world.get::<Default0>(d), Some(&Default0(0)));
     assert!(world.get::<B>(d).is_some());
     assert_eq!(world.get::<Default0>(c), Some(&Default0(7)));
-    // An explicitly supplied component wins over the required one.
     let e = world.spawn((NeedsCtor, Default0(9))).id();
     assert_eq!(world.get::<Default0>(e), Some(&Default0(9)));
-    // Inserting later fills only what is missing.
     let f = world.spawn(B).id();
     world.entity_mut(f).insert(NeedsCtor);
     assert_eq!(world.get::<Default0>(f), Some(&Default0(7)));

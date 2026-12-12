@@ -18,7 +18,5 @@ impl<T: ?Sized> SyncCell<T> {
     }
 }
 
-// SAFETY: `Sync` only allows multithreaded access via immutable reference.
-// As `SyncCell` requires an exclusive reference to access the wrapped value for `!Sync` types,
-// marking this type as `Sync` does not actually allow unsynchronized access to the inner value.
+// SAFETY: `Sync` only allows shared access, and reading the `!Sync` value needs `&mut SyncCell`.
 unsafe impl<T: ?Sized> Sync for SyncCell<T> {}

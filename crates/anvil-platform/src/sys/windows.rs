@@ -204,6 +204,8 @@ unsafe extern "system" {
     ) -> HANDLE;
     pub fn SetThreadDescription(thread: HANDLE, name: *const u16) -> i32;
     pub fn GetActiveProcessorCount(group: u16) -> DWORD;
+    pub fn GetCurrentThread() -> HANDLE;
+    pub fn SetThreadPriority(thread: HANDLE, priority: i32) -> BOOL;
     pub fn SwitchToThread() -> BOOL;
     pub fn FlsAlloc(callback: Option<FlsCallback>) -> DWORD;
     pub fn FlsGetValue(index: DWORD) -> *mut c_void;

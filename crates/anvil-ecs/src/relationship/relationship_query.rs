@@ -6,8 +6,6 @@ use crate::{
 };
 
 impl<'w, 's, D: QueryData, F: QueryFilter> Query<'w, 's, D, F> {
-    /// Walks up the `R` relationship until there is no related entity and returns that root.
-    /// Loops forever on a cyclic relationship.
     pub fn root_ancestor<R: Relationship>(&self, entity: Entity) -> Entity
     where
         for<'a> D::ReadOnly: QueryData<Item<'a> = &'a R>,
@@ -19,9 +17,6 @@ impl<'w, 's, D: QueryData, F: QueryFilter> Query<'w, 's, D, F> {
         entity
     }
 
-    /// Calls `f` on every descendant of `entity` through the `S` relationship target, depth-first,
-    /// parents before their children, `entity` itself excluded. Allocation-free (recurses on the call
-    /// stack). Loops forever on a cyclic relationship.
     #[inline]
     pub fn for_each_descendant<S: RelationshipTarget>(
         &self,
@@ -33,7 +28,6 @@ impl<'w, 's, D: QueryData, F: QueryFilter> Query<'w, 's, D, F> {
         self.walk_descendants(entity, &mut f);
     }
 
-    /// [`for_each_descendant`](Self::for_each_descendant) that visits `entity` first.
     #[inline]
     pub fn for_each_in_tree<S: RelationshipTarget>(&self, entity: Entity, mut f: impl FnMut(Entity))
     where

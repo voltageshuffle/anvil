@@ -5,6 +5,10 @@
 //! (`PostUpdate`) then frees the slot, so the value outlives its last handle until the next flush. An id carries
 //! the slot's generation, so one that outlived its asset never names a later asset in the same slot.
 //!
+//! A [`Handle`] is the id plus the address of its slot's atomic cell (generation and strong count) in the leaked
+//! column the [`Assets`] owns; clone and drop are one atomic op, no per-asset heap block. A [`WeakHandle`] is the
+//! same pair and [`WeakHandle::upgrade`] succeeds while the cell still has that generation and a nonzero count.
+//!
 //! Change events are opt-in per type ([`Tracking`], [`AssetApp::init_assets_tracked`]). A tracked type collects
 //! [`AssetEvent`]s as the frame goes ([`Assets::add`] → `Added`, [`Assets::get_mut`] → `Modified`, the
 //! flush → `Removed`; a value raises at most one `Added` / `Modified` per flush interval) and the flush publishes
@@ -13,13 +17,16 @@
 //! once, and several systems may read the same batch. One flush system serves every type: [`AssetApp`] files
 //! each type's flush in [`AssetFlushers`].
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::fmt;
 use core::hash::{Hash, Hasher};
 use core::marker::PhantomData;
 use core::mem;
 
-use alloc::sync::{Arc, Weak};
+use core::ptr;
+use core::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
+
 use anvil_appcore::{App, PostUpdate};
 use anvil_ecs::prelude::*;
 use anvil_platform::sync::Mutex;
@@ -49,6 +56,10 @@ impl<T> AssetId<T> {
 
     const fn bits(self) -> u64 {
         (self.generation as u64) << 32 | self.index as u64
+    }
+
+    const fn from_bits(bits: u64) -> Self {
+        Self::new(bits as u32, (bits >> 32) as u32)
     }
 }
 
@@ -104,62 +115,166 @@ impl<T> From<&Handle<T>> for AssetId<T> {
     }
 }
 
-/// The shared core of every clone of one handle: the id, and the queue the id goes to when the last clone drops.
-struct Control<T> {
-    id: AssetId<T>,
-    drops: Arc<Drops<T>>,
+/// Cells per [`Chunk`]: a chunk is one 4 KiB page, a `Control` pointer and the cells.
+const CHUNK_CELLS: usize = 510;
+const CHUNKS: usize = 1 << 12;
+const CHUNK_BYTES: usize = 4096;
+const COUNT_MASK: u64 = u32::MAX as u64;
+
+/// One page of the cell column, aligned to its size so a cell's address names its page ([`queue_last`]).
+#[repr(C, align(4096))]
+struct Chunk {
+    control: *const Control,
+    cells: [AtomicU64; CHUNK_CELLS],
 }
 
-impl<T> Drop for Control<T> {
-    fn drop(&mut self) {
-        self.drops.0.lock().push(self.id);
+/// The part of one [`Assets`] its handles reach without it: the cell column and the drop queue. Leaked, so it lives
+/// as long as the app and a handle that outlives its [`Assets`] stays sound.
+///
+/// A slot's cell packs its generation (high half) and strong count (low half), so a [`WeakHandle`] upgrades without
+/// the [`Assets`]. The column is append-only chunks (a handle holds the address of its cell while the owner grows
+/// the column, so it cannot be a `Vec`): each chunk is leaked and published once. A handle keeps the cell's address,
+/// so clone and drop are one atomic op, as with a heap-block refcount; only the last drop finds the queue from the chunk.
+struct Control {
+    chunks: [AtomicPtr<Chunk>; CHUNKS],
+    /// The ids (as [`AssetId::bits`]) whose last handle dropped since the last [`Assets::flush`].
+    drops: Mutex<Vec<u64>>,
+}
+
+impl Control {
+    /// Makes the cell of slot `index` exist; only the owning [`Assets`] calls it, before it hands out the slot.
+    fn reserve(&self, index: u32) {
+        let chunk = index as usize / CHUNK_CELLS;
+        assert!(
+            chunk < CHUNKS,
+            "more than {} assets of one type",
+            CHUNKS * CHUNK_CELLS
+        );
+        if self.chunks[chunk].load(Ordering::Relaxed).is_null() {
+            // SAFETY: a null pointer and zero cells are valid `Chunk` bytes.
+            let mut page: Box<Chunk> = unsafe { Box::<Chunk>::new_zeroed().assume_init() };
+            page.control = self;
+            self.chunks[chunk].store(Box::leak(page), Ordering::Release);
+        }
+    }
+
+    /// The cell of slot `index`, which [`Control::reserve`] has made exist.
+    #[inline]
+    fn cell(&self, index: u32) -> &'static AtomicU64 {
+        let page = self.chunks[index as usize / CHUNK_CELLS].load(Ordering::Acquire);
+        debug_assert!(!page.is_null());
+        // SAFETY: the chunk was published (leaked, never freed) before any handle to `index` existed.
+        unsafe { &(*page).cells[index as usize % CHUNK_CELLS] }
     }
 }
 
-/// The ids whose last handle dropped since the last [`Assets::flush`].
-struct Drops<T>(Mutex<Vec<AssetId<T>>>);
+/// Queues `bits` on the drop queue of the [`Control`] owning the chunk `cell` lies in: a handle's last drop.
+#[cold]
+fn queue_last(cell: &'static AtomicU64, bits: u64) {
+    let page = (ptr::from_ref(cell).addr() & !(CHUNK_BYTES - 1)) as *const Chunk;
+    // SAFETY: `cell` lies in a leaked, `CHUNK_BYTES`-aligned `Chunk` whose `control` is the leaked owner.
+    unsafe { (*(*page).control).drops.lock().push(bits) }
+}
 
 /// A strong reference to an asset: the asset stays while one exists. [`Handle::default`] refers to nothing.
-pub struct Handle<T>(Option<Arc<Control<T>>>);
-
-impl<T> Handle<T> {
-    pub fn id(&self) -> AssetId<T> {
-        self.0.as_ref().map_or(AssetId::INVALID, |c| c.id)
-    }
+/// The id is inline so reading it never leaves the component. Cloning and dropping adjust the slot's count in the
+/// owner's [`Control`] column; the last drop queues the id for the next flush.
+pub struct Handle<T> {
+    id: AssetId<T>,
+    cell: Option<&'static AtomicU64>,
 }
 
 impl<T> Handle<T> {
+    #[inline]
+    pub fn id(&self) -> AssetId<T> {
+        self.id
+    }
+
     /// A reference that does not keep the asset alive, for caches that must not be what holds it.
     pub fn downgrade(&self) -> WeakHandle<T> {
-        WeakHandle(self.0.as_ref().map_or_else(Weak::new, Arc::downgrade))
+        WeakHandle {
+            id: self.id,
+            cell: self.cell,
+        }
     }
 }
 
-/// A [`Handle`] that does not keep its asset alive ([`Handle::downgrade`]). It holds the handle's small shared core
-/// (not the asset) until dropped.
-pub struct WeakHandle<T>(Weak<Control<T>>);
+/// A [`Handle`] that does not keep its asset alive ([`Handle::downgrade`]): the id and the slot's cell, whose
+/// generation and strong count say whether the asset still lives.
+pub struct WeakHandle<T> {
+    id: AssetId<T>,
+    cell: Option<&'static AtomicU64>,
+}
 
 impl<T> WeakHandle<T> {
-    /// A strong handle again, `None` once the last strong one dropped.
+    /// A strong handle again, `None` once the last strong one dropped (or the asset was freed).
     pub fn upgrade(&self) -> Option<Handle<T>> {
-        self.0.upgrade().map(|c| Handle(Some(c)))
+        let cell = self.cell?;
+        let generation = u64::from(self.id.generation);
+        let mut now = cell.load(Ordering::Relaxed);
+        loop {
+            if now >> 32 != generation || now & COUNT_MASK == 0 {
+                return None;
+            }
+            match cell.compare_exchange_weak(now, now + 1, Ordering::Relaxed, Ordering::Relaxed) {
+                Ok(_) => {
+                    return Some(Handle {
+                        id: self.id,
+                        cell: Some(cell),
+                    });
+                }
+                Err(seen) => now = seen,
+            }
+        }
     }
 
     /// Whether a strong handle still exists.
     pub fn is_alive(&self) -> bool {
-        self.0.strong_count() > 0
+        self.cell.is_some_and(|cell| {
+            let now = cell.load(Ordering::Relaxed);
+            now >> 32 == u64::from(self.id.generation) && now & COUNT_MASK != 0
+        })
     }
 }
 
-impl<T> Clone for Handle<T> {
+impl<T> Clone for WeakHandle<T> {
     fn clone(&self) -> Self {
-        Self(self.0.clone())
+        *self
+    }
+}
+
+impl<T> Copy for WeakHandle<T> {}
+
+impl<T> Clone for Handle<T> {
+    #[inline]
+    fn clone(&self) -> Self {
+        if let Some(cell) = self.cell {
+            cell.fetch_add(1, Ordering::Relaxed);
+        }
+        Self {
+            id: self.id,
+            cell: self.cell,
+        }
+    }
+}
+
+impl<T> Drop for Handle<T> {
+    #[inline]
+    fn drop(&mut self) {
+        if let Some(cell) = self.cell
+            && cell.fetch_sub(1, Ordering::AcqRel) & COUNT_MASK == 1
+        {
+            queue_last(cell, self.id.bits());
+        }
     }
 }
 
 impl<T> Default for Handle<T> {
     fn default() -> Self {
-        Self(None)
+        Self {
+            id: AssetId::INVALID,
+            cell: None,
+        }
     }
 }
 
@@ -244,9 +359,9 @@ pub struct Assets<T: Asset> {
     slots: Vec<Slot<T>>,
     free: Vec<u32>,
     live: usize,
-    drops: Arc<Drops<T>>,
+    control: &'static Control,
     /// The drop queue's contents while the flush works through them.
-    scratch: Vec<AssetId<T>>,
+    scratch: Vec<u64>,
     tracking: Tracking,
     pending: Vec<AssetEvent<T>>,
     events: Vec<AssetEvent<T>>,
@@ -264,7 +379,10 @@ impl<T: Asset> Assets<T> {
             slots: Vec::new(),
             free: Vec::new(),
             live: 0,
-            drops: Arc::new(Drops(Mutex::new(Vec::new()))),
+            control: Box::leak(Box::new(Control {
+                chunks: [const { AtomicPtr::new(ptr::null_mut()) }; CHUNKS],
+                drops: Mutex::new(Vec::new()),
+            })),
             scratch: Vec::new(),
             tracking,
             pending: Vec::new(),
@@ -282,22 +400,25 @@ impl<T: Asset> Assets<T> {
                     value: None,
                     raised: false,
                 });
-                (self.slots.len() - 1) as u32
+                let index = (self.slots.len() - 1) as u32;
+                self.control.reserve(index);
+                index
             }
         };
         let slot = &mut self.slots[index as usize];
         let id = AssetId::new(index, slot.generation);
-        let control = Arc::new(Control {
-            id,
-            drops: self.drops.clone(),
-        });
         slot.value = Some(asset.into());
+        let cell = self.control.cell(index);
+        cell.store(u64::from(slot.generation) << 32 | 1, Ordering::Relaxed);
         self.live += 1;
         if self.tracking == Tracking::All {
             slot.raised = true;
             self.pending.push(AssetEvent::Added { id });
         }
-        Handle(Some(control))
+        Handle {
+            id,
+            cell: Some(cell),
+        }
     }
 
     pub fn get(&self, id: impl Into<AssetId<T>>) -> Option<&T> {
@@ -350,10 +471,10 @@ impl<T: Asset> Assets<T> {
 
     /// Frees the assets whose last handle dropped and publishes the collected events.
     pub fn flush(&mut self) {
-        mem::swap(&mut *self.drops.0.lock(), &mut self.scratch);
+        mem::swap(&mut *self.control.drops.lock(), &mut self.scratch);
         let mut dropped = mem::take(&mut self.scratch);
-        for id in dropped.drain(..) {
-            self.release(id);
+        for bits in dropped.drain(..) {
+            self.release(AssetId::from_bits(bits));
         }
         self.scratch = dropped;
         if self.tracking == Tracking::Off {
@@ -382,6 +503,9 @@ impl<T: Asset> Assets<T> {
         }
         slot.raised = false;
         slot.generation = slot.generation.wrapping_add(1);
+        self.control
+            .cell(id.index)
+            .store(u64::from(slot.generation) << 32, Ordering::Relaxed);
         let value = slot.value.take();
         self.free.push(id.index);
         self.live -= 1;
@@ -439,5 +563,61 @@ impl AssetApp for App {
             .0
             .push(flush::<T>);
         self
+    }
+}
+
+/// A side table keyed by [`AssetId`]: one dense slot per [`Assets`] slot, the id's generation guarding against a
+/// stale id. Caches of per-asset derived data use it instead of a hash map.
+pub struct AssetTable<T, V> {
+    slots: Vec<Option<(u32, V)>>,
+    marker: PhantomData<fn() -> T>,
+}
+
+impl<T, V> Default for AssetTable<T, V> {
+    fn default() -> Self {
+        Self {
+            slots: Vec::new(),
+            marker: PhantomData,
+        }
+    }
+}
+
+impl<T, V> AssetTable<T, V> {
+    #[inline]
+    pub fn get(&self, id: AssetId<T>) -> Option<&V> {
+        match self.slots.get(id.index as usize) {
+            Some(Some((generation, value))) if *generation == id.generation => Some(value),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub fn get_mut(&mut self, id: AssetId<T>) -> Option<&mut V> {
+        match self.slots.get_mut(id.index as usize) {
+            Some(Some((generation, value))) if *generation == id.generation => Some(value),
+            _ => None,
+        }
+    }
+
+    /// Stores `value` for `id`, replacing whatever the slot held (any generation).
+    pub fn insert(&mut self, id: AssetId<T>, value: V) {
+        let index = id.index as usize;
+        if index >= self.slots.len() {
+            self.slots.resize_with(index + 1, || None);
+        }
+        self.slots[index] = Some((id.generation, value));
+    }
+
+    pub fn remove(&mut self, id: AssetId<T>) -> Option<V> {
+        match self.slots.get_mut(id.index as usize) {
+            Some(slot) if slot.as_ref().is_some_and(|(g, _)| *g == id.generation) => {
+                slot.take().map(|(_, value)| value)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.slots.fill_with(|| None);
     }
 }

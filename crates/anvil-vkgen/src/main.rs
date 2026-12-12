@@ -28,7 +28,6 @@ macro_rules! wl {
 const ALWAYS_TYPES: &[&str] = &[
     "VkPhysicalDeviceVulkan12Features",
     "VkPhysicalDeviceVulkan13Features",
-    "VkPhysicalDeviceVulkan13Properties",
     "VkPhysicalDeviceVulkan12Properties",
     "VkMemoryAllocateFlagsInfo",
     "VkDescriptorSetLayoutBindingFlagsCreateInfo",

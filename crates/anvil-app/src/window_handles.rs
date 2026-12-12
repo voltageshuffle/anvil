@@ -9,9 +9,7 @@ use anvil_window::RawWindow;
 #[derive(Resource)]
 pub struct WindowHandles(pub RawWindow);
 
-// SAFETY: the raw handles are plain pointers whose use is platform-bound (some platforms only allow window
-// operations on the main thread). Only the main-thread gfx setup reads them, and it is the surface creation
-// that dereferences them.
+// SAFETY: raw handles are platform-bound pointers; only the main-thread gfx setup reads them, at surface creation.
 unsafe impl Send for WindowHandles {}
 // SAFETY: as for `Send`.
 unsafe impl Sync for WindowHandles {}

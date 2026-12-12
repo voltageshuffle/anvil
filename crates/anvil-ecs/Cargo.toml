@@ -49,10 +49,6 @@ path = "../anvil-utils"
 version = "2.3"
 default-features = false
 
-[dependencies.concurrent-queue]
-version = "2.5.0"
-default-features = false
-
 [dependencies.fixedbitset]
 version = "0.5"
 default-features = false

@@ -11,7 +11,11 @@
 
 // `!(x < limit)` is deliberate: it is also true for NaN, which must take the `f64` fallback. The table constants are
 // printed with the digits that identify the stored `f32` / `f64`.
-#![allow(clippy::neg_cmp_op_on_partial_ord, clippy::excessive_precision)]
+#![allow(
+    clippy::neg_cmp_op_on_partial_ord,
+    clippy::excessive_precision,
+    reason = "NaN must take the f64 fallback; constants keep identifying digits"
+)]
 
 use super::double;
 use core::arch::x86_64::*;

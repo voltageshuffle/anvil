@@ -1,8 +1,5 @@
 use alloc::{boxed::Box, vec, vec::Vec};
-use anvil_base::{
-    collections::{HashMap, HashSet},
-    hash::FixedHasher,
-};
+use anvil_base::{collections::HashSet, hash::FixedHasher};
 use anvil_ptr::{MovingPtr, OwningPtr};
 use anvil_utils::TypeIdHashMap;
 use core::{any::TypeId, ptr::NonNull};
@@ -25,9 +22,6 @@ use crate::{
 pub struct BundleId(usize);
 
 impl BundleId {
-    /// Returns the index of the associated [`Bundle`] type.
-    ///
-    /// Note that this is unique per-world, and should not be reused across them.
     #[inline]
     pub fn index(self) -> usize {
         self.0
@@ -44,9 +38,7 @@ impl SparseSetIndex for BundleId {
 /// What to do on insertion if a component already exists.
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub enum InsertMode {
-    /// Any existing components of a matching type will be overwritten.
     Replace,
-    /// Any existing components of a matching type will be left unchanged.
     Keep,
 }
 
@@ -55,8 +47,6 @@ pub struct BundleInfo {
     pub(super) id: BundleId,
 
     /// The list of all components contributed by the bundle (including Required Components). This is in
-    /// the order `[EXPLICIT_COMPONENTS][REQUIRED_COMPONENTS]`
-    ///
     /// # Safety
     /// Every ID in this list must be valid within the World that owns the [`BundleInfo`],
     /// must have its storage initialized (i.e. columns created in tables, sparse set created),
@@ -64,13 +54,11 @@ pub struct BundleInfo {
     /// type writes its components in.
     pub(super) contributed_component_ids: Box<[ComponentId]>,
 
-    /// The list of constructors for all required components indirectly contributed by this bundle.
     pub(super) required_component_constructors: Box<[RequiredComponentConstructor]>,
 }
 
 impl BundleInfo {
     /// Create a new [`BundleInfo`].
-    ///
     /// # Safety
     ///
     /// Every ID in `component_ids` must be valid within the World that owns the `BundleInfo`
@@ -87,7 +75,6 @@ impl BundleInfo {
             .copied()
             .collect::<IndexSet<_, FixedHasher>>();
 
-        // check for duplicates
         if explicit_component_ids.len() != component_ids.len() {
             let mut seen = <HashSet<_>>::default();
             let mut dups = Vec::new();
@@ -135,10 +122,7 @@ impl BundleInfo {
             .map(|(_, required_component)| required_component.constructor)
             .collect::<Box<_>>();
 
-        // SAFETY: The caller ensures that component_ids:
-        // - is valid for the associated world
-        // - has had its storage initialized
-        // - is in the same order as the source bundle type
+        // SAFETY: The caller ensures that component_ids:; is valid for the associated world; has had its storage initialized.
         BundleInfo {
             id,
             contributed_component_ids: component_ids.into(),
@@ -146,64 +130,46 @@ impl BundleInfo {
         }
     }
 
-    /// Returns a value identifying the associated [`Bundle`] type.
     #[inline]
     pub const fn id(&self) -> BundleId {
         self.id
     }
 
-    /// Returns the length of the explicit components part of the [`contributed_components`](Self::contributed_components) list.
     #[inline]
     pub(super) fn explicit_components_len(&self) -> usize {
         self.contributed_component_ids.len() - self.required_component_constructors.len()
     }
 
-    /// Returns the [ID](ComponentId) of each component explicitly defined in this bundle (ex: Required Components are excluded).
-    ///
-    /// For all components contributed by this bundle (including Required Components), see [`BundleInfo::contributed_components`]
     #[inline]
     pub fn explicit_components(&self) -> &[ComponentId] {
         &self.contributed_component_ids[0..self.explicit_components_len()]
     }
 
-    /// Returns the [ID](ComponentId) of each Required Component needed by this bundle. This _does not include_ Required Components that are
-    /// explicitly provided by the bundle.
     #[inline]
     pub fn required_components(&self) -> &[ComponentId] {
         &self.contributed_component_ids[self.explicit_components_len()..]
     }
 
-    /// Returns the [ID](ComponentId) of each component contributed by this bundle. This includes Required Components.
-    ///
-    /// For only components explicitly defined in this bundle, see [`BundleInfo::explicit_components`]
     #[inline]
     pub fn contributed_components(&self) -> &[ComponentId] {
         &self.contributed_component_ids
     }
 
-    /// Returns an iterator over the [ID](ComponentId) of each component explicitly defined in this bundle (ex: this excludes Required Components).
-    /// To iterate all components contributed by this bundle (including Required Components), see [`BundleInfo::iter_contributed_components`]
     #[inline]
     pub fn iter_explicit_components(&self) -> impl Iterator<Item = ComponentId> + Clone + '_ {
         self.explicit_components().iter().copied()
     }
 
-    /// Returns an iterator over the [ID](ComponentId) of each component contributed by this bundle. This includes Required Components.
-    ///
-    /// To iterate only components explicitly defined in this bundle, see [`BundleInfo::iter_explicit_components`]
     #[inline]
     pub fn iter_contributed_components(&self) -> impl Iterator<Item = ComponentId> + Clone + '_ {
         self.contributed_components().iter().copied()
     }
 
-    /// Returns an iterator over the [ID](ComponentId) of each Required Component needed by this bundle. This _does not include_ Required Components that are
-    /// explicitly provided by the bundle.
     pub fn iter_required_components(&self) -> impl Iterator<Item = ComponentId> + '_ {
         self.required_components().iter().copied()
     }
 
     /// This writes components from a given [`Bundle`] to the given entity.
-    ///
     /// # Safety
     ///
     /// `bundle_component_status` must return the "correct" [`ComponentStatus`] for each component
@@ -238,8 +204,6 @@ impl BundleInfo {
         bundle: MovingPtr<'_, T>,
         insert_mode: InsertMode,
     ) {
-        // NOTE: get_components calls `write_component` on each component in "bundle order".
-        // bundle_info.component_ids are also in "bundle order"
         let mut bundle_component = 0;
         let mut write_component = bind_lifetime(|storage_type, component_ptr| {
             // SAFETY: bundle_component is a valid index per unsafe bundle impl
@@ -256,16 +220,11 @@ impl BundleInfo {
                         // the target table contains the component.
                         unsafe { table.get_column_mut(component_id).debug_checked_unwrap() };
                     match (status, insert_mode) {
-                        // SAFETY:
-                        // - table_row valid per preconditions
-                        // - component_ptr valid per unsafe bundle impl
+                        // SAFETY: table_row valid per preconditions; component_ptr valid per unsafe bundle impl.
                         (ComponentStatus::Added, _) => unsafe {
                             column.initialize(table_row, component_ptr, change_tick);
                         },
-                        // SAFETY:
-                        // - table_row valid per preconditions
-                        // - component_ptr valid per unsafe bundle impl
-                        // - component exists per bundle_component_status requirements
+                        // SAFETY: table_row valid per preconditions; component_ptr valid per unsafe bundle impl.
                         (ComponentStatus::Existing, InsertMode::Replace) => unsafe {
                             column.replace(table_row, component_ptr, change_tick);
                         },
@@ -298,13 +257,10 @@ impl BundleInfo {
             }
             bundle_component += 1;
         });
-        // Remove this once closure_lifetime_binder is stable
         fn bind_lifetime<F: FnMut(StorageType, OwningPtr<'_>)>(func: F) -> F {
             func
         }
-        // SAFETY:
-        // - storage type correct per precondition
-        // - `apply_effect` called if required per precondition
+        // SAFETY: storage type correct per precondition; `apply_effect` called if required per precondition.
         unsafe { T::get_components(bundle, &mut write_component) };
 
         for required_component in required_components {
@@ -316,8 +272,6 @@ impl BundleInfo {
     }
 
     /// Internal method to initialize a required component from an [`OwningPtr`]. This should ultimately be called
-    /// in the context of [`BundleInfo::write_components`], via [`RequiredComponentConstructor::initialize`].
-    ///
     /// # Safety
     ///
     /// `component_ptr` must point to a required component value that matches the given `component_id`. The `storage_type` must match
@@ -337,9 +291,7 @@ impl BundleInfo {
         storage_type: StorageType,
         component_ptr: OwningPtr,
     ) {
-        // SAFETY:
-        // - if component_id is in required_components, `BundleInfo::new` ensured that the storage exists
-        // - caller ensures row and component_ptr are valid
+        // SAFETY: if component_id is in required_components, `BundleInfo::new` ensured that the storage exists.
         unsafe {
             match storage_type {
                 StorageType::Table => {
@@ -355,17 +307,9 @@ impl BundleInfo {
     }
 }
 
-/// The type of archetype move (or lack thereof) that will result from a bundle
-/// being inserted into an entity.
 pub(crate) enum ArchetypeMoveType {
-    /// If the entity already has all of the components that are being inserted,
-    /// its archetype won't change.
     SameArchetype,
-    /// If only [`sparse set`](StorageType::SparseSet) components are being added,
-    /// the entity's archetype will change while keeping the same table.
     NewArchetypeSameTable { new_archetype: NonNull<Archetype> },
-    /// If any [`table-stored`](StorageType::Table) components are being added,
-    /// both the entity's archetype and table will change.
     NewArchetypeNewTable { new_archetype: NonNull<Archetype> },
 }
 
@@ -373,38 +317,26 @@ pub(crate) enum ArchetypeMoveType {
 #[derive(Default)]
 pub struct Bundles {
     bundle_infos: Vec<BundleInfo>,
-    /// Cache static [`BundleId`]
     bundle_ids: TypeIdHashMap<BundleId>,
-    /// Cache dynamic [`BundleId`] with multiple components
-    dynamic_bundle_ids: HashMap<Box<[ComponentId]>, BundleId>,
-    /// Cache optimized dynamic [`BundleId`] with single component
-    dynamic_component_bundle_ids: HashMap<ComponentId, BundleId>,
-    dynamic_component_storages: HashMap<BundleId, StorageType>,
+    /// Single-component bundle per [`ComponentId::index`]; `None` until first used.
+    dynamic: Vec<Option<(BundleId, StorageType)>>,
 }
 
 impl Bundles {
-    /// The total number of [`Bundle`] registered in [`Storages`].
     pub fn len(&self) -> usize {
         self.bundle_infos.len()
     }
 
-    /// Returns true if no [`Bundle`] registered in [`Storages`].
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
-    /// Gets the value identifying a specific type of bundle.
-    /// Returns `None` if the bundle does not exist in the world,
-    /// or if `type_id` does not correspond to a type of bundle.
     #[inline]
     pub fn get_id(&self, type_id: TypeId) -> Option<BundleId> {
         self.bundle_ids.get(&type_id).copied()
     }
 
     /// Registers a new [`BundleInfo`] for a statically known type.
-    ///
-    /// Also registers all the components in the bundle.
-    ///
     /// # Safety
     ///
     /// `components` and `storages` must be from the same [`World`] as `self`.
@@ -418,10 +350,7 @@ impl Bundles {
             let component_ids = T::component_ids(components).collect::<Vec<_>>();
             let id = BundleId(bundle_infos.len());
             let bundle_info =
-                // SAFETY: T::component_id ensures:
-                // - its info was created
-                // - appropriate storage for it has been initialized.
-                // - it was created in the same order as the components in T
+                // SAFETY: T::component_id ensures:; its info was created; appropriate storage for it has been initialized.
                 unsafe { BundleInfo::new(core::any::type_name::<T>(), storages, components, component_ids, id) };
             bundle_infos.push(bundle_info);
             id
@@ -435,82 +364,43 @@ impl Bundles {
         unsafe { self.bundle_infos.get_unchecked(id.0) }
     }
 
-    /// # Safety
-    /// This [`BundleId`] must have been initialized with a single [`Component`](crate::component::Component)
-    /// via [`init_component_info`](Self::init_dynamic_info)
-    pub(crate) unsafe fn get_storage_unchecked(&self, id: BundleId) -> StorageType {
-        // SAFETY: Added in `init_component_info`
-        *unsafe {
-            self.dynamic_component_storages
-                .get(&id)
-                .debug_checked_unwrap()
-        }
-    }
-
-    /// Initializes a new [`BundleInfo`] for a dynamic [`Bundle`].
-    pub(crate) fn init_dynamic_info(
-        &mut self,
-        storages: &mut Storages,
-        components: &Components,
-        component_ids: &[ComponentId],
-    ) -> BundleId {
-        let bundle_infos = &mut self.bundle_infos;
-
-        // Use `raw_entry_mut` to avoid cloning `component_ids` to access `Entry`
-        let (_, bundle_id) = self
-            .dynamic_bundle_ids
-            .raw_entry_mut()
-            .from_key(component_ids)
-            .or_insert_with(|| {
-                let (id, _) = initialize_dynamic_bundle(
-                    bundle_infos,
-                    storages,
-                    components,
-                    Vec::from(component_ids),
-                );
-                (component_ids.into(), id)
-            });
-        *bundle_id
-    }
-
-    /// Initializes a new [`BundleInfo`] for a dynamic [`Bundle`] with single component.
+    /// The single-component bundle of `component_id` and its storage type, created on first use.
+    #[inline]
     pub(crate) fn init_component_info(
         &mut self,
         storages: &mut Storages,
         components: &Components,
         component_id: ComponentId,
-    ) -> BundleId {
-        let bundle_infos = &mut self.bundle_infos;
-        let bundle_id = self
-            .dynamic_component_bundle_ids
-            .entry(component_id)
-            .or_insert_with(|| {
-                let (id, storage_type) = initialize_dynamic_bundle(
-                    bundle_infos,
-                    storages,
-                    components,
-                    vec![component_id],
-                );
-                self.dynamic_component_storages.insert(id, storage_type[0]);
-                id
-            });
-        *bundle_id
+    ) -> (BundleId, StorageType) {
+        let index = component_id.index();
+        if let Some(Some(entry)) = self.dynamic.get(index) {
+            return *entry;
+        }
+        let (id, storage_type) = initialize_dynamic_bundle(
+            &mut self.bundle_infos,
+            storages,
+            components,
+            vec![component_id],
+        );
+        if self.dynamic.len() <= index {
+            self.dynamic.resize(index + 1, None);
+        }
+        let entry = (id, storage_type[0]);
+        self.dynamic[index] = Some(entry);
+        entry
     }
 }
 
-/// Asserts that all components are part of [`Components`]
-/// and initializes a [`BundleInfo`].
 fn initialize_dynamic_bundle(
     bundle_infos: &mut Vec<BundleInfo>,
     storages: &mut Storages,
     components: &Components,
     component_ids: Vec<ComponentId>,
 ) -> (BundleId, Vec<StorageType>) {
-    // Assert component existence
     let storage_types = component_ids.iter().map(|&id| {
         components.get_info(id).unwrap_or_else(|| {
             panic!(
-                "init_dynamic_info called with component id {id:?} which doesn't exist in this world"
+                "init_component_info called with component id {id:?} which doesn't exist in this world"
             )
         }).storage_type()
     }).collect();

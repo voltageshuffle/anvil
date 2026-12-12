@@ -3,40 +3,28 @@ use anvil_ptr::ConstNonNull;
 use core::ptr::NonNull;
 
 use crate::{
-    archetype::{ARCHETYPE_CREATED, Archetype, ArchetypeCreated, ArchetypeId, Archetypes},
+    archetype::{Archetype, ArchetypeId, Archetypes},
     bundle::{Bundle, BundleId, BundleInfo},
     change_detection::Tick,
     component::{ComponentId, Components, StorageType},
     entity::{Entity, EntityLocation},
-    event::{EntityComponentsTrigger, GlobalTrigger},
-    lifecycle::{DISCARD, DiscardEvent, REMOVE, RemoveEvent},
-    observer::Observers,
-    relationship::RelationshipHookMode,
+    observer::{Observers, REMOVE},
     storage::{SparseSets, Storages, Table, TableId},
     world::{World, unsafe_world_cell::UnsafeWorldCell},
 };
 
-// SAFETY:
-// Pointers are valid for 'w and belong to `world`
-// (as we have exclusive world access, our pointers can't be invalidated externally).
+// SAFETY: Pointers are valid for 'w and belong to `world` (as we have exclusive world access, our pointers can't be invalidated externally).
 pub(crate) struct BundleRemover<'w> {
     world: UnsafeWorldCell<'w>,
     bundle_info: ConstNonNull<BundleInfo>,
     old_and_new_table: Option<(TableId, TableId)>,
     old_archetype: NonNull<Archetype>,
     new_archetype: NonNull<Archetype>,
-    pub(crate) relationship_hook_mode: RelationshipHookMode,
-    /// The current change tick of the executing system.
     change_tick: Tick,
 }
 
 impl<'w> BundleRemover<'w> {
     /// Creates a new [`BundleRemover`], if such a remover would do anything.
-    ///
-    /// If `require_all` is true, the [`BundleRemover`] is only created if the entire bundle is present on the archetype.
-    ///
-    /// `change_tick` should be the current change tick of the executing system.
-    ///
     /// # Safety
     /// Caller must ensure that `archetype_id` is valid
     #[inline]
@@ -53,11 +41,6 @@ impl<'w> BundleRemover<'w> {
     }
 
     /// Creates a new [`BundleRemover`], if such a remover would do anything.
-    ///
-    /// If `require_all` is true, the [`BundleRemover`] is only created if the entire bundle is present on the archetype.
-    ///
-    /// `change_tick` should be the current change tick of the executing system.
-    ///
     /// # Safety
     /// - `bundle_id` must correspond to an existing bundle in `world`.
     /// - `archetype_id` must correspond to a valid archetype in `world`.
@@ -73,7 +56,7 @@ impl<'w> BundleRemover<'w> {
         // SAFETY: Bundle exists per precondition
         let bundle_info = unsafe { world.bundles.get_unchecked(bundle_id) };
         // SAFETY: Caller ensures archetype and bundle ids are correct.
-        let (new_archetype_id, is_new_created) = unsafe {
+        let new_archetype_id = unsafe {
             bundle_info.remove_bundle_from_archetype(
                 &mut world.archetypes,
                 &mut world.storages,
@@ -85,9 +68,7 @@ impl<'w> BundleRemover<'w> {
         };
         let new_archetype_id = new_archetype_id?;
 
-        // SAFETY:
-        // - The caller ensures `archetype_id` is valid.
-        // - `new_archetype_id` was just created or fetched from the archetype graph.
+        // SAFETY: The caller ensures `archetype_id` is valid; `new_archetype_id` was just created or fetched from the archetype graph.
         let (old_archetype, new_archetype) = unsafe {
             world
                 .archetypes
@@ -104,30 +85,11 @@ impl<'w> BundleRemover<'w> {
             old_archetype: old_archetype.into(),
             old_and_new_table: tables,
             world: world.as_unsafe_world_cell(),
-            relationship_hook_mode: RelationshipHookMode::Run,
             change_tick,
         };
-        if is_new_created {
-            // SAFETY:
-            // - we have exclusive ownership of the world and hold no references to command queue or component data
-            // - as this goes through `DeferredWorld`, our pointers will not be invalidated
-            // SAFETY:
-            // - we have exclusive ownership of the world and hold no references to command queue or component data
-            // - as this goes through `DeferredWorld`, our pointers will not be invalidated
-            let mut world = unsafe { remover.world.into_deferred() };
-            // SAFETY: the ARCHETYPE_CREATED event_key corresponds to the ArchetypeCreated event's type
-            unsafe {
-                world.trigger_raw(
-                    ARCHETYPE_CREATED,
-                    &mut ArchetypeCreated(new_archetype_id),
-                    &mut GlobalTrigger,
-                );
-            }
-        }
         Some(remover)
     }
 
-    /// This can be passed to [`remove`](Self::remove) as the `pre_remove` function if you don't want to do anything before removing.
     pub fn empty_pre_remove(
         _: &mut SparseSets,
         _: Option<&mut Table>,
@@ -138,9 +100,6 @@ impl<'w> BundleRemover<'w> {
     }
 
     /// Performs the removal.
-    ///
-    /// `pre_remove` should return a bool for if the components still need to be dropped.
-    ///
     /// # Safety
     /// - `location` must have the same archetype as the remover.
     /// - `location` must be valid for the given `Entity`.
@@ -167,37 +126,13 @@ impl<'w> BundleRemover<'w> {
                     .iter_explicit_components()
                     .filter(|component_id| self.old_archetype.as_ref().contains(*component_id))
             };
-            if self.old_archetype.as_ref().has_discard_observer() {
-                let components = bundle_components_in_archetype().collect::<Vec<_>>();
-                // SAFETY: the DISCARD event_key corresponds to the Discard event's type
-                deferred_world.trigger_raw(
-                    DISCARD,
-                    &mut DiscardEvent { entity },
-                    &mut EntityComponentsTrigger {
-                        components: &components,
-                        old_archetype: Some(self.old_archetype.as_ref()),
-                        new_archetype: Some(self.new_archetype.as_ref()),
-                    },
-                );
-            }
             deferred_world.trigger_on_discard(
                 self.old_archetype.as_ref(),
                 entity,
                 bundle_components_in_archetype(),
-                self.relationship_hook_mode,
             );
             if self.old_archetype.as_ref().has_remove_observer() {
-                let components = bundle_components_in_archetype().collect::<Vec<_>>();
-                // SAFETY: the REMOVE event_key corresponds to the Remove event's type
-                deferred_world.trigger_raw(
-                    REMOVE,
-                    &mut RemoveEvent { entity },
-                    &mut EntityComponentsTrigger {
-                        components: &components,
-                        old_archetype: Some(self.old_archetype.as_ref()),
-                        new_archetype: Some(self.new_archetype.as_ref()),
-                    },
-                );
+                deferred_world.trigger_observers(REMOVE, entity, bundle_components_in_archetype());
             }
             deferred_world.trigger_on_remove(
                 self.old_archetype.as_ref(),
@@ -212,47 +147,37 @@ impl<'w> BundleRemover<'w> {
 
         let (needs_drop, pre_remove_result) = pre_remove(
             &mut world.storages.sparse_sets,
-            // SAFETY:
-            // - The `TableId`s in `old_and_new_table` were retrieved from valid `Archetype`s.
+            // SAFETY: The `TableId`s in `old_and_new_table` were retrieved from valid `Archetype`s.
             self.old_and_new_table.map(|old_and_new_table| unsafe {
                 world.storages.tables.get_unchecked_mut(old_and_new_table.0)
             }),
             &world.components,
-            // SAFETY:
-            // bundle_info valid for 'w, returned reference is only live for the pre_remove call
+            // SAFETY: bundle_info valid for 'w, returned reference is only live for the pre_remove call
             unsafe { self.bundle_info.as_ref() }.explicit_components(),
         );
 
         // Handle sparse set removes
-        // SAFETY:
-        // bundle_info valid for 'w, returned reference is only live for the loop
+        // SAFETY: bundle_info valid for 'w, returned reference is only live for the loop
         for component_id in unsafe { self.bundle_info.as_ref() }.iter_explicit_components() {
-            // SAFETY:
-            // old_archetype valid for 'w, returned reference is only live for the loop
+            // SAFETY: old_archetype valid for 'w, returned reference is only live for the loop
             let old_archetype = unsafe { self.old_archetype.as_ref() };
             if old_archetype.contains(component_id) {
                 world.removed_components.write(component_id, entity);
 
-                // Make sure to drop components stored in sparse sets.
-                // Dense components are dropped later in `move_to_and_drop_missing_unchecked`.
                 if let Some(StorageType::SparseSet) = old_archetype.get_storage_type(component_id) {
                     world
                         .storages
                         .sparse_sets
                         .get_mut(component_id)
-                        // Set exists because the component existed on the entity
                         .unwrap()
-                        // If it was already forgotten, it would not be in the set.
                         .remove(entity);
                 }
             }
         }
 
-        // Handle archetype change
         let remove_result =
             // SAFETY: Pointer valid for 'w; we have no life references into world.archetypes
             unsafe { self.old_archetype.as_mut() }.swap_remove(location.archetype_row);
-        // if an entity was moved into this entity's archetype row, update its archetype row
         if let Some(swapped_entity) = remove_result.swapped_entity {
             let swapped_location = world.entities.get_spawned(swapped_entity).unwrap();
 
@@ -270,16 +195,9 @@ impl<'w> BundleRemover<'w> {
             };
         }
 
-        // Handle table change
         let new_location = if let Some((old_table_id, new_table_id)) = self.old_and_new_table {
             let move_result = if needs_drop {
-                // SAFETY:
-                // - In this branch, `old_table_id` and `new_table_id` were determined
-                //   to be different in `Self::new_with_id`.
-                // - `old_table_id` and `new_table_id` were obtained from valid archetypes.
-                // - The caller ensures `location` is valid.
-                // - We will not drop any components.
-                // - No components were added.
+                // SAFETY: In this branch, `old_table_id` and `new_table_id` were determined to be different in `Self::new_with_id`.
                 unsafe {
                     world.storages.tables.move_row::<true>(
                         old_table_id,
@@ -289,13 +207,7 @@ impl<'w> BundleRemover<'w> {
                     )
                 }
             } else {
-                // SAFETY:
-                // - In this branch, `old_table_id` and `new_table_id` were determined
-                //   to be different in `Self::new_with_id`.
-                // - `old_table_id` and `new_table_id` were obtained from valid archetypes.
-                // - The caller ensures `location` is valid.
-                // - Ownership of removed components was obtained in `pre_remove`.
-                // - No components were added.
+                // SAFETY: In this branch, `old_table_id` and `new_table_id` were determined to be different in `Self::new_with_id`.
                 unsafe {
                     world.storages.tables.move_row::<false>(
                         old_table_id,
@@ -313,7 +225,6 @@ impl<'w> BundleRemover<'w> {
                     .allocate(entity, move_result.new_row)
             };
 
-            // if an entity was moved into this entity's table row, update its table row
             if let Some(swapped_entity) = move_result.swapped_entity {
                 let swapped_location = world.entities.get_spawned(swapped_entity).unwrap();
 
@@ -336,9 +247,7 @@ impl<'w> BundleRemover<'w> {
             new_location
         } else {
             // The tables are the same
-            // SAFETY:
-            // - pointer valid for 'w, reference life only for this line, no other references into world.archetypes currently exist
-            // - component data already exists at the correct location
+            // SAFETY: pointer valid for 'w, reference life only for this line, no other references into world.archetypes currently exist.
             unsafe {
                 self.new_archetype
                     .as_mut()
@@ -359,18 +268,6 @@ impl<'w> BundleRemover<'w> {
 
 impl BundleInfo {
     /// Removes a bundle from the given archetype and returns the resulting archetype and whether a new archetype was created.
-    /// (or `None` if the removal was invalid).
-    /// This could be the same [`ArchetypeId`], in the event that removing the given bundle
-    /// does not result in an [`Archetype`] change.
-    ///
-    /// Results are cached in the [`Archetype`] graph to avoid redundant work.
-    ///
-    /// If `intersection` is false, attempting to remove a bundle with components not contained in the
-    /// current archetype will fail, returning `None`.
-    ///
-    /// If `intersection` is true, components in the bundle but not in the current archetype
-    /// will be ignored.
-    ///
     /// # Safety
     /// `archetype_id` must exist and components in `bundle_info` must exist
     pub(crate) unsafe fn remove_bundle_from_archetype(
@@ -381,9 +278,7 @@ impl BundleInfo {
         observers: &Observers,
         archetype_id: ArchetypeId,
         intersection: bool,
-    ) -> (Option<ArchetypeId>, bool) {
-        // Check the archetype graph to see if the bundle has been
-        // removed from this archetype in the past.
+    ) -> Option<ArchetypeId> {
         let archetype_after_remove_result = {
             let edges = archetypes[archetype_id].edges();
             if intersection {
@@ -392,9 +287,8 @@ impl BundleInfo {
                 edges.get_archetype_after_bundle_take(self.id())
             }
         };
-        let (result, is_new_created) = if let Some(result) = archetype_after_remove_result {
-            // This bundle removal result is cached. Just return that!
-            (result, false)
+        let result = if let Some(result) = archetype_after_remove_result {
+            result
         } else {
             let mut next_table_components;
             let mut next_sparse_set_components;
@@ -414,17 +308,13 @@ impl BundleInfo {
                             }
                         }
                     } else if !intersection {
-                        // A component in the bundle was not present in the entity's archetype, so this
-                        // removal is invalid. Cache the result in the archetype graph.
                         current_archetype
                             .edges_mut()
                             .cache_archetype_after_bundle_take(self.id(), None);
-                        return (None, false);
+                        return None;
                     }
                 }
 
-                // Sort removed components so we can do an efficient "sorted remove".
-                // Archetype components are already sorted.
                 removed_table_components.sort_unstable();
                 removed_sparse_set_components.sort_unstable();
                 next_table_components = current_archetype.table_components().collect();
@@ -447,10 +337,8 @@ impl BundleInfo {
                 };
             }
 
-            // SAFETY:
-            // - table id was created if it doesn't exist
-            // - components exists as they are already part of the old archetype
-            let (new_archetype_id, is_new_created) = unsafe {
+            // SAFETY: table id was created if it doesn't exist; components exists as they are already part of the old archetype.
+            let new_archetype_id = unsafe {
                 archetypes.get_id_or_insert(
                     components,
                     observers,
@@ -459,10 +347,9 @@ impl BundleInfo {
                     next_sparse_set_components,
                 )
             };
-            (Some(new_archetype_id), is_new_created)
+            Some(new_archetype_id)
         };
         let current_archetype = &mut archetypes[archetype_id];
-        // Cache the result in an edge.
         if intersection {
             current_archetype
                 .edges_mut()
@@ -472,7 +359,7 @@ impl BundleInfo {
                 .edges_mut()
                 .cache_archetype_after_bundle_take(self.id(), result);
         }
-        (result, is_new_created)
+        result
     }
 }
 

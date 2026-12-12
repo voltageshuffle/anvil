@@ -19,7 +19,6 @@ pub struct ComponentIds {
 }
 
 impl ComponentIds {
-    /// Generates and returns the next [`ComponentId`].
     pub fn next_mut(&mut self) -> ComponentId {
         let id = self.next.get_mut();
         let result = ComponentId::new(*id);
@@ -45,7 +44,6 @@ impl Deref for ComponentsRegistrator<'_> {
 
 impl<'w> ComponentsRegistrator<'w> {
     /// Constructs a new [`ComponentsRegistrator`].
-    ///
     /// # Safety
     ///
     /// The [`Components`] and [`ComponentIds`] must match.
@@ -58,32 +56,11 @@ impl<'w> ComponentsRegistrator<'w> {
         }
     }
 
-    /// Applies every queued registration.
-    /// This ensures that every valid [`ComponentId`] is registered,
-    /// enabling retrieving [`ComponentInfo`](super::ComponentInfo), etc.
     pub fn apply_queued_registrations(&mut self) {
         if !self.any_queued_mut() {
             return;
         }
 
-        // Note:
-        //
-        // This is not just draining the queue. We need to empty the queue without removing the information from `Components`.
-        // If we drained directly, we could break invariance.
-        //
-        // For example, say `ComponentA` and `ComponentB` are queued, and `ComponentA` requires `ComponentB`.
-        // If we drain directly, and `ComponentA` was the first to be registered, then, when `ComponentA`
-        // registers `ComponentB` in `Component::register_required_components`,
-        // `Components` will not know that `ComponentB` was queued
-        // (since it will have been drained from the queue.)
-        // If that happened, `Components` would assign a new `ComponentId` to `ComponentB`
-        // which would be *different* than the id it was assigned in the queue.
-        // Then, when the drain iterator gets to `ComponentB`,
-        // it would be unsafely registering `ComponentB`, which is already registered.
-        //
-        // As a result, we need to pop from each queue one by one instead of draining.
-
-        // components
         while let Some(registrator) = {
             let queued = self.components.queued.get_mut();
             queued.components.keys().next().copied().map(|type_id| {
@@ -94,7 +71,6 @@ impl<'w> ComponentsRegistrator<'w> {
             registrator.register(self);
         }
 
-        // dynamic
         let queued = &mut self.components.queued.get_mut();
         if !queued.dynamic_registrations.is_empty() {
             for registrator in core::mem::take(&mut queued.dynamic_registrations) {
@@ -103,13 +79,6 @@ impl<'w> ComponentsRegistrator<'w> {
         }
     }
 
-    /// Registers a [`Component`] of type `T` with this instance.
-    /// If a component of this type has already been registered, this will return
-    /// the ID of the pre-existing component.
-    ///
-    /// # See also
-    ///
-    /// * [`Components::component_id()`]
     #[inline]
     pub fn register_component<T: Component>(&mut self) -> ComponentId {
         self.register_component_checked(
@@ -120,7 +89,6 @@ impl<'w> ComponentsRegistrator<'w> {
         )
     }
 
-    // This exists to cut down on monomorphized code in register_component, which reduces compile times and binary sizes.
     fn register_component_checked(
         &mut self,
         type_id: TypeId,
@@ -134,8 +102,6 @@ impl<'w> ComponentsRegistrator<'w> {
         }
 
         if let Some(registrator) = self.components.queued.get_mut().components.remove(&type_id) {
-            // If we are trying to register something that has already been queued, we respect the queue.
-            // Just like if we are trying to register something that already is, we respect the first registration.
             return registrator.register(self);
         }
 
@@ -156,7 +122,6 @@ impl<'w> ComponentsRegistrator<'w> {
     /// # Safety
     ///
     /// Neither this component, nor its id may be registered or queued. This must be a new registration.
-    // This was written in a type-erased way to cut down on monomorphized code in register_component, which reduces compile times and binary sizes.
     unsafe fn register_component_unchecked(
         &mut self,
         type_id: TypeId,
@@ -178,10 +143,7 @@ impl<'w> ComponentsRegistrator<'w> {
         let mut required_components_registrator =
             unsafe { RequiredComponentsRegistrator::new(self, &mut required_components) };
         register_required_components(id, &mut required_components_registrator);
-        // SAFETY:
-        // - `id` was just registered in `self`
-        // - RequiredComponentsRegistrator guarantees that only components from `self` are included in `required_components`;
-        // - we just initialized the component with id `id` so no component requiring it can exist yet.
+        // SAFETY: `id` was just registered in `self`.
         unsafe {
             self.components
                 .register_required_by(id, &required_components);
@@ -204,9 +166,6 @@ impl<'w> ComponentsRegistrator<'w> {
         info.required_components = required_components;
     }
 
-    /// Registers a [non-send resource](crate::system::NonSend) of type `T` with this instance.
-    /// If a resource of this type has already been registered, this will return
-    /// the ID of the pre-existing resource.
     #[inline]
     pub fn register_non_send<T: Any>(&mut self) -> ComponentId {
         // SAFETY: The [`ComponentDescriptor`] matches the [`TypeId`]
@@ -218,7 +177,6 @@ impl<'w> ComponentsRegistrator<'w> {
     }
 
     /// Same as [`Components::register_non_send_unchecked`] but handles safety.
-    ///
     /// # Safety
     ///
     /// The [`ComponentDescriptor`] must match the [`TypeId`].
@@ -233,8 +191,6 @@ impl<'w> ComponentsRegistrator<'w> {
         }
 
         if let Some(registrator) = self.components.queued.get_mut().components.remove(&type_id) {
-            // If we are trying to register something that has already been queued, we respect the queue.
-            // Just like if we are trying to register something that already is, we respect the first registration.
             return registrator.register(self);
         }
 
@@ -247,13 +203,11 @@ impl<'w> ComponentsRegistrator<'w> {
         id
     }
 
-    /// Equivalent of `Components::any_queued_mut`
     pub fn any_queued_mut(&mut self) -> bool {
         self.components.any_queued_mut()
     }
 }
 
-/// A queued component registration.
 pub(super) struct QueuedRegistration {
     pub(super) registrator: fn(&mut ComponentsRegistrator, ComponentId, ComponentDescriptor),
     pub(super) id: ComponentId,
@@ -261,7 +215,6 @@ pub(super) struct QueuedRegistration {
 }
 
 impl QueuedRegistration {
-    /// Performs the registration, returning the now valid [`ComponentId`].
     pub(super) fn register(self, registrator: &mut ComponentsRegistrator) -> ComponentId {
         (self.registrator)(registrator, self.id, self.descriptor);
         self.id

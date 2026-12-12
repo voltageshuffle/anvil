@@ -8,13 +8,11 @@ extern crate alloc;
 mod app;
 mod main_schedule;
 mod plugin;
-mod schedule_runner;
 mod task_pool_plugin;
 
 pub use app::*;
 pub use main_schedule::*;
 pub use plugin::*;
-pub use schedule_runner::*;
 pub use task_pool_plugin::*;
 
 /// The app prelude.

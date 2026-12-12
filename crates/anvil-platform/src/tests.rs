@@ -4,7 +4,7 @@
 use crate::heap::Malloc;
 use crate::math::{Float, Precise};
 use crate::sync::{Mutex, Parker, PerThread};
-use crate::thread::{self, LocalKey};
+use crate::thread;
 use crate::time::Instant;
 use crate::{fs, path};
 use alloc::format;
@@ -405,19 +405,10 @@ fn malloc_aligns_every_layout_and_realloc_keeps_bytes() {
 // sync
 
 /// Eight threads share one `(a, b)` pair the lock keeps equal; the critical section yields now and then so
-/// waiters reach the futex. A lost wake-up hangs this test; a broken exclusion shows as `a != b`. A failed
-/// `try_lock` must leave the holder's lock held.
+/// waiters reach the futex. A lost wake-up hangs this test; a broken exclusion shows as `a != b`.
 #[test]
-fn mutex_excludes_under_contention_and_failed_try_lock_leaves_it_held() {
+fn mutex_excludes_under_contention() {
     let lock = Mutex::new((0u64, 0u64));
-    let held = lock.lock();
-    assert!(lock.try_lock().is_none());
-    assert!(
-        lock.try_lock().is_none(),
-        "a failed try_lock released the holder's lock"
-    );
-    drop(held);
-    assert!(lock.try_lock().is_some());
 
     const THREADS: u64 = 8;
     const ROUNDS: u64 = 4000;
@@ -505,56 +496,11 @@ fn parker_remembers_unparks_and_never_loses_a_handoff() {
     );
 }
 
-struct Probe(usize);
-static CREATED: AtomicUsize = AtomicUsize::new(0);
-static DROPPED: AtomicUsize = AtomicUsize::new(0);
-static PROBE: LocalKey<Probe> = LocalKey::new(|| Probe(CREATED.fetch_add(1, SeqCst)));
-static READY: AtomicUsize = AtomicUsize::new(0);
-static SEEN: Mutex<Vec<usize>> = Mutex::new(Vec::new());
-
-impl Drop for Probe {
-    fn drop(&mut self) {
-        DROPPED.fetch_add(1, SeqCst);
-    }
-}
-
-/// Threads race to create the OS key behind a fresh `LocalKey`; each must still end up with exactly one value of
-/// its own (stable across calls), and every value is dropped by the time `join` returns. Then `PerThread`: a thread
-/// only touches the slot at its own index, so unsynchronised `+= 1` from several threads loses nothing and
-/// `iter_mut` drains exactly the slots that were used.
+/// `PerThread`: a thread only touches the slot at its own index, so unsynchronised `+= 1` from several threads
+/// loses nothing and `iter_mut` drains exactly the slots that were used.
 #[test]
-fn thread_locals_are_private_per_thread_and_dropped_at_exit() {
+fn per_thread_slots_are_private() {
     const N: usize = 8;
-    let handles: Vec<_> = (0..N)
-        .map(|_| {
-            thread::spawn("local-key", || {
-                READY.fetch_add(1, SeqCst);
-                while READY.load(SeqCst) < N {
-                    thread::yield_now();
-                }
-                let (a, b) = (PROBE.with(|p| p.0), PROBE.with(|p| p.0));
-                SEEN.lock().push(if a == b { a } else { usize::MAX });
-            })
-            .expect("spawn")
-        })
-        .collect();
-    for h in handles {
-        h.join();
-    }
-    let mut seen = core::mem::take(&mut *SEEN.lock());
-    seen.sort_unstable();
-    assert!(
-        seen.iter().copied().eq(0..N),
-        "values were shared, repeated or recreated: {} seen",
-        seen.len()
-    );
-    assert_eq!(CREATED.load(SeqCst), N);
-    assert_eq!(
-        DROPPED.load(SeqCst),
-        N,
-        "a thread-exit destructor did not run before join returned"
-    );
-
     const ROUNDS: u64 = 5000;
     let mut slots: PerThread<u64> = PerThread::new();
     thread::scope(|s| {

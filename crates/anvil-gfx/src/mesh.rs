@@ -11,12 +11,10 @@
 use alloc::vec::Vec;
 use core::mem::offset_of;
 
-use anvil_platform::collections::{HashMap, HashSet};
-use anvil_scene::assets::{AssetEvent, AssetId, Assets};
+use anvil_scene::assets::{AssetEvent, AssetId, AssetTable, Assets};
 use anvil_scene::mesh::{Indices, Mesh, MeshAabbs};
 use anvil_scene::primitives::Aabb;
 
-use super::device::GfxDevice;
 use super::gpu;
 use super::pack;
 
@@ -31,7 +29,7 @@ use super::pack;
 /// to 65504), joint weights to 16-bit unorm (abs error <= 1/131070 per weight, so a weight sum is within 3e-5 of
 /// 1, and the packed lanes of a normalized tuple sum to exactly 65535, see [`pack::weights16x4`]; weights outside [0, 1]
 /// clamp). Positions and uvs stay `f32`.
-pub const VERTEX_STRIDE: u64 = 68;
+const VERTEX_STRIDE: u64 = 68;
 
 /// One packed vertex, the layout [`vertex_layout`] describes.
 #[repr(C)]
@@ -117,9 +115,9 @@ pub struct GpuMesh {
 
 #[derive(Default)]
 pub struct GpuMeshes {
-    entries: HashMap<AssetId<Mesh>, GpuMesh>,
+    entries: AssetTable<Mesh, GpuMesh>,
     initialized: bool,
-    changed: HashSet<AssetId<Mesh>>,
+    changed: Vec<AssetId<Mesh>>,
     vertices: Vec<Vertex>,
     shadow_vertices: Vec<[f32; 5]>,
 }
@@ -130,7 +128,7 @@ impl GpuMeshes {
     }
 
     pub fn get(&self, id: AssetId<Mesh>) -> Option<&GpuMesh> {
-        self.entries.get(&id)
+        self.entries.get(id)
     }
 
     /// Bootstrap from all meshes, then upload only assets reported as changed.
@@ -143,7 +141,7 @@ impl GpuMeshes {
     /// meshes are queued through `Device::write_buffer`: they land before this frame's commands.
     pub fn update<'a>(
         &mut self,
-        gfx: &GfxDevice,
+        gfx: &gpu::Device,
         meshes: &Assets<Mesh>,
         bounds: &MeshAabbs,
         events: impl IntoIterator<Item = &'a AssetEvent<Mesh>>,
@@ -168,25 +166,40 @@ impl GpuMeshes {
         }
 
         changed.clear();
-        for event in events {
-            changed.insert(event.id());
-        }
-        for id in changed.drain() {
-            let old = entries.remove(&id);
-            if let Some(mesh) = meshes.get(id)
-                && let Some(gpu) =
-                    upload_mesh(gfx, mesh, bounds.get(id), old, vertices, shadow_vertices)
-            {
-                entries.insert(id, gpu);
+        changed.extend(events.into_iter().map(|event| event.id()));
+        // Index order, oldest generation first: a slot's removal lands before its successor's upload.
+        changed.sort_unstable();
+        changed.dedup();
+        for &id in changed.iter() {
+            let old = entries.remove(id);
+            match meshes.get(id) {
+                Some(mesh) => {
+                    if let Some(gpu) =
+                        upload_mesh(gfx, mesh, bounds.get(id), old, vertices, shadow_vertices)
+                    {
+                        entries.insert(id, gpu);
+                    }
+                }
+                None => {
+                    if let Some(old) = old {
+                        destroy_mesh(gfx, &old);
+                    }
+                }
             }
         }
     }
 }
 
+fn destroy_mesh(gfx: &gpu::Device, mesh: &GpuMesh) {
+    gfx.destroy_buffer(mesh.vertex_buffer);
+    gfx.destroy_buffer(mesh.shadow_buffer);
+    gfx.destroy_buffer(mesh.index_buffer);
+}
+
 /// A buffer holding `bytes`. A first upload is sized exactly; a replacement keeps `old` when it is
 /// large enough and otherwise grows to a power of two.
 fn fill_buffer(
-    gfx: &GfxDevice,
+    gfx: &gpu::Device,
     old: Option<gpu::Buffer>,
     label: &'static str,
     usage: gpu::BufferUsages,
@@ -194,29 +207,30 @@ fn fill_buffer(
 ) -> gpu::Buffer {
     let padded = (bytes.len() as u64).next_multiple_of(4);
     match old {
-        None => gfx.device.create_buffer_init(&gpu::BufferInitDescriptor {
+        None => gfx.create_buffer_init(&gpu::BufferInitDescriptor {
             label: Some(label),
             contents: bytes,
             usage,
         }),
         Some(buffer) => {
-            let buffer = if buffer.size() >= padded {
+            let buffer = if gfx.buffer_size(buffer) >= padded {
                 buffer
             } else {
-                gfx.device.create_buffer(&gpu::BufferDescriptor {
+                gfx.destroy_buffer(buffer);
+                gfx.create_buffer(&gpu::BufferDescriptor {
                     label: Some(label),
                     size: padded.next_power_of_two(),
                     usage,
                 })
             };
-            gfx.device.write_buffer_padded(&buffer, bytes);
+            gfx.write_buffer_padded(buffer, bytes);
             buffer
         }
     }
 }
 
 fn upload_mesh(
-    gfx: &GfxDevice,
+    gfx: &gpu::Device,
     mesh: &Mesh,
     bounds: Option<Aabb>,
     old: Option<GpuMesh>,
@@ -224,6 +238,9 @@ fn upload_mesh(
     shadow: &mut Vec<[f32; 5]>,
 ) -> Option<GpuMesh> {
     if mesh.indices.is_empty() {
+        if let Some(old) = old {
+            destroy_mesh(gfx, &old);
+        }
         return None;
     }
     pack_vertices(mesh, vertices, shadow);
@@ -298,7 +315,7 @@ pub fn vertex_layout() -> gpu::VertexBufferLayout<'static> {
 }
 
 /// The shadow stream's stride: position f32x3 + uv0 f32x2.
-pub const SHADOW_VERTEX_STRIDE: u64 = 20;
+const SHADOW_VERTEX_STRIDE: u64 = 20;
 
 /// The layout of [`GpuMesh::shadow_buffer`]: location 0 position, location 2 uv0 (the same locations as
 /// [`vertex_layout`], so a depth-only shader reads either stream).

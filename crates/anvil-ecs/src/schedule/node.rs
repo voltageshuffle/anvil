@@ -1,58 +1,19 @@
 use alloc::vec::Vec;
 use core::{
     fmt::{self, Debug},
-    ops::{Index, Range},
+    ops::Range,
 };
 
 use anvil_base::collections::HashMap;
+use anvil_utils::prelude::DebugName;
 use slotmap::{Key, KeyData, SecondaryMap, SlotMap, new_key_type};
-use thiserror::Error;
 
 use crate::{
-    prelude::SystemSet,
-    schedule::{
-        BoxedCondition, InternedSystemSet,
-        graph::{
-            DagGroups, DiGraph,
-            Direction::{self, Incoming, Outgoing},
-            GraphNodeId,
-        },
-    },
-    system::{BoxedSystem, SystemAccess},
+    change_detection::CheckChangeTicks,
+    schedule::graph::{Direction, GraphNodeId},
+    system::{Arena, Entry, ErasedSystem, SystemStateFlags},
     world::World,
 };
-
-/// A [`BoxedSystem`] stored alongside the access returned from [`System::initialize`].
-pub struct SystemWithAccess {
-    pub(crate) system: BoxedSystem,
-    /// Empty until the system is initialized.
-    pub(crate) access: SystemAccess,
-}
-
-impl SystemWithAccess {
-    fn new(system: BoxedSystem) -> Self {
-        Self {
-            system,
-            access: SystemAccess::default(),
-        }
-    }
-}
-
-/// A [`BoxedCondition`] stored alongside the access returned from [`System::initialize`].
-pub struct ConditionWithAccess {
-    pub(crate) condition: BoxedCondition,
-    /// Empty until the condition is initialized.
-    pub(crate) access: SystemAccess,
-}
-
-impl ConditionWithAccess {
-    fn new(condition: BoxedCondition) -> Self {
-        Self {
-            condition,
-            access: SystemAccess::default(),
-        }
-    }
-}
 
 new_key_type! {
     /// A unique identifier for a system in a [`ScheduleGraph`].
@@ -102,23 +63,17 @@ impl TryFrom<NodeId> for SystemSetKey {
 }
 
 /// Unique identifier for a system or system set stored in a [`ScheduleGraph`].
-///
-/// [`ScheduleGraph`]: crate::schedule::ScheduleGraph
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum NodeId {
-    /// Identifier for a system.
     System(SystemKey),
-    /// Identifier for a system set.
     Set(SystemSetKey),
 }
 
 impl NodeId {
-    /// Returns `true` if the identified node is a system.
     pub const fn is_system(&self) -> bool {
         matches!(self, NodeId::System(_))
     }
 
-    /// Returns the system key if the node is a system, otherwise `None`.
     pub const fn as_system(&self) -> Option<SystemKey> {
         match self {
             NodeId::System(system) => Some(*system),
@@ -126,7 +81,6 @@ impl NodeId {
         }
     }
 
-    /// Returns the system set key if the node is a system set, otherwise `None`.
     pub const fn as_set(&self) -> Option<SystemSetKey> {
         match self {
             NodeId::System(_) => None,
@@ -256,14 +210,20 @@ impl From<CompactNodeIdPair> for (NodeId, NodeId) {
     }
 }
 
-/// Container for systems in a schedule.
+/// One system of a schedule graph: its arena entry and the flags it reported when initialized.
+#[derive(Clone, Copy)]
+pub(crate) struct SystemNode {
+    pub(crate) entry: Entry,
+    pub(crate) flags: SystemStateFlags,
+}
+
+/// Container for systems in a schedule, and the arena holding the state of every system and condition
+/// (system-set conditions included).
 #[derive(Default)]
 pub struct Systems {
-    /// `None` while the system sits in the executable schedule.
-    nodes: SlotMap<SystemKey, Option<SystemWithAccess>>,
-    /// Conditions of each system.
-    conditions: SecondaryMap<SystemKey, Vec<ConditionWithAccess>>,
-    /// Systems and their conditions that have not been initialized yet.
+    nodes: SlotMap<SystemKey, SystemNode>,
+    conditions: SecondaryMap<SystemKey, Vec<Entry>>,
+    arena: Arena,
     uninit: Vec<SystemKey>,
 }
 
@@ -272,13 +232,15 @@ impl Systems {
         self.nodes.len()
     }
 
-    pub(crate) fn get(&self, key: SystemKey) -> Option<&SystemWithAccess> {
-        self.nodes.get(key)?.as_ref()
+    #[inline]
+    pub(crate) fn node(&self, key: SystemKey) -> SystemNode {
+        self.nodes[key]
     }
 
-    /// The slot of the system, empty while the system sits in the executable schedule.
-    pub(crate) fn slot_mut(&mut self, key: SystemKey) -> Option<&mut Option<SystemWithAccess>> {
-        self.nodes.get_mut(key)
+    pub(crate) fn name(&self, key: SystemKey) -> DebugName {
+        let entry = self.nodes[key].entry;
+        // SAFETY: the entry's state lives in this arena.
+        unsafe { (entry.cold.name)(self.arena.at_ref(entry.state)) }
     }
 
     pub(crate) fn has_conditions(&self, key: SystemKey) -> bool {
@@ -287,28 +249,35 @@ impl Systems {
             .is_some_and(|conditions| !conditions.is_empty())
     }
 
-    pub(crate) fn get_conditions_mut(
-        &mut self,
-        key: SystemKey,
-    ) -> Option<&mut Vec<ConditionWithAccess>> {
-        self.conditions.get_mut(key)
+    pub(crate) fn conditions(&self, key: SystemKey) -> &[Entry] {
+        &self.conditions[key]
     }
 
-    /// Inserts a system with its conditions, to be initialized in [`Systems::initialize`] once
-    /// `&mut World` is available.
+    /// The start of the state arena, valid until a system is added.
+    #[inline]
+    pub(crate) fn arena_base(&mut self) -> *mut u8 {
+        self.arena.base()
+    }
+
+    pub(crate) fn adopt(&mut self, condition: ErasedSystem) -> Entry {
+        self.arena.adopt(condition)
+    }
+
     pub(crate) fn insert(
         &mut self,
-        system: BoxedSystem,
-        conditions: Vec<BoxedCondition>,
+        system: ErasedSystem,
+        conditions: Vec<ErasedSystem>,
     ) -> SystemKey {
-        let key = self.nodes.insert(Some(SystemWithAccess::new(system)));
-        self.conditions.insert(
-            key,
-            conditions
-                .into_iter()
-                .map(ConditionWithAccess::new)
-                .collect(),
-        );
+        let entry = self.arena.adopt(system);
+        let key = self.nodes.insert(SystemNode {
+            entry,
+            flags: SystemStateFlags::empty(),
+        });
+        let conditions = conditions
+            .into_iter()
+            .map(|condition| self.arena.adopt(condition))
+            .collect();
+        self.conditions.insert(key, conditions);
         self.uninit.push(key);
         key
     }
@@ -317,77 +286,56 @@ impl Systems {
         self.uninit.is_empty()
     }
 
-    /// Initializes the systems and conditions added since the last call.
     pub(crate) fn initialize(&mut self, world: &mut World) {
         for key in self.uninit.drain(..) {
-            let Some(Some(system)) = self.nodes.get_mut(key) else {
-                continue;
-            };
-            system.access = system.system.initialize(world);
-            let Some(conditions) = self.conditions.get_mut(key) else {
-                continue;
-            };
-            for condition in conditions {
-                condition.access = condition.condition.initialize(world);
+            let node = &mut self.nodes[key];
+            // SAFETY: the entry's state lives in this arena.
+            unsafe {
+                (node.entry.cold.init)(self.arena.at(node.entry.state), world);
+                node.flags = (node.entry.cold.flags)(self.arena.at_ref(node.entry.state));
             }
+            for condition in &self.conditions[key] {
+                // SAFETY: as above.
+                unsafe { (condition.cold.init)(self.arena.at(condition.state), world) };
+            }
+        }
+    }
+
+    pub(crate) fn check_change_ticks(&mut self, entries: &[Entry], check: CheckChangeTicks) {
+        let base = self.arena.base();
+        for entry in entries {
+            // SAFETY: the entries' states live in this arena.
+            unsafe { (entry.cold.check_tick)(base.add(entry.state as usize), check) };
         }
     }
 }
 
-impl Index<SystemKey> for Systems {
-    type Output = SystemWithAccess;
-
-    #[track_caller]
-    fn index(&self, key: SystemKey) -> &Self::Output {
-        self.get(key)
-            .unwrap_or_else(|| panic!("System with key {:?} does not exist in the schedule", key))
-    }
-}
-
-/// Container for system sets in a schedule.
+/// Container for system sets in a schedule: set ids and the conditions of each set.
 #[derive(Default)]
 pub struct SystemSets {
-    /// List of system sets in the schedule.
-    sets: SlotMap<SystemSetKey, InternedSystemSet>,
-    /// List of conditions for each system set, in the same order as `sets`.
-    conditions: SecondaryMap<SystemSetKey, Vec<ConditionWithAccess>>,
-    /// Map from system sets to their keys.
-    ids: HashMap<InternedSystemSet, SystemSetKey>,
-    /// System sets that have not been initialized yet.
+    sets: SlotMap<SystemSetKey, u32>,
+    conditions: SecondaryMap<SystemSetKey, Vec<Entry>>,
+    ids: HashMap<u32, SystemSetKey>,
     uninit: Vec<UninitializedSet>,
 }
 
-/// A system set's conditions that have not been initialized yet.
 struct UninitializedSet {
     key: SystemSetKey,
-    /// The range of indices in [`SystemSets::conditions`] that correspond
-    /// to conditions that have not been initialized yet.
-    ///
-    /// [`SystemSets::conditions`] for a given set may be appended to
-    /// multiple times (e.g. when `configure_sets` is called multiple with
-    /// the same set), so we need to track which conditions in that list
-    /// are newly added and not yet initialized.
-    ///
-    /// Systems don't need this tracking because each `add_systems` call
-    /// creates separate nodes in the graph with their own conditions,
-    /// so all conditions are initialized together.
     uninitialized_conditions: Range<usize>,
 }
 
 impl SystemSets {
-    /// Returns the number of system sets in this container.
     pub(crate) fn len(&self) -> usize {
         self.sets.len()
     }
 
-    /// Returns a reference to the system set with the given key, if it exists.
-    pub(crate) fn get(&self, key: SystemSetKey) -> Option<&dyn SystemSet> {
-        self.sets.get(key).map(|set| &**set)
+    /// The set id of `key`.
+    #[inline]
+    pub(crate) fn id(&self, key: SystemSetKey) -> u32 {
+        self.sets[key]
     }
 
-    /// Returns the key for the given system set, inserting it into this
-    /// container if it does not already exist.
-    pub(crate) fn get_key_or_insert(&mut self, set: InternedSystemSet) -> SystemSetKey {
+    pub(crate) fn get_key_or_insert(&mut self, set: u32) -> SystemSetKey {
         *self.ids.entry(set).or_insert_with(|| {
             let key = self.sets.insert(set);
             self.conditions.insert(key, Vec::new());
@@ -395,36 +343,17 @@ impl SystemSets {
         })
     }
 
-    /// Returns `true` if the system set with the given key has conditions.
     pub(crate) fn has_conditions(&self, key: SystemSetKey) -> bool {
         self.conditions
             .get(key)
             .is_some_and(|conditions| !conditions.is_empty())
     }
 
-    /// Returns a mutable reference to the conditions for the system set with
-    /// the given key, if it exists.
-    pub(crate) fn get_conditions_mut(
-        &mut self,
-        key: SystemSetKey,
-    ) -> Option<&mut Vec<ConditionWithAccess>> {
-        self.conditions.get_mut(key)
+    pub(crate) fn conditions(&self, key: SystemSetKey) -> &[Entry] {
+        &self.conditions[key]
     }
 
-    /// Inserts conditions for a system set into the container, and queues the
-    /// newly added conditions to be initialized later in [`SystemSets::initialize`].
-    ///
-    /// If the set was not already present in the container, it is added automatically.
-    ///
-    /// We have to defer initialization of system set conditions in the container
-    /// until we have `&mut World` access, so we store these in a list until
-    /// [`SystemSets::initialize`] is called. This is usually done upon the
-    /// first run of the schedule.
-    pub(crate) fn insert(
-        &mut self,
-        set: InternedSystemSet,
-        new_conditions: Vec<BoxedCondition>,
-    ) -> SystemSetKey {
+    pub(crate) fn insert(&mut self, set: u32, new_conditions: Vec<Entry>) -> SystemSetKey {
         let key = self.get_key_or_insert(set);
         if !new_conditions.is_empty() {
             let current_conditions = &mut self.conditions[key];
@@ -433,72 +362,22 @@ impl SystemSets {
                 key,
                 uninitialized_conditions: start..(start + new_conditions.len()),
             });
-            current_conditions.extend(new_conditions.into_iter().map(ConditionWithAccess::new));
+            current_conditions.extend(new_conditions);
         }
         key
     }
 
-    /// Returns `true` if all system sets' conditions in this container have
-    /// been initialized.
     pub(crate) fn is_initialized(&self) -> bool {
         self.uninit.is_empty()
     }
 
-    /// Initializes all system sets' conditions that have not been
-    /// initialized yet. Because a system set's conditions may be appended to
-    /// multiple times, we track which conditions were added since the last
-    /// initialization and only initialize those.
-    pub(crate) fn initialize(&mut self, world: &mut World) {
+    /// Initializes the new conditions; their state sits in `systems`' arena.
+    pub(crate) fn initialize(&mut self, systems: &mut Systems, world: &mut World) {
         for uninit in self.uninit.drain(..) {
-            let Some(conditions) = self.conditions.get_mut(uninit.key) else {
-                continue;
-            };
-            for condition in &mut conditions[uninit.uninitialized_conditions] {
-                condition.access = condition.condition.initialize(world);
+            for condition in &self.conditions[uninit.key][uninit.uninitialized_conditions] {
+                // SAFETY: the entry's state lives in `systems`' arena.
+                unsafe { (condition.cold.init)(systems.arena.at(condition.state), world) };
             }
         }
     }
-
-    /// Ensures that there are no edges to system-type sets that have multiple
-    /// instances.
-    pub(crate) fn check_type_set_ambiguity(
-        &self,
-        set_systems: &DagGroups<SystemSetKey, SystemKey>,
-        dependency: &DiGraph<NodeId>,
-    ) -> Result<(), SystemTypeSetAmbiguityError> {
-        for (&key, systems) in set_systems.iter() {
-            let set = &self[key];
-            if set.system_type().is_some() {
-                let instances = systems.len();
-                let before = dependency.edges_directed(NodeId::Set(key), Incoming);
-                let after = dependency.edges_directed(NodeId::Set(key), Outgoing);
-                let relations = before.count() + after.count();
-                if instances > 1 && relations > 0 {
-                    return Err(SystemTypeSetAmbiguityError(key));
-                }
-            }
-        }
-        Ok(())
-    }
 }
-
-impl Index<SystemSetKey> for SystemSets {
-    type Output = dyn SystemSet;
-
-    #[track_caller]
-    fn index(&self, key: SystemSetKey) -> &Self::Output {
-        self.get(key).unwrap_or_else(|| {
-            panic!(
-                "System set with key {:?} does not exist in the schedule",
-                key
-            )
-        })
-    }
-}
-
-/// Error returned when calling [`SystemSets::check_type_set_ambiguity`].
-#[derive(Error, Debug)]
-#[error(
-    "Tried to order against `{0:?}` in a schedule that has more than one `{0:?}` instance. `{0:?}` is a `SystemTypeSet` and cannot be used for ordering if ambiguous. Use a different set without this restriction."
-)]
-pub struct SystemTypeSetAmbiguityError(pub SystemSetKey);

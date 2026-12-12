@@ -1,10 +1,14 @@
 //! ANVIL-PATCH (forked from the upstream ECS 0.20.1, trimmed to what the engine uses): `no_std` + alloc, no reflection,
-//! serialization, tracing or hot-patching; the multi-threaded executor, non-send thread checks and the entity
-//! allocator run on `anvil_platform` (futex mutex, thread ids, yield) and `anvil_base`'s mutex; there are no `catch_unwind` /
-//! `resume_unwind` paths (every profile aborts on panic); cold registration paths (system-param init,
-//! command flush and error report, required components, query access setup, the bundle insert / spawn / remove
-//! set-up and the insert pre- / postlude) are shared `#[inline(never)]` functions instead of copies per type
-//! (binary size).
+//! serialization, tracing or hot-patching; one single-threaded executor (systems parallelise their own work); observers
+//! are a flat per-component table of `Insert` / `Remove` systems instead of an event framework; errors always panic;
+//! no trait objects: systems, run conditions and observers are fn-pointer records over a byte arena of their state
+//! (`system::erased`), schedule labels and system sets are `u32` ids (`label`) and schedules a `Vec` indexed by label
+//! id; resources are slots of a dense `Vec` indexed by a `u32` cached in `Res` / `ResMut` (`storage::resources`),
+//! not entities; non-send thread checks and the entity allocator run on `anvil_platform` (futex mutex, thread ids, yield) and
+//! `anvil_base`'s mutex; there are no `catch_unwind` / `resume_unwind` paths (every profile aborts on panic); cold
+//! registration paths (system-param init, command flush, required components, query access setup,
+//! the bundle insert / spawn / remove set-up and the insert pre- / postlude) are shared `#[inline(never)]` functions
+//! instead of copies per type (binary size).
 #![doc = include_str!("../README.md")]
 #![no_std]
 
@@ -22,15 +26,10 @@ pub mod bundle;
 pub mod change_detection;
 pub mod component;
 pub mod entity;
-pub mod error;
-pub mod event;
 pub mod hierarchy;
-pub mod intern;
 pub mod label;
 pub mod lifecycle;
 pub mod message;
-pub mod name;
-pub mod never;
 pub mod observer;
 pub mod query;
 pub mod relationship;
@@ -58,14 +57,11 @@ pub mod prelude {
         bundle::Bundle,
         change_detection::{DetectChanges, DetectChangesMut, Mut, Ref},
         component::Component,
-        entity::{ContainsEntity, Entity},
-        error::{EngineError, Result, Severity},
-        event::{EntityEvent, Event, EventPattern},
+        entity::Entity,
         hierarchy::{ChildOf, Children},
-        lifecycle::{Add, Despawn, Discard, Insert, Remove, RemovedComponents},
+        lifecycle::RemovedComponents,
         message::{Message, MessageReader, MessageWriter, Messages},
-        name::Name,
-        observer::{Observer, On},
+        observer::{Insert, On, Remove},
         query::{Added, AnyOf, Changed, Has, Or, QueryState, With, Without},
         relationship::RelationshipTarget,
         resource::Resource,

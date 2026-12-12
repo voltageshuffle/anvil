@@ -1,6 +1,6 @@
 use super::*;
-use crate::decode::SoundFile;
-use alloc::sync::Arc;
+use crate::bank::{self, Reader};
+use crate::decode::Decoder;
 use alloc::vec::Vec;
 
 /// A RIFF file of `chunks`, each padded to even length the way the format asks (the size field stays unpadded).
@@ -33,12 +33,8 @@ fn fmt(tag: u16, channels: u16, bits: u16) -> Vec<u8> {
 }
 
 fn samples(bytes: &[u8]) -> Vec<f32> {
-    SoundFile {
-        bytes: Arc::from(bytes),
-    }
-    .decoder()
-    .expect("a WAV")
-    .collect()
+    let id = bank::insert(bytes.into(), None).expect("bank slot");
+    Decoder::new(Reader::new(id)).expect("a WAV").collect()
 }
 
 /// The chunk walk: an odd-sized chunk's pad byte is skipped, a `data` size that claims more than the file holds is

@@ -39,7 +39,8 @@ fns! {
     state_update_mask: c"xkb_state_update_mask" => fn(*mut c_void, u32, u32, u32, u32, u32, u32) -> c_int,
     state_key_get_utf8: c"xkb_state_key_get_utf8" => fn(*mut c_void, u32, *mut c_char, usize) -> c_int,
     state_key_get_one_sym: c"xkb_state_key_get_one_sym" => fn(*mut c_void, u32) -> u32,
-    state_mod_name_is_active: c"xkb_state_mod_name_is_active" => fn(*mut c_void, *const c_char, c_int) -> c_int,
+    keymap_mod_get_index: c"xkb_keymap_mod_get_index" => fn(*mut c_void, *const c_char) -> u32,
+    state_mod_index_is_active: c"xkb_state_mod_index_is_active" => fn(*mut c_void, u32, c_int) -> c_int,
 }
 
 type SetupXkbExtension = unsafe extern "C" fn(
@@ -79,6 +80,8 @@ pub struct Keymap {
 
 pub struct State {
     ptr: NonNull<c_void>,
+    /// Keymap indices of Shift, Control, Mod1 (alt), Mod4 (super), resolved once at creation.
+    mods: [u32; 4],
 }
 
 impl Xkb {
@@ -184,12 +187,30 @@ impl Xkb {
         NonNull::new(unsafe {
             (x.state_new_from_device)(keymap.ptr.as_ptr(), connection.as_ptr(), device_id)
         })
-        .map(|ptr| State { ptr })
+        .map(|ptr| self.state_of(ptr, keymap))
+    }
+
+    /// Wraps a new state, resolving `keymap`'s modifier indices once.
+    fn state_of(&self, ptr: NonNull<c_void>, keymap: &Keymap) -> State {
+        let index = |name: &CStr| {
+            // SAFETY: a live keymap, NUL-terminated name.
+            unsafe { (self.fns.keymap_mod_get_index)(keymap.ptr.as_ptr(), name.as_ptr()) }
+        };
+        State {
+            ptr,
+            mods: [
+                index(c"Shift"),
+                index(c"Control"),
+                index(c"Mod1"),
+                index(c"Mod4"),
+            ],
+        }
     }
 
     pub fn new_state(&self, keymap: &Keymap) -> Option<State> {
         // SAFETY: a live keymap.
-        NonNull::new(unsafe { (self.fns.state_new)(keymap.ptr.as_ptr()) }).map(|ptr| State { ptr })
+        NonNull::new(unsafe { (self.fns.state_new)(keymap.ptr.as_ptr()) })
+            .map(|ptr| self.state_of(ptr, keymap))
     }
 
     pub fn key_repeats(&self, keymap: &Keymap, evdev_code: u16) -> bool {
@@ -251,12 +272,12 @@ impl Xkb {
 
     /// (shift, control, alt, super) effective in `state`.
     pub fn modifiers(&self, state: &State) -> [ModState; 4] {
-        let active = |name: &CStr| {
-            // SAFETY: a live state, NUL-terminated name.
+        let active = |index: u32| {
+            // SAFETY: a live state; an unknown modifier is XKB_MOD_INVALID, which reports inactive (-1).
             let on = unsafe {
-                (self.fns.state_mod_name_is_active)(
+                (self.fns.state_mod_index_is_active)(
                     state.ptr.as_ptr(),
-                    name.as_ptr(),
+                    index,
                     STATE_MODS_EFFECTIVE,
                 )
             } > 0;
@@ -266,12 +287,7 @@ impl Xkb {
                 right: false,
             }
         };
-        [
-            active(c"Shift"),
-            active(c"Control"),
-            active(c"Mod1"),
-            active(c"Mod4"),
-        ]
+        state.mods.map(active)
     }
 }
 

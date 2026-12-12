@@ -5,7 +5,7 @@ members = ["crates/*"]
 exclude = ["vendor/lewton"]
 
 [workspace.package]
-version = "0.2.7"
+version = "0.3.0"
 
 # Every external crate is declared here once, with its default features off; a crate lists the features it needs.
 [workspace.dependencies]

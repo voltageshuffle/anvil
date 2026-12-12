@@ -1,31 +1,23 @@
 use fixedbitset::FixedBitSet;
 
-use crate::{
-    error::{ErrorContext, ErrorHandler},
-    schedule::{BoxedCondition, ConditionWithAccess, SystemSchedule, is_apply_deferred},
-    system::{BoxedSystem, RunSystemError},
-    world::World,
-};
+use crate::{schedule::SystemSchedule, system::Entry, world::World};
 
-/// Runs the schedule on the calling thread; cheaper than the multi-threaded executor for schedules
-/// of a few light systems.
-pub struct SingleThreadedExecutor {
-    /// System sets whose conditions have been evaluated.
+/// Runs a schedule's systems in order on the calling thread. Systems parallelise their own work (parallel queries,
+/// task-pool scopes); scheduling whole systems onto the pool cost more than it saved in the game this engine serves
+/// (~0.5 ms of main-thread scheduling per frame over ~1500 systems). ANVIL-PATCH: the only executor.
+pub struct Executor {
     evaluated_sets: FixedBitSet,
-    /// Systems that have run or been skipped.
     completed_systems: FixedBitSet,
-    /// Systems that have run but have not had their buffers applied.
     unapplied_systems: FixedBitSet,
 }
 
-impl Default for SingleThreadedExecutor {
+impl Default for Executor {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl SingleThreadedExecutor {
-    /// Creates a single-threaded executor for [`Schedule::set_executor`](crate::schedule::Schedule::set_executor).
+impl Executor {
     pub const fn new() -> Self {
         Self {
             evaluated_sets: FixedBitSet::new(),
@@ -34,8 +26,7 @@ impl SingleThreadedExecutor {
         }
     }
 
-    pub(super) fn init(&mut self, schedule: &SystemSchedule) {
-        // pre-allocate space
+    pub(crate) fn init(&mut self, schedule: &SystemSchedule) {
         let sys_count = schedule.system_ids.len();
         let set_count = schedule.set_ids.len();
         self.evaluated_sets = FixedBitSet::with_capacity(set_count);
@@ -43,118 +34,94 @@ impl SingleThreadedExecutor {
         self.unapplied_systems = FixedBitSet::with_capacity(sys_count);
     }
 
-    pub(super) fn run(
-        &mut self,
-        schedule: &mut SystemSchedule,
-        world: &mut World,
-        error_handler: ErrorHandler,
-    ) {
+    /// `arena` is the start of the state arena the schedule's entries address.
+    pub(crate) fn run(&mut self, schedule: &SystemSchedule, arena: *mut u8, world: &mut World) {
         for system_index in 0..schedule.systems.len() {
-            let system = &mut schedule.systems[system_index].system;
-
             let mut should_run = !self.completed_systems.contains(system_index);
-            for set_idx in schedule.sets_with_conditions_of_systems[system_index].ones() {
+            let sets = schedule.system_set_offsets[system_index] as usize
+                ..schedule.system_set_offsets[system_index + 1] as usize;
+            for &set_idx in &schedule.system_set_ids[sets] {
+                let set_idx = set_idx as usize;
                 if self.evaluated_sets.contains(set_idx) {
                     continue;
                 }
 
-                // evaluate system set's conditions
                 let set_conditions_met = evaluate_and_fold_conditions(
-                    &mut schedule.set_conditions[set_idx],
+                    &schedule.condition_entries[schedule.set_conditions[set_idx].clone()],
+                    arena,
                     world,
-                    error_handler,
-                    system,
-                    true,
                 );
 
                 if !set_conditions_met {
-                    self.completed_systems
-                        .union_with(&schedule.systems_in_sets_with_conditions[set_idx]);
+                    let words = schedule.systems_in_sets_words;
+                    let members =
+                        &schedule.systems_in_sets_with_conditions[set_idx * words..][..words];
+                    for (done, &member) in self
+                        .completed_systems
+                        .as_mut_slice()
+                        .iter_mut()
+                        .zip(members)
+                    {
+                        *done |= member;
+                    }
                 }
 
                 should_run &= set_conditions_met;
                 self.evaluated_sets.insert(set_idx);
             }
 
-            // evaluate system's conditions
             let system_conditions_met = evaluate_and_fold_conditions(
-                &mut schedule.system_conditions[system_index],
+                &schedule.condition_entries[schedule.system_conditions[system_index].clone()],
+                arena,
                 world,
-                error_handler,
-                system,
-                false,
             );
 
             should_run &= system_conditions_met;
 
-            // system has either been skipped or will run
             self.completed_systems.insert(system_index);
 
             if !should_run {
                 continue;
             }
 
-            if is_apply_deferred(&**system) {
-                self.apply_deferred(schedule, world);
+            if schedule.sync_points.contains(system_index) {
+                self.apply_deferred(schedule, arena, world);
                 continue;
             }
 
-            if let Err(RunSystemError(err)) = system.run_without_applying_deferred((), world) {
-                error_handler(
-                    err,
-                    ErrorContext::System {
-                        name: system.name(),
-                        last_run: system.get_last_run(),
-                    },
-                );
-            }
+            let system = schedule.systems[system_index];
+            // SAFETY: the entry's state lives at `system.state` in `arena`, and nothing else touches it.
+            unsafe { (system.run)(arena.add(system.state as usize), world) };
 
-            self.unapplied_systems.insert(system_index);
+            if schedule.deferred.contains(system_index) {
+                self.unapplied_systems.insert(system_index);
+            }
         }
 
-        self.apply_deferred(schedule, world);
+        self.apply_deferred(schedule, arena, world);
         self.evaluated_sets.clear();
         self.completed_systems.clear();
     }
 
-    fn apply_deferred(&mut self, schedule: &mut SystemSchedule, world: &mut World) {
+    fn apply_deferred(&mut self, schedule: &SystemSchedule, arena: *mut u8, world: &mut World) {
         for system_index in self.unapplied_systems.ones() {
-            schedule.systems[system_index].system.apply_deferred(world);
+            let system = schedule.systems[system_index];
+            // SAFETY: as in `run`.
+            unsafe { (system.cold.apply)(arena.add(system.state as usize), world) };
         }
 
         self.unapplied_systems.clear();
     }
 }
 
-fn evaluate_and_fold_conditions(
-    conditions: &mut [ConditionWithAccess],
-    world: &mut World,
-    error_handler: ErrorHandler,
-    for_system: &BoxedSystem,
-    on_set: bool,
-) -> bool {
+fn evaluate_and_fold_conditions(conditions: &[Entry], arena: *mut u8, world: &mut World) -> bool {
     #[expect(
         clippy::unnecessary_fold,
         reason = "Short-circuiting here would prevent conditions from mutating their own state as needed."
     )]
     conditions
-        .iter_mut()
-        .map(|ConditionWithAccess { condition, .. }| {
-            let condition: &mut BoxedCondition = condition;
-            condition
-                .run((), world)
-                .unwrap_or_else(|RunSystemError(err)| {
-                    error_handler(
-                        err,
-                        ErrorContext::RunCondition {
-                            name: condition.name(),
-                            last_run: condition.get_last_run(),
-                            system: for_system.name(),
-                            on_set,
-                        },
-                    );
-                    false
-                })
-        })
+        .iter()
+        // SAFETY: the entry's state lives at `state` in `arena`, and nothing else touches it.
+        .map(|condition| unsafe { (condition.run)(arena.add(condition.state as usize), world) })
         .fold(true, |acc, res| acc && res)
 }

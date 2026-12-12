@@ -18,7 +18,7 @@
 //! struct exceeds the 128-byte push-constant range.
 
 // Build-time only: hashing speed is irrelevant here.
-#![allow(clippy::disallowed_types)]
+#![allow(clippy::disallowed_types, reason = "build-time only")]
 
 use core::fmt::Write as _;
 use core::sync::atomic::{AtomicUsize, Ordering};

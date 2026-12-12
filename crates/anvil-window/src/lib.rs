@@ -1,6 +1,6 @@
-//! One window on Wayland, X11 or Win32 (the Linux backends are the cargo features `wayland` and `x11`; at least one is
-//! needed on Unix), and the input events it produces: raw keyboard and mouse, monitors, custom
-//! cursors.
+//! One window on Wayland, X11 or Win32 and the input events it produces: raw keyboard and mouse, monitors,
+//! custom cursors. The Linux backends are the cargo features `wayland` and `x11`; without either, only the
+//! types build (no [`Platform`]), which is what headless crates get.
 //!
 //! `no_std` + alloc. Every system library is opened at runtime through `anvil_platform::dylib`, so nothing links
 //! at build time and a missing optional library degrades a feature instead of failing the start:
@@ -23,8 +23,12 @@ extern crate alloc;
 
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::ffi::{CStr, c_void};
+use core::ffi::CStr;
+#[cfg(any(windows, feature = "wayland", feature = "x11"))]
+use core::ffi::c_void;
+#[cfg(any(windows, feature = "wayland", feature = "x11"))]
 use core::ptr::NonNull;
+#[cfg(any(windows, feature = "wayland", feature = "x11"))]
 use core::time::Duration;
 
 #[cfg(all(unix, feature = "wayland"))]
@@ -39,9 +43,6 @@ mod x11;
     allow(dead_code, reason = "each backend uses its half of the xkb wrapper")
 )]
 mod xkb;
-
-#[cfg(all(unix, not(any(feature = "wayland", feature = "x11"))))]
-compile_error!("anvil-window on Unix needs the `wayland` or `x11` feature");
 
 pub struct Config {
     pub title: String,
@@ -240,10 +241,12 @@ impl core::fmt::Display for Error {
     }
 }
 
+#[cfg(any(windows, feature = "wayland", feature = "x11"))]
 pub struct Platform {
     inner: Backend,
 }
 
+#[cfg(any(windows, feature = "wayland", feature = "x11"))]
 enum Backend {
     #[cfg(all(unix, feature = "wayland"))]
     Wayland(wayland::Window),
@@ -253,6 +256,7 @@ enum Backend {
     Win32(win32::Window),
 }
 
+#[cfg(any(windows, feature = "wayland", feature = "x11"))]
 macro_rules! dispatch {
     ($self:ident, $w:ident => $body:expr) => {
         match &$self.inner {
@@ -276,6 +280,7 @@ macro_rules! dispatch {
     };
 }
 
+#[cfg(any(windows, feature = "wayland", feature = "x11"))]
 impl Platform {
     /// Opens the window. See the crate docs for the backend order.
     pub fn open(config: &Config) -> Result<Platform, Error> {

@@ -1,13 +1,13 @@
-use crate::{event::EventPattern, prelude::On, system::System};
+use crate::{
+    observer::{ObserverEvent, On},
+    system::System,
+};
 
 /// Trait for types that can be used as input to [`System`]s: `()` (no input) and [`On`] for observer systems.
 pub trait SystemInput: Sized {
-    /// The wrapper input type that is the first argument of a [`FunctionSystem`](crate::system::FunctionSystem).
     type Param<'i>: SystemInput;
-    /// The inner input type passed to [`System::run`].
     type Inner<'i>;
 
-    /// Converts the [`Inner`](SystemInput::Inner) input into the [`Param`](SystemInput::Param).
     fn wrap(this: Self::Inner<'_>) -> Self::Param<'_>;
 }
 
@@ -43,7 +43,6 @@ pub type SystemIn<'a, S> = <<S as System>::In as SystemInput>::Inner<'a>;
 
 /// A [`SystemInput`] constructible from the input of a [`System`].
 pub trait FromInput<In: SystemInput>: SystemInput {
-    /// Converts the inner representation of `In` into this type's.
     fn from_inner<'i>(inner: In::Inner<'i>) -> Self::Inner<'i>;
 }
 
@@ -54,10 +53,9 @@ impl<In: SystemInput> FromInput<In> for In {
     }
 }
 
-impl<E: EventPattern> SystemInput for On<'_, '_, E> {
-    // The shared lifetime is part of the safety story of the `&mut E::Trigger<'_>` cast in `observer_system_runner`.
-    type Param<'i> = On<'i, 'i, E>;
-    type Inner<'i> = On<'i, 'i, E>;
+impl<E: ObserverEvent> SystemInput for On<E> {
+    type Param<'i> = On<E>;
+    type Inner<'i> = On<E>;
 
     fn wrap(this: Self::Inner<'_>) -> Self::Param<'_> {
         this

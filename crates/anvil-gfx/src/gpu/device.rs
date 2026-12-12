@@ -13,11 +13,12 @@
 //! `VK_EXT_pageable_device_local_memory` (with their features); the allocator then gives every memory block a
 //! priority.
 //!
-//! The graveyard: dropping the last handle of a resource pushes its raw objects with the serial of the frame
-//! being recorded; [`Surface::begin_frame`] destroys what the slot's previous frame can no longer use.
+//! The graveyard: [`Device::destroy_buffer`] and its siblings push a resource's id with the serial of the frame being
+//! recorded (the next one submitted; [`Surface::end_frame`] closes it); [`Surface::begin_frame`] destroys what the
+//! slot's previous frame can no longer use.
 
+use alloc::boxed::Box;
 use alloc::string::String;
-use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::ffi::c_void;
 use core::ptr::null;
@@ -32,16 +33,15 @@ use super::bindless::Bindless;
 use super::conv;
 use super::frame::Surface;
 use super::loader::{AdapterKind, InitError, Instance};
-use super::memory::{Allocation, Allocator, MemoryStats, Owner, Place, Raw, Request};
-use super::resources::{Buffer, BufferInner, Texture, TextureInner};
-use super::types::{BufferDescriptor, BufferUsages, TextureDescriptor, TextureUsages};
+use super::memory::{Allocator, Owner, Place, Raw, Request};
+use super::resources::{
+    Buffer, BufferCold, BufferHot, NO_VIEW, RenderPipeline, Table, Texture, TextureCold,
+    TextureHot, ViewCold, ViewHot,
+};
+use super::types::{
+    BufferDescriptor, BufferUsages, Extent3d, TextureDescriptor, TextureFormat, TextureUsages,
+};
 use super::upload::Uploads;
-
-#[derive(Clone, Copy)]
-pub struct Limits {
-    pub max_buffer_size: u64,
-    pub max_texture_dimension_2d: u32,
-}
 
 /// Panics when a command that cannot fail short of device loss or memory exhaustion did.
 #[track_caller]
@@ -67,31 +67,40 @@ pub fn create(
         }
     };
     let names = instance.debug_utils;
-    let core = Arc::new(DeviceInner {
-        phys: opened.phys,
-        handle: opened.handle,
-        fns: opened.fns,
-        queue: opened.queue,
-        queue_family: opened.family,
-        limits: opened.limits,
-        #[cfg(feature = "gputime")]
-        timestamp_period: opened.timestamp_period,
-        #[cfg(feature = "gputime")]
-        timestamp_bits: opened.timestamp_bits,
-        bindless: Bindless::new(opened.handle, &opened.fns, opened.max_anisotropy),
-        allocator: Mutex::new(Allocator::new(opened.memory, opened.memory_priority)),
-        states: Mutex::new(TextureStates::default()),
-        graveyard: Mutex::new(Graveyard::default()),
-        names,
-        instance,
-    });
-    let queue = Arc::new(UploadQueue {
-        pending: Mutex::new(Uploads::default()),
-        dev: Arc::clone(&core),
-    });
-    let device = Device(core, queue);
-    let surface = Surface::new(device.clone(), surface)?;
-    Ok((device, surface))
+    // SAFETY: the box is reclaimed by `Device::destroy` (the surface's drop, or the failure below), once.
+    let core: &'static DeviceInner = unsafe {
+        &*Box::into_raw(Box::new(DeviceInner {
+            phys: opened.phys,
+            handle: opened.handle,
+            fns: opened.fns,
+            queue: opened.queue,
+            queue_family: opened.family,
+            #[cfg(feature = "gputime")]
+            timestamp_period: opened.timestamp_period,
+            #[cfg(feature = "gputime")]
+            timestamp_bits: opened.timestamp_bits,
+            bindless: Bindless::new(opened.handle, &opened.fns, opened.max_anisotropy),
+            allocator: Mutex::new(Allocator::new(opened.memory, opened.memory_priority)),
+            states: Mutex::new(TextureStates::default()),
+            graveyard: Mutex::new(Graveyard::new()),
+            pending: Mutex::new(Uploads::default()),
+            buffers: Table::new(),
+            textures: Table::new(),
+            views: Table::new(),
+            pipelines: Table::new(),
+            names,
+            instance,
+        }))
+    };
+    let device = Device(core);
+    match Surface::new(device, surface) {
+        Ok(surface) => Ok((device, surface)),
+        Err(e) => {
+            // SAFETY: the failed surface kept no copy of the device.
+            unsafe { device.destroy() };
+            Err(e)
+        }
+    }
 }
 
 struct Opened {
@@ -100,7 +109,6 @@ struct Opened {
     fns: vk::DeviceFns,
     queue: vk::Queue,
     family: u32,
-    limits: Limits,
     #[cfg(feature = "gputime")]
     timestamp_period: f32,
     #[cfg(feature = "gputime")]
@@ -228,10 +236,8 @@ fn open_device(
     // SAFETY: family 0..count was requested at creation.
     unsafe { (fns.get_device_queue)(handle, family, 0, &mut queue) };
 
-    let mut props13 = vk::PhysicalDeviceVulkan13Properties::default();
     let mut props = vk::PhysicalDeviceProperties2::default();
-    props.p_next = (&raw mut props13).cast();
-    // SAFETY: valid out pointers (`props13` chained into `props`).
+    // SAFETY: valid out pointer.
     unsafe { (instance.fns.get_physical_device_properties2)(phys, &mut props) };
     let l = &props.properties.limits;
     let mut memory = vk::PhysicalDeviceMemoryProperties::default();
@@ -243,10 +249,6 @@ fn open_device(
         fns,
         queue,
         family,
-        limits: Limits {
-            max_buffer_size: props13.max_buffer_size,
-            max_texture_dimension_2d: l.max_image_dimension2_d,
-        },
         #[cfg(feature = "gputime")]
         timestamp_period: l.timestamp_period,
         #[cfg(feature = "gputime")]
@@ -260,23 +262,19 @@ fn open_device(
     })
 }
 
-/// The logical device: cheap to clone, shared by every resource it created.
-#[derive(Clone)]
-pub struct Device(pub(super) Arc<DeviceInner>, pub(super) Arc<UploadQueue>);
+/// The one logical device of the process. `Copy`: every copy names the same device, which [`Surface`] destroys
+/// when it is dropped (with every resource still on it); no copy may be used after that.
+#[derive(Clone, Copy)]
+pub struct Device(pub(super) &'static DeviceInner);
 
-/// The writes queued since the last frame. Beside the core, not inside it: queued copies own resources, and
-/// resources own the core, so a queue inside the core would keep itself alive.
-pub(super) struct UploadQueue {
-    pub(super) pending: Mutex<Uploads>,
-    dev: Arc<DeviceInner>,
-}
-
-impl Drop for UploadQueue {
-    fn drop(&mut self) {
-        // Writes that never reached a frame are discarded; the staging goes through the graveyard.
-        let up = self.pending.get_mut();
-        up.clear();
-        up.staging.release(&self.dev);
+impl Device {
+    /// Destroys the device and everything left on it.
+    ///
+    /// # Safety
+    /// Nothing may use the device, or a handle made by it, afterwards.
+    pub(super) unsafe fn destroy(self) {
+        // SAFETY: `create` boxed the device; this is its only reclaim.
+        drop(unsafe { Box::from_raw(self.0 as *const DeviceInner as *mut DeviceInner) });
     }
 }
 
@@ -286,7 +284,6 @@ pub(super) struct DeviceInner {
     pub(super) fns: vk::DeviceFns,
     pub(super) queue: vk::Queue,
     pub(super) queue_family: u32,
-    pub(super) limits: Limits,
     #[cfg(feature = "gputime")]
     pub(super) timestamp_period: f32,
     #[cfg(feature = "gputime")]
@@ -295,6 +292,13 @@ pub(super) struct DeviceInner {
     pub(super) allocator: Mutex<Allocator>,
     pub(super) states: Mutex<TextureStates>,
     pub(super) graveyard: Mutex<Graveyard>,
+    /// The writes queued since the last frame ([`Surface::end_frame`] swaps them into the frame's slot).
+    pub(super) pending: Mutex<Uploads>,
+    pub(super) buffers: Table<BufferHot, BufferCold>,
+    /// Row ids are the texture-state tracker's ids.
+    pub(super) textures: Table<TextureHot, TextureCold>,
+    pub(super) views: Table<ViewHot, ViewCold>,
+    pub(super) pipelines: Table<vk::Pipeline>,
     /// Labels become `VK_EXT_debug_utils` object names.
     pub(super) names: bool,
     /// Declared last: dropped after the device is destroyed.
@@ -302,29 +306,28 @@ pub(super) struct DeviceInner {
 }
 
 pub(super) enum Dead {
-    Buffer {
-        buffer: vk::Buffer,
-        alloc: Allocation,
-    },
-    Image {
-        image: vk::Image,
-        alloc: Allocation,
-        state: u32,
-    },
-    ImageView(vk::ImageView),
-    Slot {
-        binding: u32,
-        slot: u32,
-    },
-    Pipeline(vk::Pipeline),
+    Buffer(Buffer),
+    /// With its views.
+    Texture(Texture),
+    Pipeline(RenderPipeline),
 }
 
-#[derive(Default)]
 pub(super) struct Graveyard {
+    /// The serial of the frame being recorded (the next one submitted), from 1.
     serial: u64,
     /// Oldest first (a push takes the current serial, which never decreases).
     items: Vec<(u64, Dead)>,
     scratch: Vec<Dead>,
+}
+
+impl Graveyard {
+    const fn new() -> Self {
+        Self {
+            serial: 1,
+            items: Vec::new(),
+            scratch: Vec::new(),
+        }
+    }
 }
 
 impl DeviceInner {
@@ -335,25 +338,25 @@ impl DeviceInner {
         }
     }
 
-    /// Queues `dead` for destruction once the frame being recorded (and every earlier one) completed.
+    /// Queues `dead` for destruction once the frame being recorded (and every earlier one) completed. A write
+    /// queued for the frame that names the resource is covered: that frame is the one being recorded.
     pub(super) fn bury(&self, dead: Dead) {
         let mut g = self.graveyard.lock();
         let serial = g.serial;
         g.items.push((serial, dead));
     }
 
-    pub(super) fn next_serial(&self) -> u64 {
+    /// Closes the frame being recorded: its serial, which the next [`Self::bury`] no longer takes.
+    pub(super) fn submit_serial(&self) -> u64 {
         let mut g = self.graveyard.lock();
+        let serial = g.serial;
         g.serial += 1;
-        g.serial
+        serial
     }
 
-    pub(super) fn serial(&self) -> u64 {
-        self.graveyard.lock().serial
-    }
-
-    pub(super) fn graveyard_len(&self) -> usize {
-        self.graveyard.lock().items.len()
+    /// The serial of the last submitted frame.
+    pub(super) fn submitted(&self) -> u64 {
+        self.graveyard.lock().serial - 1
     }
 
     /// Destroys everything buried with a serial up to `upto` (the frames up to it completed).
@@ -378,27 +381,52 @@ impl DeviceInner {
     }
 
     fn destroy(&self, dead: Dead) {
-        let (dev, fns) = (self.handle, &self.fns);
-        // SAFETY: every object is unused by the GPU (the caller drained its serial) and destroyed once.
-        unsafe {
-            match dead {
-                Dead::Buffer { buffer, alloc } => {
-                    (fns.destroy_buffer)(dev, buffer, null());
-                    self.allocator.lock().free(&self.raw(), &alloc);
-                }
-                Dead::Image {
-                    image,
-                    alloc,
-                    state,
-                } => {
-                    (fns.destroy_image)(dev, image, null());
-                    self.allocator.lock().free(&self.raw(), &alloc);
-                    self.states.lock().free(state);
-                }
-                Dead::ImageView(v) => (fns.destroy_image_view)(dev, v, null()),
-                Dead::Slot { binding, slot } => self.bindless.release(binding, slot),
-                Dead::Pipeline(p) => (fns.destroy_pipeline)(dev, p, null()),
+        match dead {
+            Dead::Buffer(b) => {
+                let raw = self.buffers.hot(b.0).raw;
+                let alloc = self.buffers.cold(b.0).alloc;
+                self.buffers.release(b.0, BufferHot::dead());
+                // SAFETY: unused by the GPU (the caller drained its serial) and destroyed once.
+                unsafe { (self.fns.destroy_buffer)(self.handle, raw, null()) };
+                self.allocator.lock().free(&self.raw(), &alloc);
             }
+            Dead::Texture(t) => self.destroy_texture(t),
+            Dead::Pipeline(p) => {
+                let raw = *self.pipelines.hot(p.0);
+                self.pipelines.release(p.0, vk::Pipeline::NULL);
+                // SAFETY: as above.
+                unsafe { (self.fns.destroy_pipeline)(self.handle, raw, null()) };
+            }
+        }
+    }
+
+    /// Destroys the texture's views (their bindless slots return to the free lists), its tracker row and, unless
+    /// the swapchain owns the image, the image. The GPU is done with all of it.
+    pub(super) fn destroy_texture(&self, t: Texture) {
+        let (dev, fns) = (self.handle, &self.fns);
+        let cold = self.textures.cold(t.0);
+        let alloc = cold.alloc;
+        let mut view = cold.first_view();
+        while view != NO_VIEW {
+            let hot = self.views.hot(view);
+            let (raw, index) = (hot.raw, hot.index);
+            let cold = self.views.cold(view);
+            let (binding, next) = (cold.binding, cold.next);
+            // SAFETY: the GPU is done with the view, which is destroyed once.
+            unsafe { (fns.destroy_image_view)(dev, raw, null()) };
+            if index != u32::MAX {
+                self.bindless.release(binding, index);
+            }
+            self.views.release(view, ViewHot::dead());
+            view = next;
+        }
+        let raw = self.textures.hot(t.0).raw;
+        self.textures.release(t.0, TextureHot::dead());
+        self.states.lock().free(t.0);
+        if let Some(alloc) = alloc {
+            // SAFETY: as above.
+            unsafe { (fns.destroy_image)(dev, raw, null()) };
+            self.allocator.lock().free(&self.raw(), &alloc);
         }
     }
 
@@ -419,20 +447,23 @@ impl DeviceInner {
         unsafe { set(self.handle, &info) };
     }
 
-    pub(super) fn buffer_address(&self, buffer: vk::Buffer) -> u64 {
+    fn address_of(&self, buffer: vk::Buffer) -> u64 {
         let mut info = vk::BufferDeviceAddressInfo::default();
         info.buffer = buffer;
         // SAFETY: valid info; the buffer has device-address memory.
         unsafe { (self.fns.get_buffer_device_address)(self.handle, &info) }
     }
 
-    pub(super) fn create_raw_buffer(
+    /// A buffer of `size` bytes. `flags` is what [`Device::buffer_mapped`] reports of it (`MAP_READ`).
+    pub(super) fn new_buffer(
         &self,
         size: u64,
         usage: vk::BufferUsageFlags,
+        flags: BufferUsages,
         place: Place,
         force_dedicated: bool,
-    ) -> (vk::Buffer, Allocation) {
+        label: Option<&str>,
+    ) -> Buffer {
         let mut info = vk::BufferCreateInfo::default();
         info.size = size.max(4);
         info.usage = usage | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS;
@@ -474,15 +505,73 @@ impl DeviceInner {
             unsafe { (self.fns.bind_buffer_memory)(self.handle, raw, alloc.memory, alloc.offset) },
             "vkBindBufferMemory",
         );
-        (raw, alloc)
+        self.name(vk::ObjectType::BUFFER, raw.0, label);
+        let address = self.address_of(raw);
+        Buffer(self.buffers.insert(
+            BufferHot { raw, address },
+            BufferCold {
+                size,
+                usage: flags,
+                alloc,
+            },
+        ))
+    }
+
+    /// A swapchain image as a tracked texture (the swapchain owns the image; destroying the texture destroys only
+    /// its views).
+    pub(super) fn add_swap_image(
+        &self,
+        image: vk::Image,
+        extent: vk::Extent2D,
+        format: TextureFormat,
+        usage: TextureUsages,
+    ) -> Texture {
+        let id = self.textures.insert(
+            TextureHot {
+                raw: image,
+                size: Extent3d {
+                    width: extent.width,
+                    height: extent.height,
+                    depth_or_array_layers: 1,
+                },
+                mips: 1,
+                format,
+                uploaded: false,
+                written: AtomicBool::new(false),
+            },
+            TextureCold::new(None, usage),
+        );
+        self.states.lock().init(id, 1, 1, false, Use::Undefined);
+        Texture(id)
     }
 }
 
 impl Drop for DeviceInner {
     fn drop(&mut self) {
-        // SAFETY: the last handle is gone; nothing runs on the device any more.
+        // SAFETY: the surface (the owner) is gone; nothing runs on the device any more.
         unsafe { (self.fns.device_wait_idle)(self.handle) };
+        // Writes that never reached a frame are discarded; their staging goes through the graveyard.
+        let mut pending = core::mem::take(self.pending.get_mut());
+        pending.clear();
+        pending.release(self);
+        drop(pending);
         self.drain(u64::MAX);
+        // What the game never destroyed.
+        for id in 0..self.pipelines.len() {
+            if *self.pipelines.hot(id) != vk::Pipeline::NULL {
+                self.destroy(Dead::Pipeline(RenderPipeline(id)));
+            }
+        }
+        for id in 0..self.textures.len() {
+            if self.textures.hot(id).raw != vk::Image::NULL {
+                self.destroy(Dead::Texture(Texture(id)));
+            }
+        }
+        for id in 0..self.buffers.len() {
+            if self.buffers.hot(id).raw != vk::Buffer::NULL {
+                self.destroy(Dead::Buffer(Buffer(id)));
+            }
+        }
         let (dev, fns) = (self.handle, self.fns);
         let raw = Raw {
             device: dev,
@@ -507,10 +596,6 @@ pub(super) enum Init {
 }
 
 impl Device {
-    pub fn limits(&self) -> Limits {
-        self.0.limits
-    }
-
     #[cfg(feature = "gputime")]
     pub fn timestamp_period(&self) -> f32 {
         self.0.timestamp_period
@@ -521,26 +606,18 @@ impl Device {
         self.0.timestamp_bits != 0
     }
 
-    pub fn memory_stats(&self) -> MemoryStats {
-        self.0.allocator.lock().stats()
-    }
-
-    pub fn graveyard_len(&self) -> usize {
-        self.0.graveyard_len()
-    }
-
-    /// Waits until the GPU is idle and destroys everything in the graveyard. Call it between frames (not between
-    /// [`Surface::begin_frame`] and [`Surface::end_frame`]).
+    /// Waits until the GPU is idle and destroys everything in the graveyard that the submitted frames used.
+    /// Call it between frames (not between [`Surface::begin_frame`] and [`Surface::end_frame`]).
     pub fn wait_idle(&self) {
         // SAFETY: valid device.
         check(
             unsafe { (self.0.fns.device_wait_idle)(self.0.handle) },
             "vkDeviceWaitIdle",
         );
-        self.0.drain(self.0.serial());
+        self.0.drain(self.0.submitted());
     }
 
-    /// A device-local buffer (`MAP_READ`: host-visible and persistently mapped, see [`Buffer::mapped`]).
+    /// A device-local buffer (`MAP_READ`: host-visible and persistently mapped, see [`Self::buffer_mapped`]).
     pub fn create_buffer(&self, desc: &BufferDescriptor<'_>) -> Buffer {
         let readback = desc.usage.contains(BufferUsages::MAP_READ);
         let mut usage = conv::buffer_usage(desc.usage);
@@ -552,17 +629,8 @@ impl Device {
         } else {
             Place::Device
         };
-        let (raw, alloc) = self.0.create_raw_buffer(desc.size, usage, place, false);
-        self.0.name(vk::ObjectType::BUFFER, raw.0, desc.label);
-        let address = self.0.buffer_address(raw);
-        Buffer(Arc::new(BufferInner {
-            dev: Arc::clone(&self.0),
-            raw,
-            alloc,
-            size: desc.size,
-            usage: desc.usage,
-            address,
-        }))
+        self.0
+            .new_buffer(desc.size, usage, desc.usage, place, false, desc.label)
     }
 
     /// A 2D texture (array; cube-compatible when it has 6+ square layers). Its contents start as zeros (colour 0,
@@ -581,7 +649,7 @@ impl Device {
     /// `init`: how the contents start (see [`Init`]).
     pub(super) fn create_texture_impl(&self, desc: &TextureDescriptor<'_>, init: Init) -> Texture {
         let uploaded = init == Init::Uploaded;
-        let d = &*self.0;
+        let d = self.0;
         let (w, h, layers) = (
             desc.size.width,
             desc.size.height,
@@ -660,29 +728,30 @@ impl Device {
             Init::Uploaded => Use::Sampled,
             Init::Undefined => Use::Undefined,
         };
-        let state = d.states.lock().alloc(
+        let id = d.textures.insert(
+            TextureHot {
+                raw,
+                size: desc.size,
+                mips: desc.mip_level_count,
+                format: desc.format,
+                uploaded,
+                written: AtomicBool::new(false),
+            },
+            TextureCold::new(Some(alloc), desc.usage),
+        );
+        d.states.lock().init(
+            id,
             layers,
             desc.mip_level_count,
             desc.format.is_depth(),
             initial,
         );
-        let texture = Texture(Arc::new(TextureInner {
-            dev: Arc::clone(&self.0),
-            raw,
-            alloc: Some(alloc),
-            state,
-            size: desc.size,
-            mip_level_count: desc.mip_level_count,
-            format: desc.format,
-            usage: desc.usage,
-            uploaded,
-            written: AtomicBool::new(false),
-        }));
+        let texture = Texture(id);
         // A zeroed render target: the upload path clears it before the frame's commands and the tracker holds it as
         // a copy destination. An uploaded texture is written by the upload path instead; an undefined one is not
         // touched until its first use.
         if init == Init::Zeroed {
-            self.1.pending.lock().push_clear(d, &texture);
+            d.pending.lock().push_clear(d, texture);
         }
         texture
     }

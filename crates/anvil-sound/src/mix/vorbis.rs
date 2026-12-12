@@ -1,21 +1,20 @@
 //! Ogg Vorbis voices: one producer thread per bus decodes every Vorbis voice into a bounded stereo ring that the
-//! mixer drains ([`VorbisSrc`]), so the audio callback never decodes, locks, allocates or waits on a decoder.
+//! mixer drains (`QueuedSrc`), so the audio callback never decodes, locks, allocates or waits on a decoder.
 //!
 //! The control side ([`start`]) hands a decoder to the thread and waits for a prefill; the thread round-robins its
 //! jobs in small quanta, parking (the control side unparks it for a new job or shutdown) when no ring needs
 //! frames. A looped clip is rewound by the thread at its clean end, so a seam costs nothing on the mixer.
-use super::{QueuedSrc, Ramp};
 use crate::decode::Decoder;
-use crate::ring::{Rx, Tx, channel};
-use alloc::sync::Arc;
+use crate::stream::{self, Consumer, PREFILL_FAILED, PREFILL_READY, Producer};
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 use anvil_platform::sync::{Mutex, Parker};
 use anvil_platform::thread::{self, JoinHandle};
-use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, Ordering};
 use core::time::Duration;
 
 /// Frames of one voice's ring.
-const RING_FRAMES: usize = 32_768;
+const RING_FRAMES: usize = stream::FRAMES;
 /// Queued frames at which a voice may start (about 0.34 s).
 const PREFILL_FRAMES: usize = 16_384;
 /// A ring at or above this occupancy is not decoded into.
@@ -27,13 +26,10 @@ const MAX_SLEEP: Duration = Duration::from_millis(32);
 /// Frames decoded for one voice per visit.
 const QUANTUM: usize = 1_024;
 
-const PENDING: u8 = 0;
-const READY: u8 = 1;
-const FAILED: u8 = 2;
-
-/// The decode thread of a bus and its job inbox.
+/// The decode thread of a bus and its job inbox. The shared state is leaked once per worker: the thread and the
+/// handle both reach it as `&'static`.
 pub(super) struct Worker {
-    shared: Arc<WorkerShared>,
+    shared: &'static WorkerShared,
     thread: Option<JoinHandle>,
 }
 
@@ -43,32 +39,11 @@ struct WorkerShared {
     stop: AtomicBool,
 }
 
-/// What a voice's ring consumer and its job tell each other.
-pub(super) struct StreamState {
-    /// The job wrote its last frame (Release, after that write).
-    pub(super) eof: AtomicBool,
-    /// The voice was dropped: the job goes away.
-    pub(super) cancelled: AtomicBool,
-}
-
-/// The start-up handshake: the thread publishes whether the voice may start.
-struct Prefill {
-    result: AtomicU8,
-    wake: Parker,
-}
-
-impl Prefill {
-    fn publish(&self, result: u8) {
-        self.result.store(result, Ordering::Release);
-        self.wake.unpark();
-    }
-}
-
 struct Job {
     dec: Decoder,
-    tx: Tx<[f32; 2]>,
-    state: Arc<StreamState>,
-    prefill: Option<Arc<Prefill>>,
+    tx: Producer,
+    /// The start-up result is still owed to the thread waiting in [`start`].
+    prefill: bool,
     looped: bool,
     /// Wall time per source frame at the voice's playback speed.
     seconds_per_frame: f64,
@@ -78,16 +53,12 @@ struct Job {
 
 impl Worker {
     pub(super) fn new() -> Option<Worker> {
-        let shared = Arc::new(WorkerShared {
+        let shared: &'static WorkerShared = Box::leak(Box::new(WorkerShared {
             pending: Mutex::new(Vec::new()),
             wake: Parker::new(),
             stop: AtomicBool::new(false),
-        });
-        let thread = thread::spawn("anvil-audio-decode", {
-            let shared = shared.clone();
-            move || run(&shared)
-        })
-        .ok()?;
+        }));
+        let thread = thread::spawn("anvil-audio-decode", move || run(shared)).ok()?;
         Some(Worker {
             shared,
             thread: Some(thread),
@@ -111,40 +82,31 @@ impl Drop for Worker {
 }
 
 /// Starts decoding `dec` on the worker (created on first use) and waits for its prefill: the ring's consumer end
-/// and the shared state once the voice may play, `None` for a clip without frames or when no thread can start.
+/// once the voice may play, `None` for a clip without frames or when no thread or stream can start.
 pub(super) fn start(
     worker: &mut Option<Worker>,
     dec: Decoder,
     looped: bool,
     step: f64,
-) -> Option<(Rx<[f32; 2]>, Arc<StreamState>)> {
+) -> Option<Consumer> {
     if worker.is_none() {
         *worker = Some(Worker::new()?);
     }
     let worker = worker.as_ref()?;
-    let (tx, rx) = channel(RING_FRAMES);
-    let state = Arc::new(StreamState {
-        eof: AtomicBool::new(false),
-        cancelled: AtomicBool::new(false),
-    });
-    let prefill = Arc::new(Prefill {
-        result: AtomicU8::new(PENDING),
-        wake: Parker::new(),
-    });
+    let (tx, rx) = stream::open(RING_FRAMES, 0)?;
     worker.submit(Job {
         dec,
         tx,
-        state: state.clone(),
-        prefill: Some(prefill.clone()),
+        prefill: true,
         looped,
         seconds_per_frame: 1.0 / (f64::from(super::OUT_HZ) * step),
         frames_this_pass: 0,
     });
     loop {
-        match prefill.result.load(Ordering::Acquire) {
-            READY => return Some((rx, state)),
-            FAILED => return None,
-            _ => prefill.wake.park(),
+        match rx.prefill() {
+            PREFILL_READY => return Some(rx),
+            PREFILL_FAILED => return None,
+            _ => rx.wait_prefill(),
         }
     }
 }
@@ -190,18 +152,18 @@ fn run(shared: &WorkerShared) {
     }
     active.append(&mut shared.pending.lock());
     for job in active {
-        job.state.eof.store(true, Ordering::Release);
-        if let Some(p) = &job.prefill {
-            p.publish(FAILED);
+        job.tx.close();
+        if job.prefill {
+            job.tx.publish(PREFILL_FAILED);
         }
     }
 }
 
 /// Decodes up to one quantum of `job` into its ring.
 fn visit(job: &mut Job, scratch: &mut [f32; 2 * QUANTUM]) -> Visit {
-    if job.state.cancelled.load(Ordering::Acquire) {
-        if let Some(p) = &job.prefill {
-            p.publish(FAILED);
+    if job.tx.cancelled() {
+        if job.prefill {
+            job.tx.publish(PREFILL_FAILED);
         }
         return Visit::Done;
     }
@@ -231,34 +193,17 @@ fn visit(job: &mut Job, scratch: &mut [f32; 2 * QUANTUM]) -> Visit {
     let pushed = job.tx.push_stereo(&scratch[..2 * n]);
     debug_assert_eq!(pushed, n, "the quantum was capped by the free frames");
     let queued = RING_FRAMES - job.tx.free_frames();
-    if let Some(p) = &job.prefill
-        && (queued >= PREFILL_FRAMES || ended)
-    {
-        p.publish(if queued > 0 { READY } else { FAILED });
-        job.prefill = None;
+    if job.prefill && (queued >= PREFILL_FRAMES || ended) {
+        job.tx.publish(if queued > 0 {
+            PREFILL_READY
+        } else {
+            PREFILL_FAILED
+        });
+        job.prefill = false;
     }
     if ended {
-        job.state.eof.store(true, Ordering::Release);
+        job.tx.close();
         return Visit::Done;
     }
     Visit::Worked
-}
-
-/// A Vorbis voice's mixer end: the ring's frames staged and interpolated; dropping it cancels the job.
-pub(super) struct VorbisSrc {
-    pub(super) q: QueuedSrc,
-    pub(super) state: Arc<StreamState>,
-}
-
-impl VorbisSrc {
-    pub(super) fn mix(&mut self, step: f64, out: &mut [f32], ramp: Ramp) -> bool {
-        let eof = self.state.eof.load(Ordering::Acquire);
-        self.q.mix(eof, step, out, ramp).0
-    }
-}
-
-impl Drop for VorbisSrc {
-    fn drop(&mut self) {
-        self.state.cancelled.store(true, Ordering::Release);
-    }
 }

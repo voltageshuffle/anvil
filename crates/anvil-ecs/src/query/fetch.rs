@@ -13,8 +13,6 @@ use core::{cell::UnsafeCell, marker::PhantomData};
 use variadics_please::all_tuples;
 
 /// Types that can be fetched from a [`World`] using a [`Query`]: `&T`, `&mut T`, [`Entity`], [`Option`], [`Has`]
-/// and tuples of these.
-///
 /// # Safety
 ///
 /// Component access of `Self::ReadOnly` must be a subset of `Self`
@@ -25,17 +23,13 @@ use variadics_please::all_tuples;
     note = "if `{Self}` is a component type, try using `&{Self}` or `&mut {Self}`"
 )]
 pub unsafe trait QueryData: WorldQuery {
-    /// The read-only variant of this [`QueryData`].
     type ReadOnly: ReadOnlyQueryData<State = <Self as WorldQuery>::State>;
 
-    /// The item retrieved by the query for each entity.
     type Item<'w>;
 
-    /// Subtyping for the query items.
     fn shrink<'wlong: 'wshort, 'wshort>(item: Self::Item<'wlong>) -> Self::Item<'wshort>;
 
     /// Fetches the item for `entity` in the current [`Table`] or [`Archetype`], or `None` if it does not match.
-    ///
     /// # Safety
     ///
     /// - Must be called after [`WorldQuery::set_table`] / [`WorldQuery::set_archetype`], with an `entity` and
@@ -51,20 +45,15 @@ pub unsafe trait QueryData: WorldQuery {
 }
 
 /// A [`QueryData`] that is read only.
-///
 /// # Safety
 ///
 /// This must only be implemented for read-only [`QueryData`]'s.
 pub unsafe trait ReadOnlyQueryData: QueryData<ReadOnly = Self> {}
 
-/// The item type returned when a [`WorldQuery`] is iterated over
 pub type QueryItem<'w, Q> = <Q as QueryData>::Item<'w>;
-/// The read-only variant of the item type returned when a [`QueryData`] is iterated over immutably
 pub type ROQueryItem<'w, D> = QueryItem<'w, <D as QueryData>::ReadOnly>;
 
-// SAFETY:
-// `update_component_access` does nothing.
-// This is sound because `fetch` does not access components.
+// SAFETY: `update_component_access` does nothing. This is sound because `fetch` does not access components.
 unsafe impl WorldQuery for Entity {
     type Fetch<'w> = ();
     type State = ();
@@ -134,13 +123,8 @@ unsafe impl ReadOnlyQueryData for Entity {}
 
 /// The [`WorldQuery::Fetch`] type for `& T`.
 pub struct ReadFetch<'w, T: Component> {
-    components: StorageSwitch<
-        T,
-        // T::STORAGE_TYPE = StorageType::Table
-        Option<ThinSlicePtr<'w, UnsafeCell<T>>>,
-        // T::STORAGE_TYPE = StorageType::SparseSet
-        Option<&'w ComponentSparseSet>,
-    >,
+    components:
+        StorageSwitch<T, Option<ThinSlicePtr<'w, UnsafeCell<T>>>, Option<&'w ComponentSparseSet>>,
 }
 
 impl<T: Component> Clone for ReadFetch<'_, T> {
@@ -151,11 +135,7 @@ impl<T: Component> Clone for ReadFetch<'_, T> {
 
 impl<T: Component> Copy for ReadFetch<'_, T> {}
 
-// SAFETY:
-// `fetch` accesses a single component in a readonly way.
-// This is sound because `update_component_access` adds read access for that component and panic when appropriate.
-// `update_component_access` adds a `With` filter for a component.
-// This is sound because `matches_component_set` returns whether the set contains that component.
+// SAFETY: `fetch` accesses a single component in a readonly way. This is sound because `update_component_access` adds read access for that component and panic when appropriate. `update_component_access` adds a `With` filter for a component. This is sound because `matches_component_set` returns whether the set contains that component.
 unsafe impl<T: Component> WorldQuery for &T {
     type Fetch<'w> = ReadFetch<'w, T>;
     type State = ComponentId;
@@ -171,10 +151,7 @@ unsafe impl<T: Component> WorldQuery for &T {
             components: StorageSwitch::new(
                 || None,
                 || {
-                    // SAFETY: The underlying type associated with `component_id` is `T`,
-                    // which we are allowed to access since we registered it in `update_component_access`.
-                    // Note that we do not actually access any components in this function, we just get a shared
-                    // reference to the sparse set, which is used to access the components in `Self::fetch`.
+                    // SAFETY: The underlying type associated with `component_id` is `T`.
                     unsafe { world.storages().sparse_sets.get(component_id) }
                 },
             ),
@@ -285,15 +262,12 @@ unsafe impl<T: Component> ReadOnlyQueryData for &T {}
 pub struct RefFetch<'w, T: Component> {
     components: StorageSwitch<
         T,
-        // T::STORAGE_TYPE = StorageType::Table
         Option<(
             ThinSlicePtr<'w, UnsafeCell<T>>,
             ThinSlicePtr<'w, UnsafeCell<Tick>>,
             ThinSlicePtr<'w, UnsafeCell<Tick>>,
             Option<&'w AtomicTick>,
         )>,
-        // T::STORAGE_TYPE = StorageType::SparseSet
-        // Can be `None` when the component has never been inserted
         Option<&'w ComponentSparseSet>,
     >,
     last_run: Tick,
@@ -308,11 +282,7 @@ impl<T: Component> Clone for RefFetch<'_, T> {
 
 impl<T: Component> Copy for RefFetch<'_, T> {}
 
-// SAFETY:
-// `fetch` accesses a single component in a readonly way.
-// This is sound because `update_component_access` adds read access for that component and panic when appropriate.
-// `update_component_access` adds a `With` filter for a component.
-// This is sound because `matches_component_set` returns whether the set contains that component.
+// SAFETY: `fetch` accesses a single component in a readonly way. This is sound because `update_component_access` adds read access for that component and panic when appropriate. `update_component_access` adds a `With` filter for a component. This is sound because `matches_component_set` returns whether the set contains that component.
 unsafe impl<'__w, T: Component> WorldQuery for Ref<'__w, T> {
     type Fetch<'w> = RefFetch<'w, T>;
     type State = ComponentId;
@@ -328,10 +298,7 @@ unsafe impl<'__w, T: Component> WorldQuery for Ref<'__w, T> {
             components: StorageSwitch::new(
                 || None,
                 || {
-                    // SAFETY: The underlying type associated with `component_id` is `T`,
-                    // which we are allowed to access since we registered it in `update_component_access`.
-                    // Note that we do not actually access any components in this function, we just get a shared
-                    // reference to the sparse set, which is used to access the components in `Self::fetch`.
+                    // SAFETY: The underlying type associated with `component_id` is `T`.
                     unsafe { world.storages().sparse_sets.get(component_id) }
                 },
             ),
@@ -472,15 +439,12 @@ unsafe impl<'__w, T: Component> ReadOnlyQueryData for Ref<'__w, T> {}
 pub struct WriteFetch<'w, T: Component> {
     components: StorageSwitch<
         T,
-        // T::STORAGE_TYPE = StorageType::Table
         Option<(
             ThinSlicePtr<'w, UnsafeCell<T>>,
             ThinSlicePtr<'w, UnsafeCell<Tick>>,
             ThinSlicePtr<'w, UnsafeCell<Tick>>,
             Option<&'w AtomicTick>,
         )>,
-        // T::STORAGE_TYPE = StorageType::SparseSet
-        // Can be `None` when the component has never been inserted
         Option<&'w ComponentSparseSet>,
     >,
     last_run: Tick,
@@ -495,11 +459,7 @@ impl<T: Component> Clone for WriteFetch<'_, T> {
 
 impl<T: Component> Copy for WriteFetch<'_, T> {}
 
-// SAFETY:
-// `fetch` accesses a single component mutably.
-// This is sound because `update_component_access` adds write access for that component and panic when appropriate.
-// `update_component_access` adds a `With` filter for a component.
-// This is sound because `matches_component_set` returns whether the set contains that component.
+// SAFETY: `fetch` accesses a single component mutably. This is sound because `update_component_access` adds write access for that component and panic when appropriate. `update_component_access` adds a `With` filter for a component. This is sound because `matches_component_set` returns whether the set contains that component.
 unsafe impl<'__w, T: Component> WorldQuery for &'__w mut T {
     type Fetch<'w> = WriteFetch<'w, T>;
     type State = ComponentId;
@@ -515,10 +475,7 @@ unsafe impl<'__w, T: Component> WorldQuery for &'__w mut T {
             components: StorageSwitch::new(
                 || None,
                 || {
-                    // SAFETY: The underlying type associated with `component_id` is `T`,
-                    // which we are allowed to access since we registered it in `update_component_access`.
-                    // Note that we do not actually access any components in this function, we just get a shared
-                    // reference to the sparse set, which is used to access the components in `Self::fetch`.
+                    // SAFETY: The underlying type associated with `component_id` is `T`.
                     unsafe { world.storages().sparse_sets.get(component_id) }
                 },
             ),
@@ -619,7 +576,6 @@ unsafe impl<'__w, T: Component<Mutability = Mutable>> QueryData for &'__w mut T 
                 let added = unsafe { added_ticks.get_unchecked(table_row.index()) };
                 // SAFETY: The caller ensures `table_row` is in range.
                 let changed = unsafe { changed_ticks.get_unchecked(table_row.index()) };
-                // Make it statically known whether the atomic tick is present or not.
                 let summary_tick = if T::HAS_SUMMARY_TICK {
                     // SAFETY: Summary tick presence always matches `T::HAS_SUMMARY_TICK`.
                     Some(unsafe { summary_tick.debug_checked_unwrap() })
@@ -660,7 +616,6 @@ unsafe impl<'__w, T: Component<Mutability = Mutable>> QueryData for &'__w mut T 
     }
 }
 
-/// `Mut<T>` in a query behaves like `&mut T` (and becomes a [`Ref<T>`] when read-only).
 //
 // SAFETY: forwards to `&mut T`, which accesses a single component mutably and registers that access.
 unsafe impl<'__w, T: Component> WorldQuery for Mut<'__w, T> {
@@ -754,10 +709,7 @@ impl<T: WorldQuery> Clone for OptionFetch<'_, T> {
     }
 }
 
-// SAFETY:
-// `fetch` might access any components that `T` accesses.
-// This is sound because `update_component_access` adds the same accesses as `T`.
-// Filters are unchanged.
+// SAFETY: `fetch` might access any components that `T` accesses. This is sound because `update_component_access` adds the same accesses as `T`. Filters are unchanged.
 unsafe impl<T: WorldQuery> WorldQuery for Option<T> {
     type Fetch<'w> = OptionFetch<'w, T>;
     type State = T::State;
@@ -810,15 +762,6 @@ unsafe impl<T: WorldQuery> WorldQuery for Option<T> {
     }
 
     fn update_component_access(state: &T::State, access: &mut FilteredAccess) {
-        // FilteredAccess::add_[write,read] adds the component to the `with` filter.
-        // Those methods are called on `access` in `T::update_component_access`.
-        // But in `Option<T>`, we specifically don't filter on `T`,
-        // since `(Option<T>, &OtherComponent)` should be a valid item, even
-        // if `Option<T>` is `None`.
-        //
-        // We pass a clone of the `FilteredAccess` to `T`, and only update the `Access`
-        // using `extend_access` so that we can apply `T`'s component_access
-        // without updating the `with` filters of `access`.
         let mut intermediate = access.clone();
         T::update_component_access(state, &mut intermediate);
         access.extend_access(&intermediate);
@@ -866,8 +809,6 @@ unsafe impl<T: QueryData> QueryData for Option<T> {
 unsafe impl<T: ReadOnlyQueryData> ReadOnlyQueryData for Option<T> {}
 
 /// Returns whether the entity has the component `T`, without caring about its value.
-///
-/// `Query<Has<T>>` matches all spawned entities, but `get` still returns `Err` for a non-existent entity.
 pub struct Has<T>(PhantomData<T>);
 
 impl<T> core::fmt::Debug for Has<T> {
@@ -876,9 +817,7 @@ impl<T> core::fmt::Debug for Has<T> {
     }
 }
 
-// SAFETY:
-// `update_component_access` does nothing.
-// This is sound because `fetch` does not access components.
+// SAFETY: `update_component_access` does nothing. This is sound because `fetch` does not access components.
 unsafe impl<T: Component> WorldQuery for Has<T> {
     type Fetch<'w> = bool;
     type State = ComponentId;
@@ -931,7 +870,6 @@ unsafe impl<T: Component> WorldQuery for Has<T> {
         _state: &Self::State,
         _set_contains_id: &impl Fn(ComponentId) -> bool,
     ) -> bool {
-        // `Has<T>` always matches
         true
     }
 }
@@ -1009,19 +947,13 @@ macro_rules! impl_tuple_query_data {
 }
 all_tuples!(impl_tuple_query_data, 0, 15, F, i, s);
 
-/// A compile-time checked union of two different types that differs based on the
-/// [`StorageType`] of a given component.
 pub(super) union StorageSwitch<C: Component, T: Copy, S: Copy> {
-    /// The table variant. Requires the component to be a table component.
     table: T,
-    /// The sparse set variant. Requires the component to be a sparse set component.
     sparse_set: S,
     _marker: PhantomData<C>,
 }
 
 impl<C: Component, T: Copy, S: Copy> StorageSwitch<C, T, S> {
-    /// Creates a new [`StorageSwitch`] using the given closures to initialize
-    /// the variant corresponding to the component's [`StorageType`].
     pub fn new(table: impl FnOnce() -> T, sparse_set: impl FnOnce() -> S) -> Self {
         match C::STORAGE_TYPE {
             StorageType::Table => Self { table: table() },
@@ -1032,11 +964,6 @@ impl<C: Component, T: Copy, S: Copy> StorageSwitch<C, T, S> {
     }
 
     /// Creates a new [`StorageSwitch`] using a table variant.
-    ///
-    /// # Panics
-    ///
-    /// This will panic on debug builds if `C` is not a table component.
-    ///
     /// # Safety
     ///
     /// `C` must be a table component.
@@ -1053,8 +980,6 @@ impl<C: Component, T: Copy, S: Copy> StorageSwitch<C, T, S> {
         }
     }
 
-    /// Fetches the internal value from the variant that corresponds to the
-    /// component's [`StorageType`].
     pub fn extract<R>(&self, table: impl FnOnce(T) -> R, sparse_set: impl FnOnce(S) -> R) -> R {
         match C::STORAGE_TYPE {
             StorageType::Table => table(
@@ -1078,7 +1003,6 @@ impl<C: Component, T: Copy, S: Copy> Clone for StorageSwitch<C, T, S> {
 impl<C: Component, T: Copy, S: Copy> Copy for StorageSwitch<C, T, S> {}
 
 /// Matches entities with any of the data in the tuple; each element is an [`Option`] like `Option<T>`.
-/// `Query<AnyOf<(&A, &mut B)>>` is `Query<(Option<&A>, Option<&mut B>), Or<(With<A>, With<B>)>>`.
 pub struct AnyOf<T>(PhantomData<T>);
 
 macro_rules! impl_anyof_query_data {
@@ -1149,7 +1073,6 @@ macro_rules! impl_anyof_query_data {
                     $name::update_component_access($name, &mut intermediate);
                     new_access.append_or(&intermediate);
                 )*
-                // Only the filters come from the disjunction; the accesses from the tuple of `Option`s.
                 access.filter_sets = new_access.filter_sets;
                 <($(Option<$name>,)*)>::update_component_access(state, access);
             }
@@ -1188,8 +1111,6 @@ macro_rules! impl_anyof_query_data {
                     // SAFETY: The invariants are upheld by the caller.
                     $name.1.then(|| unsafe { $name::fetch($state, &mut $name.0, entity, table_row) }).flatten(),
                 )*);
-                // `Some` when some subquery matched this entity; archetypes matching none (none exist for a
-                // plain query) are treated as matching.
                 (!matches!(result, ($(Option::<QueryItem<$name>>::None,)*)) || !(false $(|| $name.1)*))
                     .then_some(result)
             }

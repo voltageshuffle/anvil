@@ -622,7 +622,9 @@ const MAX_CODEBOOK_ENTRIES: u32 = 1 << 20;
 const MAX_CODEBOOK_VALUES: u64 = 1 << 22;
 
 fn codebook_size_valid(entries: u32, dimensions: u16, has_lookup: bool) -> bool {
-	entries != 0 && dimensions != 0 && entries <= MAX_CODEBOOK_ENTRIES
+	entries != 0
+		&& dimensions != 0
+		&& entries <= MAX_CODEBOOK_ENTRIES
 		&& (!has_lookup || entries as u64 * dimensions as u64 <= MAX_CODEBOOK_VALUES)
 }
 

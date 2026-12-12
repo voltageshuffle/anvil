@@ -9,8 +9,6 @@ use crate::{
 use variadics_please::all_tuples;
 
 /// Types that can be used as parameters in a [`Query`](crate::system::Query); implement either [`QueryData`](crate::query::QueryData)
-/// or [`QueryFilter`](crate::query::QueryFilter) too.
-///
 /// # Safety
 ///
 /// - `update_component_access` must add write access for each component mutably accessed by `fetch`, and read access
@@ -23,14 +21,11 @@ use variadics_please::all_tuples;
 ///   element's filter and the previous `access`.
 /// - `add_read` and `add_write` also add a `With` filter; `extend_access` does not change the filters.
 pub unsafe trait WorldQuery {
-    /// Per archetype/table state used to compute the item for each entity.
     type Fetch<'w>: Clone;
 
-    /// State used to construct a [`Self::Fetch`](WorldQuery::Fetch); cached inside [`QueryState`](crate::query::QueryState).
     type State: Send + Sync + Sized;
 
     /// Creates a [`Self::Fetch`](WorldQuery::Fetch) from the [`World`] and the cached state.
-    ///
     /// # Safety
     ///
     /// - `state` must have been initialized (via [`WorldQuery::init_state`]) using the same `world`.
@@ -42,12 +37,9 @@ pub unsafe trait WorldQuery {
         this_run: Tick,
     ) -> Self::Fetch<'w>;
 
-    /// True if (and only if) every table of every matched archetype contains all matched components; then
-    /// [`WorldQuery::set_table`] is used to iterate, otherwise [`WorldQuery::set_archetype`].
     const IS_DENSE: bool;
 
     /// Adjusts the fetch for the next matched [`Archetype`].
-    ///
     /// # Safety
     ///
     /// - `archetype` and `tables` must be from the same [`World`] that [`WorldQuery::init_state`] was called on.
@@ -61,7 +53,6 @@ pub unsafe trait WorldQuery {
     );
 
     /// Adjusts the fetch for the next matched [`Table`].
-    ///
     /// # Safety
     ///
     /// - `table` must be from the same [`World`] that [`WorldQuery::init_state`] was called on.
@@ -72,13 +63,10 @@ pub unsafe trait WorldQuery {
         table: &'w Table,
     );
 
-    /// Adds the component accesses to the current entity to `access`, to check which queries are disjoint.
     fn update_component_access(state: &Self::State, access: &mut FilteredAccess);
 
-    /// Creates the [`State`](WorldQuery::State).
     fn init_state(world: &mut World) -> Self::State;
 
-    /// Returns `true` if this query matches a set of components; skips non-matching [`Archetype`]s.
     fn matches_component_set(
         state: &Self::State,
         set_contains_id: &impl Fn(ComponentId) -> bool,
@@ -101,11 +89,7 @@ macro_rules! impl_tuple_world_query {
             reason = "Zero-length tuples will generate some function bodies equivalent to `()`; however, this macro is meant for all applicable tuples, and as such it makes no sense to rewrite it just for that case."
         )]
         $(#[$meta])*
-        // SAFETY:
-        // `fetch` accesses are the conjunction of the subqueries' accesses
-        // This is sound because `update_component_access` adds accesses according to the implementations of all the subqueries.
-        // `update_component_access` adds all `With` and `Without` filters from the subqueries.
-        // This is sound because `matches_component_set` always returns `false` if any the subqueries' implementations return `false`.
+        // SAFETY: `fetch` accesses are the conjunction of the subqueries' accesses This is sound because `update_component_access` adds accesses according to the implementations of all the subqueries. `update_component_access` adds all `With` and `Without` filters from the subqueries. This is sound because `matches_component_set` always returns `false` if any the subqueries' implementations return `false`.
         unsafe impl<$($name: WorldQuery),*> WorldQuery for ($($name,)*) {
             type Fetch<'w> = ($($name::Fetch<'w>,)*);
             type State = ($($name::State,)*);

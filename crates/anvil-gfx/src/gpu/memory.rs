@@ -307,8 +307,6 @@ pub(super) struct Allocation {
     pub(super) memory: vk::DeviceMemory,
     pub(super) offset: u64,
     pub(super) mapped: MappedPtr,
-    size: u64,
-    units: u32,
     memory_type: u32,
     /// Index into the memory type's pools: class and tiling (see [`Allocator::slot`]).
     slot: u8,
@@ -360,21 +358,12 @@ pub(super) struct Request {
     pub(super) owner: Owner,
 }
 
-#[derive(Clone, Copy, Default)]
-pub struct MemoryStats {
-    pub used: u64,
-    pub reserved: u64,
-    pub allocations: u32,
-    pub blocks: u32,
-}
-
 pub(super) struct Allocator {
     props: vk::PhysicalDeviceMemoryProperties,
     /// `[class][linear, optimal]` per memory type, flattened: see [`Allocator::slot`].
     pools: Vec<[Pool; CLASSES * 2]>,
     /// `VK_EXT_memory_priority` is enabled: allocations are split by class and chain their priority.
     priority: bool,
-    stats: MemoryStats,
 }
 
 pub(super) struct Raw<'a> {
@@ -396,7 +385,6 @@ impl Allocator {
             props,
             pools,
             priority,
-            stats: MemoryStats::default(),
         }
     }
 
@@ -414,10 +402,6 @@ impl Allocator {
 
     fn priority_of(&self, slot: usize) -> Option<f32> {
         self.priority.then(|| PRIORITIES[slot / 2])
-    }
-
-    pub(super) fn stats(&self) -> MemoryStats {
-        self.stats
     }
 
     fn flags(&self, ty: u32) -> vk::MemoryPropertyFlags {
@@ -525,20 +509,14 @@ impl Allocator {
                         pool.blocks.len() - 1
                     }
                 };
-                self.stats.reserved += actual;
-                self.stats.blocks += 1;
                 (i, off, node, memory, mapped)
             }
         };
         let offset = align_up(u64::from(off) * UNIT, align);
-        self.stats.used += u64::from(units) * UNIT;
-        self.stats.allocations += 1;
         Ok(Allocation {
             memory,
             offset,
             mapped: mapped.add(offset),
-            size,
-            units,
             memory_type: ty,
             slot: pool_index as u8,
             block: block as u32,
@@ -638,16 +616,10 @@ impl Allocator {
             matches!(req.owner, Owner::Buffer(_)),
         )?;
         let mapped = self.map_block(raw, memory, ty)?;
-        self.stats.reserved += size;
-        self.stats.used += size;
-        self.stats.allocations += 1;
-        self.stats.blocks += 1;
         Ok(Allocation {
             memory,
             offset: 0,
             mapped,
-            size,
-            units: 0,
             memory_type: ty,
             slot: slot as u8,
             block: NONE,
@@ -656,19 +628,14 @@ impl Allocator {
     }
 
     pub(super) fn free(&mut self, raw: &Raw<'_>, a: &Allocation) {
-        self.stats.allocations -= 1;
         if a.block == NONE {
             // SAFETY: a dedicated allocation, freed once (its resource is already destroyed).
             unsafe { (raw.fns.free_memory)(raw.device, a.memory, null()) };
-            self.stats.reserved -= a.size;
-            self.stats.used -= a.size;
-            self.stats.blocks -= 1;
         } else {
             let pool = &mut self.pools[a.memory_type as usize][usize::from(a.slot)];
-            self.stats.used -= u64::from(a.units) * UNIT;
-            let Some(block) = pool.blocks[a.block as usize].as_mut() else {
-                return;
-            };
+            let block = pool.blocks[a.block as usize]
+                .as_mut()
+                .expect("a live allocation's block exists");
             block.allocator.free(a.node);
             // An empty block other than the pool's first goes back to the driver (the pool regrows from its size).
             if block.allocator.is_empty()
@@ -678,8 +645,6 @@ impl Allocator {
                 // SAFETY: nothing lives in the block; the GPU is done with everything that did.
                 unsafe { (raw.fns.free_memory)(raw.device, b.memory, null()) };
                 pool.next_size = b.size.max(FIRST_BLOCK);
-                self.stats.reserved -= b.size;
-                self.stats.blocks -= 1;
             }
         }
     }
@@ -694,6 +659,5 @@ impl Allocator {
                 }
             }
         }
-        self.stats = MemoryStats::default();
     }
 }

@@ -5,16 +5,17 @@
 //! # API
 //! - [`create`] opens the loader, makes the instance, the window surface and the device, and returns the
 //!   [`Device`] and the [`Surface`]. [`enumerate_adapters`] lists the Vulkan adapters (Options → Video).
-//! - [`Device`] (cheap `Clone`) creates resources and queues uploads: [`Device::write_buffer`],
-//!   [`Device::write_texture`], [`Device::create_buffer_init`], [`Device::create_texture_with_data`]. The writes of
-//!   a frame land before any of its commands, in call order.
-//! - Resources ([`Buffer`], [`Texture`], [`TextureView`], [`RenderPipeline`]) are `Arc` handles, `PartialEq` by
-//!   identity. Dropping the last handle defers the Vulkan destroy until the frames that may use it completed (the
-//!   graveyard).
+//! - [`Device`] (`Copy`: the one device of the process; the [`Surface`] destroys it when dropped) creates resources and
+//!   queues uploads: [`Device::write_buffer`], [`Device::write_texture_data`], [`Device::create_buffer_init`],
+//!   [`Device::create_texture_with_data`]. The writes of a frame land before any of its commands, in call order.
+//! - Resources ([`Buffer`], [`Texture`], [`TextureView`], [`RenderPipeline`]) are `Copy` indices into device-owned
+//!   tables (see `resources`); a view belongs to its texture. [`Device::destroy_buffer`], [`Device::destroy_texture`]
+//!   and [`Device::destroy_pipeline`] defer the Vulkan destroy until the frames that may use the resource completed
+//!   (the graveyard); the accessors (`Device::buffer_address`, `Device::view_index`, ...) read the tables.
 //! - A frame: `let mut frame = surface.begin_frame()?;` record into `frame.encoder`
 //!   ([`CommandEncoder::begin_rendering`], copies, timestamps) with the frame's data in `frame.arena`
 //!   ([`FrameArena`]), then `surface.end_frame(frame)`. Readback: [`CommandEncoder::copy_texture_to_buffer`] into a
-//!   `MAP_READ` buffer, `surface.end_frame`, `surface.wait_last_frame()`, then [`Buffer::mapped`].
+//!   `MAP_READ` buffer, `surface.end_frame`, `surface.wait_last_frame()`, then [`Device::buffer_mapped`].
 //!   [`Surface::resize`] must be called once before the first frame on platforms where the surface does not fix
 //!   its own extent (Wayland).
 //!
@@ -22,10 +23,10 @@
 //! - **One pipeline layout** for every pipeline: set 0 is the global bindless set (sampled-image arrays for 2D, 2D-array
 //!   and cube views, an immutable table of 33 samplers) and one 128-byte push-constant range for the vertex and
 //!   fragment stages. A [`TextureView`] with a `TEXTURE_BINDING` texture owns a slot in its array
-//!   ([`TextureView::index`]); the slot is written when the view is created and freed through the graveyard. The
-//!   set is bound once per command buffer and never rebound. A sampler is an index ([`sampler_index`],
-//!   [`SAMPLER_LINEAR_CLAMP`]).
-//! - **Buffers are read by device address** ([`Buffer::address`], [`ArenaRange::address`]): every buffer has
+//!   ([`Device::view_index`]); the slot is written when the view is created and freed with its texture through the
+//!   graveyard. The set is bound once per command buffer and never rebound. A sampler is an index
+//!   ([`sampler_index`], [`SAMPLER_LINEAR_CLAMP`]).
+//! - **Buffers are read by device address** ([`Device::buffer_address`], [`ArenaRange::address`]): every buffer has
 //!   `SHADER_DEVICE_ADDRESS` and its memory is allocated with the address flag. There are no buffer descriptors.
 //!   Vertex and index buffers stay fixed-function bindings ([`BufferRange`]).
 //! - **Scalar block layout**, column-major matrices, no robustness features: shaders carry no bounds clamps except on
@@ -35,7 +36,10 @@
 //!   see `device`.
 // FFI layer: each call's contract is the Vulkan spec, and the Vulkan structs are zeroed `Default`s (with `s_type` set)
 // that the code fills field by field, pointers included.
-#![allow(clippy::field_reassign_with_default)]
+#![allow(
+    clippy::field_reassign_with_default,
+    reason = "Vulkan structs are zeroed defaults filled field by field"
+)]
 
 mod arena;
 mod barriers;
@@ -54,10 +58,9 @@ mod upload;
 pub use anvil_vk as vk;
 pub use arena::{ArenaRange, FrameArena};
 pub use bindless::{PUSH_BYTES, SAMPLER_LINEAR_CLAMP, sampler_index};
-pub use device::{Device, Limits, create};
+pub use device::{Device, create};
 pub use encoder::{CommandEncoder, RenderPass};
 pub use frame::{Frame, Surface};
 pub use loader::{AdapterInfo, AdapterKind, InitError, enumerate_adapters};
-pub use memory::MemoryStats;
 pub use resources::*;
 pub use types::*;

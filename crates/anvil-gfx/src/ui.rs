@@ -178,12 +178,6 @@ impl UiTransform {
         scale: Vec2::ONE,
         rotation: 0.0,
     };
-    pub fn from_translation(t: Vec2) -> Self {
-        Self {
-            translation: t,
-            ..Self::IDENTITY
-        }
-    }
     pub fn from_scale(s: Vec2) -> Self {
         Self {
             scale: s,
@@ -580,6 +574,9 @@ pub mod pass {
         layout_size: Vec2,
         /// `quads` and `draw` are the collection of `viewport` / `layout_size`.
         valid: bool,
+        /// Bumped on every rebuild of `quads` / `draw`: [`UiFrame`](crate::ui_draw::UiFrame) rebuilds its
+        /// vertex stream only when this moved.
+        pub revision: u64,
         keys: Vec<u64>,
         scratch: Vec<u64>,
     }
@@ -697,6 +694,7 @@ pub mod pass {
             out.viewport = viewport;
             out.layout_size = layout_size;
             out.valid = true;
+            out.revision += 1;
             let scale = (viewport != layout_size && layout_size.x > 0.0 && layout_size.y > 0.0)
                 .then(|| viewport / layout_size);
             out.quads.clear();
@@ -749,7 +747,10 @@ pub mod pass {
     }
 
     /// Pushes the quads of one visible, non-empty node (`sc`: its scissor).
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "hot quad emitter; passing flat values beats a context struct"
+    )]
     fn push_node(
         quads: &mut Vec<UiQuad>,
         cn: &ComputedNode,

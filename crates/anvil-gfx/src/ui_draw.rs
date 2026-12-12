@@ -17,7 +17,6 @@ use anvil_scene::assets::AssetId;
 use anvil_scene::image::Image;
 use anvil_scene::math::{Rect, Vec2, Vec4};
 
-use super::device::GfxDevice;
 use super::gpu;
 use super::pack;
 use super::pipeline;
@@ -68,7 +67,7 @@ pub struct UiPipelines {
 }
 
 impl UiPipelines {
-    pub fn new(gfx: &GfxDevice, shader: &Shader, format: gpu::TextureFormat) -> Self {
+    pub fn new(gfx: &gpu::Device, shader: &Shader, format: gpu::TextureFormat) -> Self {
         let vertex_buffers = [gpu::VertexBufferLayout {
             array_stride: core::mem::size_of::<UiVertex>() as u64,
             step_mode: gpu::vk::VertexInputRate::VERTEX,
@@ -157,6 +156,12 @@ impl UiPipelines {
 pub struct UiFrame {
     vertex_range: Option<gpu::BufferRange>,
     index_range: Option<gpu::BufferRange>,
+    /// The built stream: `vertex_bytes` of vertices, then the indices (room for every quad of `draw`), kept
+    /// while [`ExtractedUi::revision`] and the texture cache's generation are those of `built`.
+    stream: Vec<u32>,
+    vertex_bytes: usize,
+    /// (`ExtractedUi::revision`, `GpuTextures::generation`) the stream was built for.
+    built: Option<(u64, u64)>,
     /// The target size the quads were collected for (the push constants' viewport).
     viewport: [f32; 2],
     batches: Vec<UiBatch>,
@@ -187,41 +192,56 @@ fn lookup(
 }
 
 impl UiFrame {
-    /// Builds `quads` straight into the frame arena. `textures` must be the cache passed to [`Self::draw`], with
-    /// no update in between: `draw` looks up the render targets recorded here.
+    /// Copies the UI stream of `quads` into the frame arena. The stream, batches and tracked reads are rebuilt
+    /// only when the collection (`ExtractedUi::revision`) or a texture they read (`GpuTextures::generation`)
+    /// changed. `textures` must be the cache passed to [`Self::draw`], with no update in between: `draw` looks
+    /// up the render targets recorded here.
     pub fn prepare(
         &mut self,
         arena: &mut gpu::FrameArena,
         quads: &ExtractedUi,
         textures: &GpuTextures,
     ) {
+        self.viewport = quads.viewport.to_array();
+        let key = (quads.revision, textures.generation());
+        if self.built != Some(key) {
+            self.built = Some(key);
+            self.rebuild(quads, textures);
+        }
+        self.vertex_range = None;
+        self.index_range = None;
+        if self.batches.is_empty() {
+            return;
+        }
+        let bytes: &[u8] = bytemuck::cast_slice(&self.stream);
+        let (dst, range) = arena.alloc(bytes.len());
+        // `alloc` rounds the span up to its alignment.
+        dst[..bytes.len()].copy_from_slice(bytes);
+        self.vertex_range = Some(range.range);
+        self.index_range = Some(range.range.at(self.vertex_bytes as u64));
+    }
+
+    fn rebuild(&mut self, quads: &ExtractedUi, textures: &GpuTextures) {
         self.batches.clear();
         self.tracked_reads.clear();
         self.tracked_seen.clear();
-        self.vertex_range = None;
-        self.index_range = None;
-        self.viewport = quads.viewport.to_array();
         let n = quads.draw.len();
         if n == 0 {
             return;
         }
-        let vertex_bytes = n * 4 * size_of::<UiVertex>();
+        self.vertex_bytes = n * 4 * size_of::<UiVertex>();
         let index_bytes = n * 6 * size_of::<u32>();
-        let (bytes, range) = arena.alloc(vertex_bytes + index_bytes);
-        let (vertices, indices) = bytes.split_at_mut(vertex_bytes);
+        let mut stream = core::mem::take(&mut self.stream);
+        stream.clear();
+        stream.resize((self.vertex_bytes + index_bytes) / size_of::<u32>(), 0);
+        let (vertices, indices) =
+            bytemuck::cast_slice_mut::<u32, u8>(&mut stream).split_at_mut(self.vertex_bytes);
         self.build(quads, vertices, indices, |id| {
-            textures.get(id).map(|t| {
-                (
-                    t.view.index(),
-                    t.size_2d().as_vec2(),
-                    !t.texture.is_uploaded(),
-                )
-            })
+            textures
+                .get(id)
+                .map(|t| (t.view_index, t.size_2d().as_vec2(), t.target))
         });
-        if !self.batches.is_empty() {
-            self.vertex_range = Some(range.range);
-            self.index_range = Some(range.range.at(vertex_bytes as u64));
-        }
+        self.stream = stream;
     }
 
     /// The vertices and indices of `quads` in draw order, written into the two scratch spans (room for four
@@ -367,7 +387,7 @@ impl UiFrame {
     pub fn draw(
         &self,
         encoder: &mut gpu::CommandEncoder,
-        target: &gpu::TextureView,
+        target: gpu::TextureView,
         p: &UiPipelines,
         textures: &GpuTextures,
     ) {
@@ -386,7 +406,7 @@ impl UiFrame {
                 depth: None,
             },
             self.tracked_reads.iter().map(|&id| {
-                &textures
+                textures
                     .get(id)
                     .expect("prepared UI texture is still cached")
                     .texture
@@ -407,10 +427,10 @@ impl UiFrame {
             let r = batch.scissor;
             let mask = batch.mask;
             let pipeline = match batch.kind {
-                QuadKind::Over => &p.over,
-                QuadKind::Additive => &p.additive,
-                QuadKind::Masked => &p.masked,
-                QuadKind::Gradient => &p.gradient,
+                QuadKind::Over => p.over,
+                QuadKind::Additive => p.additive,
+                QuadKind::Masked => p.masked,
+                QuadKind::Gradient => p.gradient,
             };
             pass.set_pipeline(pipeline);
             if pushed {

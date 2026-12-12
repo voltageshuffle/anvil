@@ -1,16 +1,12 @@
-//! ANVIL-PATCH: synchronous, value-less scoped dispatch (`TaskPool::run_unit`). Unlike [`crate::Scope`] it builds no
-//! `async_task` task and no future and allocates nothing: each job is a [`UnitSlot`] the caller owns (a stack array or
-//! a reusable vector), linked intrusively into the executor's unit queue or the scope's owner queue and run through a
-//! monomorphized function pointer.
+//! ANVIL-PATCH: synchronous, value-less scoped dispatch (`TaskPool::run_unit`). It allocates nothing: each job is a
+//! [`UnitSlot`] the caller owns (a stack array or a reusable vector), linked intrusively into the pool's unit queue or
+//! the scope's owner queue and run through a monomorphized function pointer.
 
 use core::cell::UnsafeCell;
-use core::future::Future;
-use core::task::{Poll, Waker};
 
-use anvil_platform::sync::Mutex;
+use anvil_platform::sync::{Mutex, Parker};
 
-use crate::anvil_executor::Executor;
-use crate::task_pool::TaskPool;
+use crate::task_pool::{Shared, TaskPool};
 
 /// One published job: which scope runs it, the dispatch index it gets, and the monomorphized entry point.
 #[derive(Clone, Copy)]
@@ -131,16 +127,17 @@ struct Join {
     /// Submitted jobs that have not finished, including owner jobs not yet run.
     pending: usize,
     owner_jobs: UnitQueue,
-    waiter: Option<Waker>,
 }
 
 /// The handle jobs are submitted through while [`TaskPool::run_unit`] runs.
 pub struct UnitScope<'a> {
-    executor: &'a Executor<'static>,
+    pool: &'a Shared,
     slots: &'a [UnitSlot],
     callback: *const (),
     invoke: unsafe fn(*const (), u32),
     join: Mutex<Join>,
+    /// Parks the calling thread while it waits for owner jobs or the last finish.
+    owner: Parker,
 }
 
 // SAFETY: `callback` points to a `Sync` closure that outlives the scope (`run_unit` joins before returning); the
@@ -179,14 +176,11 @@ impl UnitScope<'_> {
         if on_owner {
             // SAFETY: `join` is held; the slot is idle (submitted once) and outlives the scope.
             unsafe { join.owner_jobs.push(slot, packet) };
-            let waiter = join.waiter.take();
             drop(join);
-            if let Some(waiter) = waiter {
-                waiter.wake();
-            }
+            self.owner.unpark();
         } else {
             drop(join);
-            self.executor.push_unit(slot, packet);
+            self.pool.push(slot, packet);
         }
     }
 
@@ -194,22 +188,16 @@ impl UnitScope<'_> {
     fn finish(&self) {
         let mut join = self.join.lock();
         join.pending -= 1;
-        let waiter = if join.pending == 0 {
-            join.waiter.take()
-        } else {
-            None
-        };
-        drop(join);
-        // The scope may be gone from here on: only the owned waker is used.
-        if let Some(waiter) = waiter {
-            waiter.wake();
+        if join.pending == 0 {
+            // The owner cannot see zero and free the scope before `join` is released.
+            self.owner.unpark();
         }
     }
 
-    /// Runs owner jobs as they arrive until nothing is pending.
-    fn wait(&self) -> impl Future<Output = ()> + '_ {
-        futures_lite::future::poll_fn(|cx| {
-            loop {
+    /// Runs owner jobs as they arrive (and, if `help`, queued pool jobs) until nothing is pending.
+    fn wait(&self, help: bool) {
+        loop {
+            {
                 let mut join = self.join.lock();
                 // SAFETY: `join` is held.
                 if let Some(packet) = unsafe { join.owner_jobs.pop() } {
@@ -219,15 +207,16 @@ impl UnitScope<'_> {
                     continue;
                 }
                 if join.pending == 0 {
-                    return Poll::Ready(());
+                    return;
                 }
-                match &mut join.waiter {
-                    Some(waiter) => waiter.clone_from(cx.waker()),
-                    waiter @ None => *waiter = Some(cx.waker().clone()),
-                }
-                return Poll::Pending;
             }
-        })
+            if help && let Some(packet) = self.pool.try_pop() {
+                // SAFETY: published by some scope's `submit`, popped once.
+                unsafe { packet.run() };
+                continue;
+            }
+            self.owner.park();
+        }
     }
 }
 
@@ -254,43 +243,27 @@ impl TaskPool {
     /// Owner jobs always run on the calling thread, which drives them even with no workers. The calling thread
     /// also runs other pool work while waiting if `help` is set (or the pool has no workers). A panic in `start` or
     /// `run` aborts the process.
-    pub fn run_unit(
+    pub fn run_unit<F: Fn(&UnitScope<'_>, u32) + Sync>(
         &self,
         slots: &mut [UnitSlot],
         help: bool,
         start: impl FnOnce(&UnitScope<'_>),
-        run: impl Fn(&UnitScope<'_>, u32) + Sync,
+        run: F,
     ) {
-        self.run_unit_with(slots, help, start, run);
-    }
-
-    fn run_unit_with<S, F>(&self, slots: &mut [UnitSlot], help: bool, start: S, run: F)
-    where
-        S: FnOnce(&UnitScope<'_>),
-        F: Fn(&UnitScope<'_>, u32) + Sync,
-    {
-        let executor: &Executor<'static> = &self.executor;
         let scope = UnitScope {
-            executor,
+            pool: self.shared,
             slots,
             callback: core::ptr::from_ref(&run).cast(),
             invoke: invoke::<F>,
             join: Mutex::new(Join {
                 pending: 0,
                 owner_jobs: UnitQueue::new(),
-                waiter: None,
             }),
+            owner: Parker::new(),
         };
         let guard = AbortOnUnwind;
         start(&scope);
-        if scope.join.lock().pending != 0 {
-            if help || self.threads.is_empty() {
-                anvil_base::future::block_on(executor.run_helper(scope.wait()));
-            } else {
-                anvil_base::future::block_on(scope.wait());
-            }
-        }
+        scope.wait(help || self.thread_num() == 0);
         core::mem::forget(guard);
-        debug_assert!(scope.join.lock().owner_jobs.is_empty());
     }
 }

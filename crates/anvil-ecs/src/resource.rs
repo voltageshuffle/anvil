@@ -1,145 +1,16 @@
 //! Resources are unique, singleton-like data types that can be accessed from systems and stored in the [`World`](crate::world::World).
+//!
+//! A resource type is registered as a component only for its id, layout and drop glue; its value and change ticks
+//! live in one slot of the world's dense [`Resources`](crate::storage::Resources) store, found by a `u32` index
+//! that `Res` / `ResMut` cache in their param state. A resource is never an entity or a component value.
 
-use log::warn;
-
-use crate::{
-    component::{Component, ComponentId},
-    entity::Entity,
-    lifecycle::HookContext,
-    storage::SparseArray,
-    world::DeferredWorld,
-};
-// The derive macro for the `Resource` trait
-use anvil_base::cell::SyncUnsafeCell;
 pub use anvil_ecs_macros::Resource;
 
-/// A type that can be inserted into a [`World`] as a singleton.
-///
-/// You can access resource data in systems using the [`Res`] and [`ResMut`] system parameters
-///
-/// Only one resource of each type can be stored in a [`World`] at any given time.
+use crate::component::Component;
+
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a `Resource`",
     label = "invalid `Resource`",
     note = "consider annotating `{Self}` with `#[derive(Resource)]`"
 )]
 pub trait Resource: Component {}
-
-/// A cache that links each `ComponentId` from a resource to the corresponding entity.
-#[derive(Default)]
-pub struct ResourceEntities(SyncUnsafeCell<SparseArray<ComponentId, Entity>>);
-
-impl ResourceEntities {
-    /// Returns the entity for the given resource component, or `None` if there is no entity.
-    #[inline]
-    pub fn get(&self, id: ComponentId) -> Option<Entity> {
-        self.deref().get(id).copied()
-    }
-
-    #[inline]
-    fn deref(&self) -> &SparseArray<ComponentId, Entity> {
-        // SAFETY: There are no other mutable references to the map.
-        // The underlying `SyncUnsafeCell` is never exposed outside this module,
-        // so mutable references are only created by the resource hooks.
-        // We only expose `&ResourceCache` to code with access to a resource (such as `&World`),
-        // and that would conflict with the `DeferredWorld` passed to the resource hook.
-        unsafe { &*self.0.get() }
-    }
-}
-
-/// A marker component for entities that have a Resource component.
-#[derive(Component, Debug)]
-#[component(on_insert, on_discard, on_despawn)]
-pub struct IsResource(ComponentId);
-
-impl IsResource {
-    /// Creates a new instance with the given `component_id`
-    pub fn new(component_id: ComponentId) -> Self {
-        Self(component_id)
-    }
-
-    /// The [`ComponentId`] of the resource component (the _actual_ resource value component, not the [`IsResource`] component).
-    pub fn resource_component_id(&self) -> ComponentId {
-        self.0
-    }
-
-    pub(crate) fn on_insert(mut world: DeferredWorld, context: HookContext) {
-        let resource_component_id = world
-            .entity(context.entity)
-            .get::<Self>()
-            .unwrap()
-            .resource_component_id();
-
-        if let Some(original_entity) = world.resource_entities.get(resource_component_id) {
-            if !world.entities().contains(original_entity) {
-                let name = world
-                    .components()
-                    .get_name(resource_component_id)
-                    .expect("resource is registered");
-                panic!(
-                    "Resource entity {} of {} has been despawned, when it's not supposed to be.",
-                    original_entity, name
-                );
-            }
-
-            if original_entity != context.entity {
-                // the resource already exists and the new one should be removed
-                world
-                    .commands()
-                    .entity(context.entity)
-                    .remove_by_id(resource_component_id);
-                world
-                    .commands()
-                    .entity(context.entity)
-                    .remove_by_id(context.component_id);
-                let name = world
-                    .components()
-                    .get_name(resource_component_id)
-                    .expect("resource is registered");
-                warn!(
-                    "Tried inserting the resource {} while one already exists. \
-                Resources are unique components stored on a single entity. \
-                Inserting on a different entity, when one already exists, causes the new value to be removed.",
-                    name
-                );
-            }
-        } else {
-            // SAFETY: We have exclusive world access (as long as we don't make structural changes).
-            let cache = unsafe { world.as_unsafe_world_cell().resource_entities() };
-            // SAFETY: There are no shared references to the map.
-            // We only expose `&ResourceCache` to code with access to a resource (such as `&World`),
-            // and that would conflict with the `DeferredWorld` passed to the resource hook.
-            unsafe { &mut *cache.0.get() }.insert(resource_component_id, context.entity);
-        }
-    }
-
-    pub(crate) fn on_discard(mut world: DeferredWorld, context: HookContext) {
-        let resource_component_id = world
-            .entity(context.entity)
-            .get::<Self>()
-            .unwrap()
-            .resource_component_id();
-
-        if let Some(resource_entity) = world.resource_entities.get(resource_component_id)
-            && resource_entity == context.entity
-        {
-            // SAFETY: We have exclusive world access (as long as we don't make structural changes).
-            let cache = unsafe { world.as_unsafe_world_cell().resource_entities() };
-            // SAFETY: There are no shared references to the map.
-            // We only expose `&ResourceCache` to code with access to a resource (such as `&World`),
-            // and that would conflict with the `DeferredWorld` passed to the resource hook.
-            unsafe { &mut *cache.0.get() }.remove(resource_component_id);
-
-            world
-                .commands()
-                .entity(context.entity)
-                .remove_by_id(resource_component_id);
-        }
-    }
-
-    pub(crate) fn on_despawn(_world: DeferredWorld, _context: HookContext) {
-        warn!("Resource entities are not supposed to be despawned.");
-    }
-}
-
-pub use crate::component::IS_RESOURCE;

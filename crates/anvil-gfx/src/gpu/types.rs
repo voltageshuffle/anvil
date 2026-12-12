@@ -184,10 +184,6 @@ impl BlendState {
         },
         alpha: BlendComponent::OVER,
     };
-    pub const PREMULTIPLIED_ALPHA_BLENDING: Self = Self {
-        color: BlendComponent::OVER,
-        alpha: BlendComponent::OVER,
-    };
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -256,8 +252,8 @@ pub enum Load<V> {
 /// A colour attachment: a single-mip, single-layer 2D view of a `RENDER_ATTACHMENT` texture. `store: false` when the
 /// contents are not needed after the pass.
 #[derive(Clone, Copy)]
-pub struct Attachment<'a> {
-    pub view: &'a TextureView,
+pub struct Attachment {
+    pub view: TextureView,
     pub load: Load<[f32; 4]>,
     pub store: bool,
 }
@@ -265,8 +261,8 @@ pub struct Attachment<'a> {
 /// A depth attachment. `read_only`: depth is loaded and kept (tested, never written; the texture may be sampled in
 /// the same pass), and `load` / `store` are ignored.
 #[derive(Clone, Copy)]
-pub struct DepthAttachment<'a> {
-    pub view: &'a TextureView,
+pub struct DepthAttachment {
+    pub view: TextureView,
     pub load: Load<f32>,
     pub store: bool,
     pub read_only: bool,
@@ -275,9 +271,9 @@ pub struct DepthAttachment<'a> {
 /// A render pass: at most 8 colour attachments, an optional depth attachment, and every tracked texture its shaders
 /// sample through the bindless set (`reads`: moved to the sampled layout in the pass's barrier, whole texture).
 pub struct Rendering<'a> {
-    pub colors: &'a [Attachment<'a>],
-    pub depth: Option<DepthAttachment<'a>>,
-    pub reads: &'a [&'a Texture],
+    pub colors: &'a [Attachment],
+    pub depth: Option<DepthAttachment>,
+    pub reads: &'a [Texture],
 }
 
 // ---- surface ----

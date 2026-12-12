@@ -6,9 +6,10 @@
 //! here: only the default one exists.
 
 use super::{Fill, OUT_HZ};
-use alloc::sync::Arc;
+use alloc::boxed::Box;
 use alloc::vec;
 use anvil_platform::dylib::Library;
+use anvil_platform::sync::Mutex;
 use anvil_platform::thread::{self, JoinHandle};
 use core::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void};
 use core::ptr;
@@ -57,10 +58,21 @@ impl Api {
     }
 }
 
+/// The library, loaded on first use and kept for the process (`None` when it is not installed).
+fn api() -> Option<&'static Api> {
+    static API: Mutex<Option<&'static Api>> = Mutex::new(None);
+    let mut slot = API.lock();
+    if slot.is_none() {
+        *slot = Some(Box::leak(Box::new(Api::load()?)));
+    }
+    *slot
+}
+
 pub struct Stream {
-    api: Arc<Api>,
+    api: &'static Api,
     pcm: *mut c_void,
-    stop: Arc<AtomicBool>,
+    /// The writer thread's stop flag, a field of the leaked output slot.
+    stop: &'static AtomicBool,
     thread: Option<JoinHandle>,
 }
 
@@ -73,7 +85,7 @@ struct Pcm(*mut c_void);
 unsafe impl Send for Pcm {}
 
 pub fn open(fill: Fill) -> Option<Stream> {
-    let api = Arc::new(Api::load()?);
+    let api = api()?;
     let mut pcm: *mut c_void = ptr::null_mut();
     // SAFETY: valid out pointer and NUL-terminated name.
     let r = unsafe {
@@ -104,10 +116,11 @@ pub fn open(fill: Fill) -> Option<Stream> {
         unsafe { (api.snd_pcm_close)(pcm) };
         return None;
     }
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = fill.stop_flag();
+    stop.store(false, Relaxed);
     let writer = {
-        let (api, stop, pcm) = (Arc::clone(&api), Arc::clone(&stop), Pcm(pcm));
-        move || write_loop(&api, pcm, fill, &stop)
+        let pcm = Pcm(pcm);
+        move || write_loop(api, pcm, fill, stop)
     };
     match thread::spawn("anvil-audio-alsa", writer) {
         Ok(thread) => Some(Stream {
@@ -130,7 +143,7 @@ fn write_loop(api: &Api, pcm: Pcm, mut fill: Fill, stop: &AtomicBool) {
     let pcm = pcm.0;
     let mut block = vec![0.0f32; BLOCK * 2];
     while !stop.load(Relaxed) {
-        fill(&mut block);
+        fill.fill(&mut block);
         let mut done = 0;
         while done < BLOCK && !stop.load(Relaxed) {
             // SAFETY: the slice from `done` holds `BLOCK - done` whole frames.

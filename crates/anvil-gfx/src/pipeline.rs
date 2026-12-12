@@ -1,11 +1,10 @@
 //! The pipeline helper the drawers share.
 
-use super::device::GfxDevice;
 use super::gpu;
 use super::shader::Shader;
 
 pub fn create(
-    gfx: &GfxDevice,
+    gfx: &gpu::Device,
     label: &str,
     shader: &Shader,
     vertex_entry: &str,
@@ -19,15 +18,14 @@ pub fn create(
         shader.has_entry(vertex_entry) && fragment_entry.is_none_or(|e| shader.has_entry(e))
     );
     let spirv = shader.words();
-    gfx.device
-        .create_render_pipeline(&gpu::RenderPipelineDescriptor {
-            label: Some(label),
-            spirv: &spirv,
-            vertex_entry,
-            fragment_entry,
-            vertex_buffers,
-            targets,
-            depth_stencil,
-            primitive,
-        })
+    gfx.create_render_pipeline(&gpu::RenderPipelineDescriptor {
+        label: Some(label),
+        spirv: &spirv,
+        vertex_entry,
+        fragment_entry,
+        vertex_buffers,
+        targets,
+        depth_stencil,
+        primitive,
+    })
 }

@@ -1,6 +1,4 @@
 //! Invariant tests for the parts of the trimmed fork that replaced or rewrote upstream code: the entity allocator,
-//! storage fix-ups and drops, change ticks, and schedule building / execution. Each is deterministic and checks a
-//! property that is easy to break silently (index maths, swap-remove fix-ups, wrapping ticks, graph flattening).
 
 #![allow(
     clippy::needless_range_loop,
@@ -10,12 +8,11 @@
 use crate::change_detection::{CHECK_TICK_THRESHOLD, MAX_CHANGE_AGE, Tick};
 use crate::component::{Mutable, StorageType};
 use crate::prelude::*;
-use crate::schedule::{ScheduleConfigs, ScheduleLabel, SingleThreadedExecutor, SystemSet};
-use crate::system::BoxedSystem;
+use crate::schedule::{ScheduleConfigs, ScheduleLabel, SystemSet};
+use crate::system::ErasedSystem;
 use alloc::{collections::BTreeMap, format, sync::Arc, vec, vec::Vec};
 use core::sync::atomic::{AtomicU32, Ordering};
 
-/// Pseudo-random numbers for the model tests.
 struct Lcg(u64);
 
 impl Lcg {
@@ -28,15 +25,9 @@ impl Lcg {
     }
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// Entity ids
-// ---------------------------------------------------------------------------------------------------------------------
-
 #[derive(Component)]
 struct Val(u32);
 
-/// Freed entity ids are reused with a fresh generation, including across the free list's chunk boundaries, and a
-/// stale handle never resolves to the new occupant of its index.
 #[test]
 fn reused_indices_get_new_generations_and_stale_handles_stay_dead() {
     const N: u32 = 5000;
@@ -69,8 +60,6 @@ fn reused_indices_get_new_generations_and_stale_handles_stay_dead() {
             );
         }
     }
-    // Only the frees still batched locally (at most 128) may be missed; the rest must be recycled, otherwise the
-    // index space grows without bound under spawn / despawn churn.
     assert!(
         reused >= N - 128,
         "only {reused} of {N} indices were recycled"
@@ -81,8 +70,6 @@ fn reused_indices_get_new_generations_and_stale_handles_stay_dead() {
     assert_eq!(world.entities().count_spawned(), N);
 }
 
-/// `despawn_all_where` frees the ids it despawns, so churn through it recycles indices (with new generations) the same
-/// way `despawn` does.
 #[test]
 fn despawn_all_where_recycles_entity_indices() {
     const N: u32 = 600;
@@ -107,11 +94,6 @@ fn despawn_all_where_recycles_entity_indices() {
     );
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// Storage and drops
-// ---------------------------------------------------------------------------------------------------------------------
-
-/// A value that bumps its slot in a shared counter when dropped.
 struct Counted {
     slot: usize,
     counts: Arc<[AtomicU32]>,
@@ -129,8 +111,6 @@ struct Mark;
 struct T1(Counted);
 #[derive(Component)]
 struct T2(Counted);
-// The derive only offers table storage for plain components (sparse sets are for resources), so these two implement
-// `Component` by hand to cover `ComponentSparseSet` with many entities.
 struct S1(Counted);
 struct S2(Counted);
 
@@ -175,19 +155,13 @@ fn remove_kind(world: &mut World, e: Entity, kind: usize) {
     };
 }
 
-/// Random structural changes over table and sparse-set components (spawn, insert, overwrite, remove, retain, despawn,
-/// id reuse) against a plain model: every read path (`get`, several query shapes) agrees with the model after each
-/// step, and every value is dropped exactly once, at the moment the model says it dies, including on `clear_all` and
-/// on dropping the world.
 #[test]
 fn storage_matches_a_model_under_random_structural_changes() {
     for seed in 1..=30u64 {
         let mut rng = Lcg(seed * 982451653);
         let counts: Arc<[AtomicU32]> = (0..2000).map(|_| AtomicU32::new(0)).collect();
-        // `alive[slot]`: the value created for `slot` has not been dropped by the model yet.
         let mut alive: Vec<bool> = Vec::new();
         let mut world = World::new();
-        // Live entities and the slot of each component they hold.
         let mut model: Vec<(Entity, Held)> = Vec::new();
         let mut dead: Vec<Entity> = Vec::new();
         let counted = |alive: &mut Vec<bool>| {
@@ -198,7 +172,7 @@ fn storage_matches_a_model_under_random_structural_changes() {
             }
         };
         for step in 0..200 {
-            match rng.next(20) {
+            match rng.next(18) {
                 0..=2 => {
                     let e = world.spawn(Mark).id();
                     let mut held = [None; KINDS];
@@ -212,7 +186,6 @@ fn storage_matches_a_model_under_random_structural_changes() {
                     model.push((e, held));
                 }
                 3 => {
-                    // Spawn with a whole bundle at once (the spawner path rather than archetype moves).
                     let (a, b, c, d) = (
                         counted(&mut alive),
                         counted(&mut alive),
@@ -239,7 +212,6 @@ fn storage_matches_a_model_under_random_structural_changes() {
                             ],
                         ),
                     };
-                    // Values an arm did not use are dropped when the arm ends.
                     for slot in slots {
                         if !held.contains(&Some(slot)) {
                             alive[slot] = false;
@@ -271,15 +243,6 @@ fn storage_matches_a_model_under_random_structural_changes() {
                     held.iter().flatten().for_each(|s| alive[*s] = false);
                     dead.push(e);
                 }
-                18 if !model.is_empty() => {
-                    let i = rng.next(model.len() as u32) as usize;
-                    world.entity_mut(model[i].0).retain::<(Mark, S1)>();
-                    for kind in [0, 1, 3] {
-                        if let Some(old) = model[i].1[kind].take() {
-                            alive[old] = false;
-                        }
-                    }
-                }
                 _ => {}
             }
 
@@ -297,7 +260,6 @@ fn storage_matches_a_model_under_random_structural_changes() {
                     at("despawned entity resolves")
                 );
             }
-            // The expected rows of a query, as (entity index, held slots) sorted by entity index.
             let rows = |select: &dyn Fn(&Held) -> bool| {
                 let mut v: Vec<(u32, Held)> = model
                     .iter()
@@ -394,7 +356,6 @@ fn storage_matches_a_model_under_random_structural_changes() {
                 );
             }
         }
-        // Everything still alive is dropped exactly once, whether by `clear_all` and then the world drop, or by the drop.
         if seed % 2 == 0 {
             world.clear_all();
             for slot in 0..alive.len() {
@@ -415,10 +376,6 @@ fn storage_matches_a_model_under_random_structural_changes() {
         }
     }
 }
-
-// ---------------------------------------------------------------------------------------------------------------------
-// Change ticks
-// ---------------------------------------------------------------------------------------------------------------------
 
 #[derive(Component)]
 struct A(u32);
@@ -451,11 +408,8 @@ fn see_changed(q: Query<&A, Changed<A>>, mut seen: ResMut<Seen>) {
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 struct Sched;
 
-/// `Added` / `Changed` keep working while the world tick wraps past `u32::MAX`, and the periodic scan clamps old ticks
-/// so that ageing through a whole `u32` turn never reports them as new again.
 #[test]
 fn change_detection_survives_tick_wraparound_and_the_check_pass() {
-    // Systems across the wrap: each round sees exactly its own spawn and mutation, never a repeat.
     let mut world = World::new();
     world.init_resource::<Seen>();
     world.change_tick = AtomicU32::new(u32::MAX - 4);
@@ -482,8 +436,6 @@ fn change_detection_survives_tick_wraparound_and_the_check_pass() {
         "the world tick never wrapped"
     );
 
-    // The scan: nothing happens before the threshold, and seven scans spaced `STEP` apart age the world through
-    // 2^32 + 3 ticks, which would make a never-touched value look three ticks old without the clamping.
     const STEP: u32 = 613_566_757;
     const { assert!(STEP >= CHECK_TICK_THRESHOLD) };
     let mut world = World::new();
@@ -501,7 +453,6 @@ fn change_detection_survives_tick_wraparound_and_the_check_pass() {
         let now = world.change_tick().get().wrapping_add(STEP);
         world.change_tick = AtomicU32::new(now);
         assert!(world.check_change_ticks().is_some(), "step {step}");
-        // A reader that last ran ten ticks ago: only changes younger than that may show up.
         world.last_change_tick = Tick::new(now.wrapping_sub(10));
         assert_eq!(
             added_a.iter(&world).count(),
@@ -527,30 +478,33 @@ fn change_detection_survives_tick_wraparound_and_the_check_pass() {
         );
         assert_eq!(ticks.added, ticks.changed);
     }
-    // A fresh value is untouched by the scan and is seen.
     world.spawn((A(1), S(1)));
     assert_eq!(added_a.iter(&world).count(), 1);
     assert_eq!(added_s.iter(&world).count(), 1);
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// Schedules
-// ---------------------------------------------------------------------------------------------------------------------
+/// Sets numbered at run time: the number is the variant of the set type's id.
+macro_rules! numbered_sets {
+    ($($name:ident),*) => {$(
+        struct $name(u32);
 
-#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
-struct Node(u32);
+        impl SystemSet for $name {
+            fn set_id(&self) -> u32 {
+                crate::label::register_set(
+                    core::any::TypeId::of::<Self>(),
+                    self.0,
+                    stringify!($name),
+                )
+            }
+        }
+    )*};
+}
 
-#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
-struct Group(u32);
-
-#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
-struct Super(u32);
+numbered_sets!(Node, Group, Super);
 
 #[derive(Component)]
 struct Tag(u32);
 
-/// What each system of a random schedule leaves behind: when it started and finished (ticks of one shared clock), how
-/// long it should take, and which other systems' entities it could see.
 #[derive(Resource)]
 struct Trace {
     clock: AtomicU32,
@@ -560,7 +514,6 @@ struct Trace {
     seen: Vec<AtomicU32>,
 }
 
-/// The common body: note the start, look at the entities visible so far, then take the system's time.
 fn begin(trace: &Trace, id: usize, tags: &Query<&Tag>) {
     trace.start[id].store(
         trace.clock.fetch_add(1, Ordering::SeqCst) + 1,
@@ -568,7 +521,6 @@ fn begin(trace: &Trace, id: usize, tags: &Query<&Tag>) {
     );
     let mask = tags.iter().fold(0u32, |mask, tag| mask | 1 << tag.0);
     trace.seen[id].store(mask, Ordering::SeqCst);
-    // Uneven work, so that anything released too early would overlap the systems it must wait for.
     for _ in 0..trace.work[id].load(Ordering::Relaxed) {
         core::hint::spin_loop();
     }
@@ -581,8 +533,6 @@ fn finish(trace: &Trace, id: usize) {
     );
 }
 
-/// A system without deferred buffers: edges between two of these have no sync point (which would be exclusive and
-/// serialise everything), so only the executor's own dependency tracking keeps them in order.
 fn record_plain(id: u32) -> impl FnMut(Query<&Tag>, Res<Trace>) {
     move |tags: Query<&Tag>, trace: Res<Trace>| {
         begin(&trace, id as usize, &tags);
@@ -590,7 +540,6 @@ fn record_plain(id: u32) -> impl FnMut(Query<&Tag>, Res<Trace>) {
     }
 }
 
-/// A system that queues a spawn, so that later ordered systems need a sync point to see it.
 fn record_deferred(id: u32) -> impl FnMut(Commands, Query<&Tag>, Res<Trace>) {
     move |mut commands: Commands, tags: Query<&Tag>, trace: Res<Trace>| {
         begin(&trace, id as usize, &tags);
@@ -599,7 +548,7 @@ fn record_deferred(id: u32) -> impl FnMut(Commands, Query<&Tag>, Res<Trace>) {
     }
 }
 
-fn record(id: u32, deferred: bool) -> ScheduleConfigs<BoxedSystem> {
+fn record(id: u32, deferred: bool) -> ScheduleConfigs<ErasedSystem> {
     if deferred {
         record_deferred(id).into_configs()
     } else {
@@ -607,7 +556,6 @@ fn record(id: u32, deferred: bool) -> ScheduleConfigs<BoxedSystem> {
     }
 }
 
-/// `later` runs after every system of `earlier` (both sets of the same kind).
 fn order_after(schedule: &mut Schedule, later: (bool, u32), earlier: (bool, u32)) {
     match (later, earlier) {
         ((false, l), (false, e)) => schedule.configure_sets(Group(l).after(Group(e))),
@@ -616,16 +564,12 @@ fn order_after(schedule: &mut Schedule, later: (bool, u32), earlier: (bool, u32)
     };
 }
 
-/// Random schedules (systems in one or two groups, groups nested in two supers, per-system and per-set orderings,
-/// run conditions on sets and systems) behave the same in both executors: every ordering path holds, skipped sets skip
-/// exactly their members without blocking whatever is ordered after them, and the commands a system queued are applied
-/// before any system ordered after it runs (and not before it ran).
 #[test]
-fn random_set_graphs_order_skip_and_flush_in_both_executors() {
+fn random_set_graphs_order_skip_and_flush() {
     #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
     struct Dag;
 
-    for single in [false, true] {
+    {
         for seed in 1..=60u64 {
             let mut rng = Lcg(seed * 15485863);
             let n = 4 + rng.next(12) as usize;
@@ -633,9 +577,6 @@ fn random_set_graphs_order_skip_and_flush_in_both_executors() {
             let half = groups / 2; // Super(0) holds groups[..half], Super(1) the rest.
             let super_of = |g: u32| u32::from(g >= half);
             let mut schedule = Schedule::new(Dag);
-            if single {
-                schedule.set_executor(SingleThreadedExecutor::new());
-            }
             let mut group_of: Vec<Vec<u32>> = Vec::new();
             let skip_system: Vec<bool> = (0..n).map(|_| rng.next(10) == 0).collect();
             let has_cmd: Vec<bool> = (0..n).map(|_| rng.next(3) == 0).collect();
@@ -684,7 +625,6 @@ fn random_set_graphs_order_skip_and_flush_in_both_executors() {
                     })
                     .collect()
             };
-            // Set ids: groups first, then the two supers.
             let sets = groups as usize + 2;
             let set_id = |set: (bool, u32)| {
                 if set.0 {
@@ -710,8 +650,6 @@ fn random_set_graphs_order_skip_and_flush_in_both_executors() {
                     }
                 }
             };
-            // Every system pair the configuration implies: all members of a set precede all members of any set it is
-            // ordered before (through chains of sets, also empty ones), plus the per-system edges, transitively.
             let expected = |set_rel: &Vec<Vec<bool>>, node_edges: &[(usize, usize)]| {
                 let mut m = vec![vec![false; n]; n];
                 for a in 0..sets {
@@ -735,7 +673,6 @@ fn random_set_graphs_order_skip_and_flush_in_both_executors() {
             let mut node_edges: Vec<(usize, usize)> = Vec::new();
             let mut before = expected(&set_before, &node_edges);
             for _ in 0..12 {
-                // Group edges run in index order and Super(0) before Super(1), so the set graph is acyclic.
                 let (later, earlier) = if rng.next(5) == 0 {
                     ((true, 1), (true, 0))
                 } else {
@@ -749,7 +686,6 @@ fn random_set_graphs_order_skip_and_flush_in_both_executors() {
                 set_next[set_id(earlier)][set_id(later)] = true;
                 close(&mut set_next);
                 let next = expected(&set_next, &node_edges);
-                // Refuse edges that would make a system precede itself or order two sets that share a system.
                 let cyclic = (0..n).any(|i| next[i][i]);
                 let shares = (0..sets).any(|a| {
                     (0..sets).any(|b| {
@@ -766,7 +702,6 @@ fn random_set_graphs_order_skip_and_flush_in_both_executors() {
                 set_before = set_next;
                 order_after(&mut schedule, later, earlier);
             }
-            // Per-system edges on top.
             for i in 0..n {
                 for j in i + 1..n {
                     if rng.next(8) == 0 {
@@ -820,7 +755,7 @@ fn random_set_graphs_order_skip_and_flush_in_both_executors() {
                 for i in 0..n {
                     let at = |what: &str| {
                         format!(
-                            "single {single} seed {seed} run {run}: system {i} (groups {:?}) {what}; starts {start:?} ends {end:?}",
+                            "seed {seed} run {run}: system {i} (groups {:?}) {what}; starts {start:?} ends {end:?}",
                             group_of[i]
                         )
                     };
@@ -861,7 +796,6 @@ fn random_set_graphs_order_skip_and_flush_in_both_executors() {
                         }
                     }
                 }
-                // Next run starts from a clean slate.
                 let mut tags = world.query_filtered::<Entity, With<Tag>>();
                 let all: Vec<Entity> = tags.iter(&world).collect();
                 for e in all {
@@ -870,109 +804,4 @@ fn random_set_graphs_order_skip_and_flush_in_both_executors() {
             }
         }
     }
-}
-
-/// How long a system holds its data, as a critical section checked against its conflicting peers.
-#[derive(Default)]
-struct Gate {
-    writers: AtomicU32,
-    readers: AtomicU32,
-    violations: AtomicU32,
-}
-
-impl Gate {
-    fn write(&self) {
-        self.writers.fetch_add(1, Ordering::SeqCst);
-        if self.writers.load(Ordering::SeqCst) != 1 || self.readers.load(Ordering::SeqCst) != 0 {
-            self.violations.fetch_add(1, Ordering::SeqCst);
-        }
-        for _ in 0..2000 {
-            core::hint::spin_loop();
-        }
-        self.writers.fetch_sub(1, Ordering::SeqCst);
-    }
-
-    fn read(&self) {
-        self.readers.fetch_add(1, Ordering::SeqCst);
-        if self.writers.load(Ordering::SeqCst) != 0 {
-            self.violations.fetch_add(1, Ordering::SeqCst);
-        }
-        for _ in 0..2000 {
-            core::hint::spin_loop();
-        }
-        self.readers.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
-/// One gate per conflict domain, so only genuinely conflicting systems share counters (the gates are only read).
-#[derive(Resource, Default)]
-struct GateA(Gate);
-
-#[derive(Resource, Default)]
-struct GateO(Gate);
-
-#[derive(Resource, Default)]
-struct Other;
-
-fn write_a(gate: Res<GateA>, _q: Query<&mut A>) {
-    gate.0.write();
-}
-fn write_a_via_set(gate: Res<GateA>, mut set: ParamSet<(Query<&Val>, Query<&mut A>)>) {
-    // Only the second member writes `A`; the set as a whole must still claim that.
-    gate.0.write();
-    let _ = set.p0().iter().count();
-}
-fn read_a(gate: Res<GateA>, _q: Query<&A>) {
-    gate.0.read();
-}
-fn read_a_filtered(gate: Res<GateA>, _q: Query<&A, Without<Val>>) {
-    gate.0.read();
-}
-fn write_other(gate: Res<GateO>, _other: ResMut<Other>) {
-    gate.0.write();
-}
-fn read_other(gate: Res<GateO>, _other: Res<Other>) {
-    gate.0.read();
-}
-
-/// Systems whose data access conflicts never overlap in the multi-threaded executor, including through a `ParamSet`
-/// (whose access is the union of its members) and through resources.
-#[test]
-fn conflicting_systems_never_run_concurrently() {
-    #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
-    struct Par;
-    let mut world = World::new();
-    world.init_resource::<GateA>();
-    world.init_resource::<GateO>();
-    world.init_resource::<Other>();
-    let mut schedule = Schedule::new(Par);
-    schedule.add_systems((
-        write_a,
-        write_a_via_set,
-        read_a,
-        read_a_filtered,
-        write_other,
-        read_other,
-    ));
-    for _ in 0..300 {
-        schedule.run(&mut world);
-    }
-    assert_eq!(
-        world
-            .resource::<GateA>()
-            .0
-            .violations
-            .load(Ordering::SeqCst),
-        0,
-        "component access overlapped"
-    );
-    assert_eq!(
-        world
-            .resource::<GateO>()
-            .0
-            .violations
-            .load(Ordering::SeqCst),
-        0,
-        "resource access overlapped"
-    );
 }

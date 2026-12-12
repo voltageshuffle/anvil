@@ -2,103 +2,133 @@ use crate::{
     change_detection::{DetectChangesMut, MutUntyped, Tick},
     component::ComponentId,
     message::{Message, Messages},
+    ptr::OwningPtr,
     resource::Resource,
-    world::{World, WorldId, unsafe_world_cell::UnsafeWorldCell},
+    world::{World, unsafe_world_cell::UnsafeWorldCell},
 };
 use alloc::vec::Vec;
+use core::any::TypeId;
 
-#[doc(hidden)]
 struct RegisteredMessage {
     messages_component: ComponentId,
-    // Required to flush the secondary buffer and drop messages even if left unchanged.
     previously_updated: bool,
-    // SAFETY: The message's component ID and the function must be used to fetch the Messages<T> resource
-    // of the same type initialized in `register_message`, or improper type casts will occur.
+    // SAFETY: `update` and `messages_component` must belong to the same `Messages<T>`.
     update: unsafe fn(MutUntyped),
 }
 
-/// A registry of all of the [`Messages`] in the [`World`], used by [`message_update_system`](crate::message::message_update_system)
-/// to update all of the messages.
+/// Every [`Messages`] queue made through [`register_message`](Self::register_message), in two lists that
+/// [`message_update_system`](crate::message::message_update_system) steps once per frame: `frame` queues every
+/// frame, `simulation` queues only when `should_update` allows it. ANVIL-PATCH: the frame list and the single
+/// system stepping both replace the app crate's second registry.
 #[derive(Resource, Default)]
 pub struct MessageRegistry {
-    /// Should the messages be updated?
-    ///
-    /// This field is generally automatically updated by the `signal_message_update_system`.
     pub should_update: ShouldUpdateMessages,
-    /// The world whose component ids `message_updates` names; the registry can be moved between worlds.
-    world_id: Option<WorldId>,
-    message_updates: Vec<RegisteredMessage>,
+    simulation: Vec<RegisteredMessage>,
+    frame: Vec<RegisteredMessage>,
 }
 
-/// Controls whether or not the messages in an [`MessageRegistry`] should be updated.
+/// Controls whether or not the simulation queues in a [`MessageRegistry`] should be updated.
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShouldUpdateMessages {
-    /// Without any fixed timestep, messages should always be updated each frame.
     #[default]
     Always,
-    /// We need to wait until at least one pass of the fixed update schedules to update the messages.
     Waiting,
-    /// At least one pass of the fixed update schedules has occurred, and the messages are ready to be updated.
     Ready,
 }
 
-impl MessageRegistry {
-    /// Registers a message type to be updated in a given [`World`]
-    ///
-    /// If no instance of the [`MessageRegistry`] exists in the world, this will add one - otherwise it will use
-    /// the existing instance.
-    pub fn register_message<T: Message>(world: &mut World) {
-        // By initializing the resource here, we can be sure that it is present,
-        // and receive the correct, up-to-date `ComponentId` even if it was previously removed.
-        let component_id = world.init_resource::<Messages<T>>();
-        let id = world.id();
-        let mut registry = world.get_resource_or_init::<Self>();
-        if registry.world_id != Some(id) {
-            registry.message_updates.clear();
-            registry.world_id = Some(id);
+/// # Safety
+/// `queue` must point at a `Messages<T>`.
+unsafe fn swap_buffers<T: Message>(queue: MutUntyped<'_>) {
+    // SAFETY: the caller passes the `Messages<T>` resource registered with this function.
+    unsafe { queue.with_type::<Messages<T>>() }
+        .bypass_change_detection()
+        .update();
+}
+
+#[inline(never)]
+fn has_resource(world: &World, type_id: TypeId) -> bool {
+    world
+        .components()
+        .get_valid_id(type_id)
+        .is_some_and(|id| world.contains_resource_by_id(id))
+}
+
+/// `ptr` points at a value of the resource type `id` was registered for.
+#[inline(never)]
+fn insert_resource_ptr(world: &mut World, id: ComponentId, ptr: OwningPtr<'_>) {
+    // SAFETY: the caller hands over a value of the resource type `id` was registered for.
+    unsafe { world.insert_resource_by_id(id, ptr) };
+}
+
+#[inline(never)]
+fn push(world: &mut World, id: ComponentId, update: unsafe fn(MutUntyped<'_>), frame: bool) {
+    let mut registry = world.get_resource_or_init::<MessageRegistry>();
+    let list = if frame {
+        &mut registry.frame
+    } else {
+        &mut registry.simulation
+    };
+    list.push(RegisteredMessage {
+        messages_component: id,
+        previously_updated: false,
+        update,
+    });
+}
+
+/// Steps the queues of `list` written since `last_change_tick`, or still holding messages from the swap before.
+///
+/// # Safety
+/// `world` must allow mutable access to every `Messages<T>` resource in `list`, and no other access to them may
+/// be live. The registry itself is not among them.
+unsafe fn step(list: &mut [RegisteredMessage], world: UnsafeWorldCell<'_>, last_change_tick: Tick) {
+    for entry in list {
+        // SAFETY: the caller grants access to the message resources.
+        if let Some(queue) = unsafe { world.get_resource_mut_by_id(entry.messages_component) } {
+            let changed = queue.has_changed_since(last_change_tick);
+            if entry.previously_updated || changed {
+                // SAFETY: `update` was registered for the queue stored under `messages_component`.
+                unsafe { (entry.update)(queue) };
+                entry.previously_updated = changed || !entry.previously_updated;
+            }
         }
-        registry.message_updates.push(RegisteredMessage {
-            messages_component: component_id,
-            previously_updated: false,
-            update: |ptr| {
-                // SAFETY: The resource was initialized with the type Messages<T>.
-                unsafe { ptr.with_type::<Messages<T>>() }
-                    .bypass_change_detection()
-                    .update();
-            },
-        });
+    }
+}
+
+impl MessageRegistry {
+    /// Inserts `Messages<T>` and files its buffer swap in the `frame` or `simulation` list; a queue that already
+    /// exists is kept and left to whoever registered it. Only the registration and the value's move are per type.
+    #[inline(never)]
+    pub fn register_message<T: Message>(world: &mut World, frame: bool) {
+        if !has_resource(world, TypeId::of::<Messages<T>>()) {
+            let id = world.register_component::<Messages<T>>();
+            OwningPtr::make(Messages::<T>::default(), |ptr| {
+                insert_resource_ptr(world, id, ptr)
+            });
+            push(world, id, swap_buffers::<T>, frame);
+        }
     }
 
-    /// Updates all of the registered messages in the world.
+    /// Steps the frame queues, and the simulation queues when `should_update` allows it (then it falls back to
+    /// `Waiting` unless `Always`); each list has its own last-step tick.
     ///
     /// # Safety
-    /// `world` must allow mutable access to every `Messages<T>` resource registered here, and no other access to
-    /// them may be live. The registry itself is not among them.
+    /// `world` must allow mutable access to every registered `Messages<T>` resource, and no other access to them
+    /// may be live. The registry itself is not among them.
     pub(super) unsafe fn run_updates_in_place(
         &mut self,
         world: UnsafeWorldCell<'_>,
-        last_change_tick: Tick,
+        last_change_ticks: &mut [Tick; 2],
     ) {
-        // Cached component ids are world-local.
-        if self.world_id != Some(world.id()) {
-            return;
-        }
-        for registered_message in &mut self.message_updates {
-            // Bypass the type ID -> Component ID lookup with the cached component ID.
-            // SAFETY: the caller grants access to the message resources.
-            if let Some(messages) =
-                unsafe { world.get_resource_mut_by_id(registered_message.messages_component) }
-            {
-                let has_changed = messages.has_changed_since(last_change_tick);
-                if registered_message.previously_updated || has_changed {
-                    // SAFETY: The update function pointer is called with the resource
-                    // fetched from the same component ID.
-                    unsafe { (registered_message.update)(messages) };
-                    // Always set to true if the messages have changed, otherwise disable running on the second invocation
-                    // to wait for more changes.
-                    registered_message.previously_updated =
-                        has_changed || !registered_message.previously_updated;
-                }
+        let now = world.change_tick();
+        // SAFETY: forwarded from the caller.
+        unsafe { step(&mut self.frame, world, last_change_ticks[1]) };
+        last_change_ticks[1] = now;
+        if self.should_update != ShouldUpdateMessages::Waiting {
+            // SAFETY: forwarded from the caller.
+            unsafe { step(&mut self.simulation, world, last_change_ticks[0]) };
+            last_change_ticks[0] = now;
+            if self.should_update == ShouldUpdateMessages::Ready {
+                self.should_update = ShouldUpdateMessages::Waiting;
             }
         }
     }

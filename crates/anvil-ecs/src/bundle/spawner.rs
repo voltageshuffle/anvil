@@ -3,20 +3,17 @@ use core::ptr::NonNull;
 use anvil_ptr::{ConstNonNull, MovingPtr};
 
 use crate::{
-    archetype::{ARCHETYPE_CREATED, Archetype, ArchetypeCreated, ArchetypeId, SpawnBundleStatus},
+    archetype::{Archetype, ArchetypeId, SpawnBundleStatus},
     bundle::{Bundle, BundleId, BundleInfo, DynamicBundle, InsertMode},
     change_detection::Tick,
     entity::{Entity, EntityLocation},
-    event::{EntityComponentsTrigger, GlobalTrigger},
-    lifecycle::{ADD, AddEvent, INSERT, InsertEvent},
-    relationship::RelationshipHookMode,
+    observer::INSERT,
     storage::Table,
     world::{World, unsafe_world_cell::UnsafeWorldCell},
 };
 
 // SAFETY: We have exclusive world access so our pointers can't be invalidated externally
 pub(crate) struct BundleSpawner<'w> {
-    /// Has complete read+write permissions
     world: UnsafeWorldCell<'w>,
     bundle_info: ConstNonNull<BundleInfo>,
     table: NonNull<Table>,
@@ -34,7 +31,6 @@ impl<'w> BundleSpawner<'w> {
     }
 
     /// Creates a new [`BundleSpawner`].
-    ///
     /// # Safety
     /// Caller must ensure that `bundle_id` exists in `world.bundles`
     // ANVIL-PATCH: shared by every bundle type's `new` (binary size).
@@ -47,7 +43,7 @@ impl<'w> BundleSpawner<'w> {
         // SAFETY: bundle exists per precondition
         let bundle_info = unsafe { world.bundles.get_unchecked(bundle_id) };
         // SAFETY: retrieved from same world in previous line
-        let (new_archetype_id, is_new_created) = unsafe {
+        let new_archetype_id = unsafe {
             bundle_info.insert_bundle_into_archetype(
                 &mut world.archetypes,
                 &mut world.storages,
@@ -59,31 +55,13 @@ impl<'w> BundleSpawner<'w> {
 
         let archetype = &mut world.archetypes[new_archetype_id];
         let table = &mut world.storages.tables[archetype.table_id()];
-        let spawner = Self {
+        Self {
             bundle_info: bundle_info.into(),
             table: table.into(),
             archetype: archetype.into(),
             change_tick,
             world: world.as_unsafe_world_cell(),
-        };
-        if is_new_created {
-            // SAFETY:
-            // - we have exclusive ownership of the world and hold no references to command queue or component data
-            // - as this goes through `DeferredWorld`, our pointers will not be invalidated
-            // SAFETY:
-            // - we have exclusive ownership of the world and hold no references to command queue or component data
-            // - as this goes through `DeferredWorld`, our pointers will not be invalidated
-            let mut world = unsafe { spawner.world.into_deferred() };
-            // SAFETY: the ARCHETYPE_CREATED event_key corresponds to the ArchetypeCreated event's type
-            unsafe {
-                world.trigger_raw(
-                    ARCHETYPE_CREATED,
-                    &mut ArchetypeCreated(new_archetype_id),
-                    &mut GlobalTrigger,
-                );
-            }
         }
-        spawner
     }
 
     /// # Safety
@@ -116,10 +94,7 @@ impl<'w> BundleSpawner<'w> {
             let table_row = unsafe { table.allocate(entity) };
             // SAFETY: row was just allocated & component data will be written
             let location = unsafe { archetype.allocate(entity, table_row) };
-            // SAFETY:
-            // - bundle component status is always added, as entity previously didn't exist per precondition
-            // - `apply_effect` called if needed per precondition
-            // - table_row was just allocated, bundle matches
+            // SAFETY: bundle component status is always added, as entity previously didn't exist per precondition.
             unsafe {
                 bundle_info.write_components(
                     table,
@@ -148,39 +123,16 @@ impl<'w> BundleSpawner<'w> {
         // SAFETY: All components in the bundle are guaranteed to exist in the World
         // as they must be initialized before creating the BundleInfo.
         unsafe {
-            deferred_world.trigger_on_add(
-                archetype,
-                entity,
-                bundle_info.iter_contributed_components(),
-            );
-            if archetype.has_add_observer() {
-                // SAFETY: the ADD event_key corresponds to the Add event's type
-                deferred_world.trigger_raw(
-                    ADD,
-                    &mut AddEvent { entity },
-                    &mut EntityComponentsTrigger {
-                        components: bundle_info.contributed_components(),
-                        old_archetype: None,
-                        new_archetype: Some(archetype),
-                    },
-                );
-            }
             deferred_world.trigger_on_insert(
                 archetype,
                 entity,
                 bundle_info.iter_contributed_components(),
-                RelationshipHookMode::Run,
             );
             if archetype.has_insert_observer() {
-                // SAFETY: the INSERT event_key corresponds to the Insert event's type
-                deferred_world.trigger_raw(
+                deferred_world.trigger_observers(
                     INSERT,
-                    &mut InsertEvent { entity },
-                    &mut EntityComponentsTrigger {
-                        components: bundle_info.contributed_components(),
-                        old_archetype: None,
-                        new_archetype: Some(archetype),
-                    },
+                    entity,
+                    bundle_info.iter_contributed_components(),
                 );
             }
         };

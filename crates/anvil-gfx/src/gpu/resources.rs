@@ -1,94 +1,217 @@
-//! The resource handles: `Arc`s of an inner that owns the Vulkan objects and their memory. `Clone` is cheap and
-//! `PartialEq` compares identity. Dropping the last handle pushes the raw objects into the device's graveyard,
-//! destroyed once every frame that may use them completed.
+//! The resource handles and the device-owned tables behind them. A handle is a `Copy` index into one table
+//! (`PartialEq` compares the index); the data lives in flat columns, hot fields apart from cold ones.
+//!
+//! Nothing is freed when a handle goes out of scope. [`Device::destroy_buffer`], [`Device::destroy_texture`] and
+//! [`Device::destroy_pipeline`] queue the destroy in the graveyard with the serial of the frame being recorded; the
+//! graveyard runs it, and frees the table row, once every frame that may use the resource completed. A queued write
+//! or copy that names the resource (by handle) therefore stays valid until the frame that carries it completed. A
+//! texture owns the views made from it: destroying the texture destroys them. A handle must not be used after its
+//! destroy was queued, except by the frame being recorded.
+//!
+//! The tables are not synchronised: resources are created, read and destroyed on the thread that records frames
+//! (a row read through `&` is copied out before the next creation can move the column).
 
-use alloc::sync::Arc;
-use core::sync::atomic::AtomicBool;
+use alloc::vec::Vec;
+use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use anvil_vk as vk;
 
-use super::device::{Dead, DeviceInner};
+use super::device::{Dead, Device};
 use super::memory::Allocation;
 use super::types::{
     BufferAddress, BufferUsages, Extent3d, TextureFormat, TextureUsages, TextureViewDescriptor,
     TextureViewDimension,
 };
 
-macro_rules! identity_eq {
-    ($($t:ident),*) => {$(
-        impl PartialEq for $t {
-            fn eq(&self, other: &Self) -> bool {
-                Arc::ptr_eq(&self.0, &other.0)
-            }
-        }
-        impl Eq for $t {}
-    )*};
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Buffer(pub(super) u32);
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Texture(pub(super) u32);
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TextureView(pub(super) u32);
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RenderPipeline(pub(super) u32);
+
+/// "No view" in a texture's view list.
+pub(super) const NO_VIEW: u32 = u32::MAX;
+
+/// The rows of one resource kind in parallel `hot` and `cold` columns (`cold` is `()` for kinds without any). A
+/// freed row is reused; its hot handle is the kind's null handle, which is how teardown finds live rows.
+pub(super) struct Table<H, C = ()> {
+    hot: UnsafeCell<Vec<H>>,
+    cold: UnsafeCell<Vec<C>>,
+    free: UnsafeCell<Vec<u32>>,
 }
 
-identity_eq!(Buffer, Texture, TextureView, RenderPipeline);
+// SAFETY: see the module docs: a table is used from the recording thread only.
+unsafe impl<H: Send, C: Send> Sync for Table<H, C> {}
 
-#[derive(Clone)]
-pub struct Buffer(pub(super) Arc<BufferInner>);
+impl<H, C> Table<H, C> {
+    pub(super) const fn new() -> Self {
+        Self {
+            hot: UnsafeCell::new(Vec::new()),
+            cold: UnsafeCell::new(Vec::new()),
+            free: UnsafeCell::new(Vec::new()),
+        }
+    }
 
-pub(super) struct BufferInner {
-    pub(super) dev: Arc<DeviceInner>,
+    pub(super) fn insert(&self, hot: H, cold: C) -> u32 {
+        // SAFETY: single-threaded use; no row reference is alive across a call.
+        unsafe {
+            let (h, c, free) = (
+                &mut *self.hot.get(),
+                &mut *self.cold.get(),
+                &mut *self.free.get(),
+            );
+            match free.pop() {
+                Some(id) => {
+                    h[id as usize] = hot;
+                    c[id as usize] = cold;
+                    id
+                }
+                None => {
+                    h.push(hot);
+                    c.push(cold);
+                    (h.len() - 1) as u32
+                }
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn hot(&self, id: u32) -> &H {
+        // SAFETY: as in `insert`; `id` came from `insert`.
+        let h = unsafe { &*self.hot.get() };
+        debug_assert!((id as usize) < h.len());
+        unsafe { h.get_unchecked(id as usize) }
+    }
+
+    #[inline]
+    pub(super) fn cold(&self, id: u32) -> &C {
+        // SAFETY: as in `hot`.
+        let c = unsafe { &*self.cold.get() };
+        debug_assert!((id as usize) < c.len());
+        unsafe { c.get_unchecked(id as usize) }
+    }
+
+    /// Frees row `id`: its hot row becomes `dead` (the null handle) and the id is reused by a later `insert`.
+    pub(super) fn release(&self, id: u32, dead: H) {
+        // SAFETY: as in `insert`.
+        unsafe {
+            (&mut *self.hot.get())[id as usize] = dead;
+            (&mut *self.free.get()).push(id);
+        }
+    }
+
+    pub(super) fn len(&self) -> u32 {
+        // SAFETY: as in `insert`.
+        unsafe { (*self.hot.get()).len() as u32 }
+    }
+}
+
+pub(super) struct BufferHot {
     pub(super) raw: vk::Buffer,
-    pub(super) alloc: Allocation,
-    pub(super) size: BufferAddress,
-    pub(super) usage: BufferUsages,
     pub(super) address: u64,
 }
 
-impl Drop for BufferInner {
-    fn drop(&mut self) {
-        self.dev.bury(Dead::Buffer {
-            buffer: self.raw,
-            alloc: self.alloc,
-        });
+impl BufferHot {
+    pub(super) const fn dead() -> Self {
+        Self {
+            raw: vk::Buffer::NULL,
+            address: 0,
+        }
     }
 }
 
-impl Buffer {
-    pub fn size(&self) -> BufferAddress {
-        self.0.size
-    }
+pub(super) struct BufferCold {
+    pub(super) size: BufferAddress,
+    pub(super) usage: BufferUsages,
+    pub(super) alloc: Allocation,
+}
 
-    pub fn usage(&self) -> BufferUsages {
-        self.0.usage
-    }
+pub(super) struct TextureHot {
+    pub(super) raw: vk::Image,
+    pub(super) size: Extent3d,
+    pub(super) mips: u32,
+    pub(super) format: TextureFormat,
+    /// Made by `create_texture_with_data`: written only by the upload path, in the shader layout, untracked.
+    pub(super) uploaded: bool,
+    /// An uploaded texture has been written by a recorded frame (its layout is no longer `UNDEFINED`).
+    pub(super) written: AtomicBool,
+}
 
-    pub fn raw(&self) -> vk::Buffer {
-        self.0.raw
-    }
-
-    pub fn address(&self) -> u64 {
-        self.0.address
-    }
-
-    pub fn range(&self, offset: BufferAddress) -> BufferRange {
-        BufferRange {
-            raw: self.0.raw,
-            offset,
+impl TextureHot {
+    pub(super) const fn dead() -> Self {
+        Self {
+            raw: vk::Image::NULL,
+            size: Extent3d {
+                width: 0,
+                height: 0,
+                depth_or_array_layers: 0,
+            },
+            mips: 0,
+            format: TextureFormat::R8Unorm,
+            uploaded: false,
+            written: AtomicBool::new(false),
         }
     }
+}
 
-    /// A `MAP_READ` buffer's bytes (persistently mapped, host-coherent). They hold what the GPU wrote once the
-    /// frame that wrote them completed ([`super::Surface::wait_last_frame`]). `None` for other buffers.
-    pub fn mapped(&self) -> Option<&[u8]> {
-        let ptr = self.0.alloc.mapped.0;
-        if !self.0.usage.contains(BufferUsages::MAP_READ) || ptr.is_null() {
-            return None;
+pub(super) struct TextureCold {
+    /// `None` for a swapchain image (the swapchain owns it).
+    pub(super) alloc: Option<Allocation>,
+    pub(super) usage: TextureUsages,
+    /// The newest view made from the texture (a list through [`ViewCold::next`]), [`NO_VIEW`] when none.
+    views: AtomicU32,
+}
+
+pub(super) struct ViewHot {
+    pub(super) raw: vk::ImageView,
+    pub(super) texture: u32,
+    /// The bindless slot, [`u32::MAX`] without `TEXTURE_BINDING`.
+    pub(super) index: u32,
+    pub(super) base_mip: u32,
+    pub(super) base_layer: u32,
+}
+
+impl ViewHot {
+    pub(super) const fn dead() -> Self {
+        Self {
+            raw: vk::ImageView::NULL,
+            texture: 0,
+            index: u32::MAX,
+            base_mip: 0,
+            base_layer: 0,
         }
-        // SAFETY: the allocation is mapped for as long as the buffer lives and holds at least `size` bytes; the
-        // contract above says when the GPU has stopped writing it.
-        Some(unsafe { core::slice::from_raw_parts(ptr, self.0.size as usize) })
     }
+}
+
+pub(super) struct ViewCold {
+    pub(super) mips: u32,
+    pub(super) layers: u32,
+    /// The bindless array the slot belongs to.
+    pub(super) binding: u32,
+    /// The next older view of the same texture.
+    pub(super) next: u32,
 }
 
 #[derive(Clone, Copy)]
 pub struct BufferRange {
-    pub(super) raw: vk::Buffer,
+    pub(super) buffer: Buffer,
     pub(super) offset: BufferAddress,
+}
+
+impl Buffer {
+    pub fn range(self, offset: BufferAddress) -> BufferRange {
+        BufferRange {
+            buffer: self,
+            offset,
+        }
+    }
 }
 
 impl BufferRange {
@@ -96,188 +219,141 @@ impl BufferRange {
     #[cfg(feature = "ui")]
     pub(crate) fn at(self, bytes: BufferAddress) -> Self {
         Self {
-            raw: self.raw,
+            buffer: self.buffer,
             offset: self.offset + bytes,
         }
     }
 }
 
-#[derive(Clone)]
-pub struct Texture(pub(super) Arc<TextureInner>);
+impl Device {
+    /// Queues the buffer's destroy (see the module docs).
+    pub fn destroy_buffer(&self, buffer: Buffer) {
+        self.0.bury(Dead::Buffer(buffer));
+    }
 
-pub(super) struct TextureInner {
-    pub(super) dev: Arc<DeviceInner>,
-    pub(super) raw: vk::Image,
-    pub(super) alloc: Option<Allocation>,
-    pub(super) state: u32,
-    pub(super) size: Extent3d,
-    pub(super) mip_level_count: u32,
-    pub(super) format: TextureFormat,
-    pub(super) usage: TextureUsages,
-    /// Made by `create_texture_with_data`: written only by the upload path, in the shader layout, untracked.
-    pub(super) uploaded: bool,
-    /// An uploaded texture has been written by a recorded frame (its layout is no longer `UNDEFINED`).
-    pub(super) written: AtomicBool,
-}
+    /// Queues the texture's destroy, and its views'.
+    pub fn destroy_texture(&self, texture: Texture) {
+        self.0.bury(Dead::Texture(texture));
+    }
 
-impl Drop for TextureInner {
-    fn drop(&mut self) {
-        if let Some(alloc) = self.alloc {
-            self.dev.bury(Dead::Image {
-                image: self.raw,
-                alloc,
-                state: self.state,
-            });
+    pub fn destroy_pipeline(&self, pipeline: RenderPipeline) {
+        self.0.bury(Dead::Pipeline(pipeline));
+    }
+
+    pub fn buffer_size(&self, buffer: Buffer) -> BufferAddress {
+        self.0.buffers.cold(buffer.0).size
+    }
+
+    pub fn buffer_address(&self, buffer: Buffer) -> u64 {
+        self.0.buffers.hot(buffer.0).address
+    }
+
+    /// A `MAP_READ` buffer's bytes (persistently mapped, host-coherent). They hold what the GPU wrote once the
+    /// frame that wrote them completed ([`super::Surface::wait_last_frame`]). `None` for other buffers.
+    pub fn buffer_mapped(&self, buffer: Buffer) -> Option<&[u8]> {
+        let cold = self.0.buffers.cold(buffer.0);
+        let ptr = cold.alloc.mapped.0;
+        if !cold.usage.contains(BufferUsages::MAP_READ) || ptr.is_null() {
+            return None;
         }
-    }
-}
-
-impl Texture {
-    /// Written only by the upload path and outside the state tracker (made with data).
-    #[cfg(feature = "ui")]
-    pub(crate) fn is_uploaded(&self) -> bool {
-        self.0.uploaded
+        // SAFETY: the allocation is mapped for as long as the buffer lives and holds at least `size` bytes; the
+        // contract above says when the GPU has stopped writing it.
+        Some(unsafe { core::slice::from_raw_parts(ptr, cold.size as usize) })
     }
 
-    pub fn size(&self) -> Extent3d {
-        self.0.size
+    pub fn texture_size(&self, texture: Texture) -> Extent3d {
+        self.0.textures.hot(texture.0).size
     }
 
-    pub fn width(&self) -> u32 {
-        self.0.size.width
+    pub fn texture_format(&self, texture: Texture) -> TextureFormat {
+        self.0.textures.hot(texture.0).format
     }
 
-    pub fn height(&self) -> u32 {
-        self.0.size.height
+    pub fn texture_usage(&self, texture: Texture) -> TextureUsages {
+        self.0.textures.cold(texture.0).usage
     }
 
-    pub fn depth_or_array_layers(&self) -> u32 {
-        self.0.size.depth_or_array_layers
+    /// The view's index in its bindless array, what shaders take; [`u32::MAX`] when the texture has no
+    /// `TEXTURE_BINDING` usage.
+    pub fn view_index(&self, view: TextureView) -> u32 {
+        self.0.views.hot(view.0).index
     }
 
-    pub fn mip_level_count(&self) -> u32 {
-        self.0.mip_level_count
+    pub fn view_texture(&self, view: TextureView) -> Texture {
+        Texture(self.0.views.hot(view.0).texture)
     }
 
-    pub fn format(&self) -> TextureFormat {
-        self.0.format
-    }
-
-    pub fn usage(&self) -> TextureUsages {
-        self.0.usage
-    }
-
-    pub fn raw(&self) -> vk::Image {
-        self.0.raw
-    }
-
-    pub fn create_view(&self, desc: &TextureViewDescriptor<'_>) -> TextureView {
-        let t = &self.0;
+    /// A view of `texture`; it lives until the texture is destroyed.
+    pub fn create_view(&self, texture: Texture, desc: &TextureViewDescriptor<'_>) -> TextureView {
+        let d = self.0;
+        let t = d.textures.hot(texture.0);
+        let tc = d.textures.cold(texture.0);
+        let (size, mip_levels, format, usage, image) = (t.size, t.mips, t.format, tc.usage, t.raw);
         let mips = desc
             .mip_level_count
-            .unwrap_or(t.mip_level_count - desc.base_mip_level);
+            .unwrap_or(mip_levels - desc.base_mip_level);
         let layers = desc
             .array_layer_count
-            .unwrap_or(t.size.depth_or_array_layers - desc.base_array_layer);
+            .unwrap_or(size.depth_or_array_layers - desc.base_array_layer);
         let dimension = desc.dimension.unwrap_or(if layers == 1 {
             TextureViewDimension::D2
         } else {
             TextureViewDimension::D2Array
         });
         let mut info = vk::ImageViewCreateInfo::default();
-        info.image = t.raw;
+        info.image = image;
         info.view_type = super::conv::view_type(dimension);
-        info.format = super::conv::format(t.format);
+        info.format = super::conv::format(format);
         info.subresource_range = vk::ImageSubresourceRange {
-            aspect_mask: super::conv::aspect(t.format),
+            aspect_mask: super::conv::aspect(format),
             base_mip_level: desc.base_mip_level,
             level_count: mips,
             base_array_layer: desc.base_array_layer,
             layer_count: layers,
         };
-        let dev = &t.dev;
         let mut raw = vk::ImageView::NULL;
         // SAFETY: valid create info and out pointer.
-        let r =
-            unsafe { (dev.fns.create_image_view)(dev.handle, &info, core::ptr::null(), &mut raw) };
+        let r = unsafe { (d.fns.create_image_view)(d.handle, &info, core::ptr::null(), &mut raw) };
         super::device::check(r, "vkCreateImageView");
-        dev.name(vk::ObjectType::IMAGE_VIEW, raw.0, desc.label);
-        let index = if t.usage.contains(TextureUsages::TEXTURE_BINDING) {
-            dev.bindless
-                .bind(dev.handle, &dev.fns, raw, dimension, t.format.is_depth())
+        d.name(vk::ObjectType::IMAGE_VIEW, raw.0, desc.label);
+        let index = if usage.contains(TextureUsages::TEXTURE_BINDING) {
+            d.bindless
+                .bind(d.handle, &d.fns, raw, dimension, format.is_depth())
         } else {
             u32::MAX
         };
-        TextureView(Arc::new(TextureViewInner {
-            texture: self.clone(),
-            raw,
-            owned: true,
-            base_mip: desc.base_mip_level,
-            mips,
-            base_layer: desc.base_array_layer,
-            layers,
-            index,
-            binding: super::bindless::binding_of(dimension),
-        }))
+        let views = &tc.views;
+        let id = d.views.insert(
+            ViewHot {
+                raw,
+                texture: texture.0,
+                index,
+                base_mip: desc.base_mip_level,
+                base_layer: desc.base_array_layer,
+            },
+            ViewCold {
+                mips,
+                layers,
+                binding: super::bindless::binding_of(dimension),
+                next: views.load(Ordering::Relaxed),
+            },
+        );
+        views.store(id, Ordering::Relaxed);
+        TextureView(id)
     }
 }
 
-#[derive(Clone)]
-pub struct TextureView(pub(super) Arc<TextureViewInner>);
-
-pub(super) struct TextureViewInner {
-    pub(super) texture: Texture,
-    pub(super) raw: vk::ImageView,
-    pub(super) owned: bool,
-    pub(super) base_mip: u32,
-    pub(super) mips: u32,
-    pub(super) base_layer: u32,
-    pub(super) layers: u32,
-    pub(super) index: u32,
-    pub(super) binding: u32,
-}
-
-impl Drop for TextureViewInner {
-    fn drop(&mut self) {
-        if self.owned {
-            let dev = &self.texture.0.dev;
-            dev.bury(Dead::ImageView(self.raw));
-            if self.index != u32::MAX {
-                dev.bury(Dead::Slot {
-                    binding: self.binding,
-                    slot: self.index,
-                });
-            }
+impl TextureCold {
+    pub(super) fn new(alloc: Option<Allocation>, usage: TextureUsages) -> Self {
+        Self {
+            alloc,
+            usage,
+            views: AtomicU32::new(NO_VIEW),
         }
     }
-}
 
-impl TextureView {
-    pub fn texture(&self) -> &Texture {
-        &self.0.texture
-    }
-
-    pub fn raw(&self) -> vk::ImageView {
-        self.0.raw
-    }
-
-    /// The view's index in its bindless array, what shaders take; [`u32::MAX`] when the texture has no
-    /// `TEXTURE_BINDING` usage.
-    pub fn index(&self) -> u32 {
-        self.0.index
-    }
-}
-
-#[derive(Clone)]
-pub struct RenderPipeline(pub(super) Arc<RenderPipelineInner>);
-
-pub(super) struct RenderPipelineInner {
-    pub(super) dev: Arc<DeviceInner>,
-    pub(super) pipeline: vk::Pipeline,
-}
-
-impl Drop for RenderPipelineInner {
-    fn drop(&mut self) {
-        self.dev.bury(Dead::Pipeline(self.pipeline));
+    /// The newest view, [`NO_VIEW`] when the texture has none; the rest follow through [`ViewCold::next`].
+    pub(super) fn first_view(&self) -> u32 {
+        self.views.load(Ordering::Relaxed)
     }
 }

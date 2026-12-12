@@ -5,14 +5,12 @@ use core::mem::MaybeUninit;
 use variadics_please::all_tuples_enumerated;
 
 use crate::{
-    bundle::{Bundle, BundleFromComponents, DynamicBundle, NoBundleEffect},
+    bundle::{Bundle, BundleFromComponents, DynamicBundle},
     component::{Component, ComponentId, Components, ComponentsRegistrator, StorageType},
     world::EntityWorldMut,
 };
 
-// SAFETY:
-// - `Bundle::component_ids` calls `ids` for C's component id (and nothing else)
-// - `Bundle::get_components` is called exactly once for C and passes the component's storage type based on its associated constant.
+// SAFETY: `Bundle::component_ids` calls `ids` for C's component id (and nothing else).
 unsafe impl<C: Component> Bundle for C {
     fn component_ids(
         components: &mut ComponentsRegistrator,
@@ -25,17 +23,14 @@ unsafe impl<C: Component> Bundle for C {
     }
 }
 
-// SAFETY:
-// - `Bundle::from_components` calls `func` exactly once for C, which is the exact value returned by `Bundle::component_ids`.
+// SAFETY: `Bundle::from_components` calls `func` exactly once for C, which is the exact value returned by `Bundle::component_ids`.
 unsafe impl<C: Component> BundleFromComponents for C {
     unsafe fn from_components<T, F>(ctx: &mut T, func: &mut F) -> Self
     where
-        // Ensure that the `OwningPtr` is used correctly
         F: for<'a> FnMut(&'a mut T) -> OwningPtr<'a>,
         Self: Sized,
     {
         let ptr = func(ctx);
-        // Safety: The id given in `component_ids` is for `Self`
         unsafe { ptr.read() }
     }
 }
@@ -62,12 +57,7 @@ macro_rules! tuple_impl {
             reason = "Zero-length tuples won't use any of the parameters."
         )]
         $(#[$meta])*
-        // SAFETY:
-        // - `Bundle::component_ids` calls `ids` for each component type in the
-        // bundle, in the exact order that `DynamicBundle::get_components` is called.
-        // - `Bundle::from_components` calls `func` exactly once for each `ComponentId` returned by `Bundle::component_ids`.
-        // - `Bundle::get_components` is called exactly once for each member. Relies on the above implementation to pass the correct
-        //   `StorageType` into the callback.
+        // SAFETY: `Bundle::component_ids` calls `ids` for each component type in the bundle, in the exact order that `DynamicBundle::get_components` is called.
         unsafe impl<$($name: Bundle),*> Bundle for ($($name,)*) {
             fn component_ids<'a>(components: &'a mut ComponentsRegistrator) -> impl Iterator<Item = ComponentId> + use<$($name,)*> {
                 iter::empty()$(.chain(<$name as Bundle>::component_ids(components)))*
@@ -84,12 +74,7 @@ macro_rules! tuple_impl {
             reason = "Zero-length tuples won't use any of the parameters."
         )]
         $(#[$meta])*
-        // SAFETY:
-        // - `Bundle::component_ids` calls `ids` for each component type in the
-        // bundle, in the exact order that `DynamicBundle::get_components` is called.
-        // - `Bundle::from_components` calls `func` exactly once for each `ComponentId` returned by `Bundle::component_ids`.
-        // - `Bundle::get_components` is called exactly once for each member. Relies on the above implementation to pass the correct
-        //   `StorageType` into the callback.
+        // SAFETY: `Bundle::component_ids` calls `ids` for each component type in the bundle, in the exact order that `DynamicBundle::get_components` is called.
         unsafe impl<$($name: BundleFromComponents),*> BundleFromComponents for ($($name,)*) {
             #[allow(
                 clippy::unused_unit,
@@ -156,8 +141,6 @@ macro_rules! tuple_impl {
             }
         }
 
-        $(#[$meta])*
-        impl<$($name: NoBundleEffect),*> NoBundleEffect for ($($name,)*) {}
     }
 }
 

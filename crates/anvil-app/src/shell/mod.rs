@@ -25,14 +25,14 @@ mod keys;
 pub mod logger;
 mod window;
 
-pub use cursor::{CursorImage, WantedCursor};
+pub use cursor::{CursorImage, CursorImages, WantedCursor};
 
 use crate::input::{
     Button, ButtonState, Key, KeyCode, KeyboardFocusLost, KeyboardInput, MouseButtonInput,
     MouseMotion, MouseScrollUnit, MouseWheel,
 };
 use crate::prelude::*;
-use anvil_appcore::{AppExit, PluginsState};
+use anvil_appcore::AppExit;
 use anvil_platform::time::Instant;
 use anvil_scene::math::{DVec2, UVec2, Vec2};
 use anvil_scene::window::{Monitors, PresentMode, Window, WindowCloseRequested, WindowFocused};
@@ -60,10 +60,11 @@ impl Plugin for ShellPlugin {
         ))
         .init_default::<Monitors>()
         .init_default::<WantedCursor>()
+        .init_default::<CursorImages>()
         .set_runner(run)
         .add_systems(Last, exit_after_close);
-        crate::add_frame_msg::<WindowFocused>(app);
-        crate::add_frame_msg::<WindowCloseRequested>(app);
+        app.add_frame_message::<WindowFocused>();
+        app.add_frame_message::<WindowCloseRequested>();
     }
 }
 
@@ -82,11 +83,6 @@ fn exit_after_close(
 }
 
 fn run(mut app: App) -> AppExit {
-    while app.plugins_state() == PluginsState::Adding {
-        core::hint::spin_loop();
-    }
-    app.finish();
-    app.cleanup();
     let mut platform = match Platform::open(&window::config(app.world())) {
         Ok(platform) => platform,
         Err(e) => {
@@ -97,10 +93,12 @@ fn run(mut app: App) -> AppExit {
     anvil_platform::signal::install_interrupt();
     let main = MainWindow::create(&platform, app.world_mut());
     window::refresh_monitors(&platform, app.world_mut());
+    let focused = app.world().resource::<Window>().focused;
     let mut shell = Shell {
         app,
         exit: None,
         main,
+        focused,
         monitors_stale: false,
         pressed: 0,
         modifiers: None,
@@ -108,13 +106,13 @@ fn run(mut app: App) -> AppExit {
         next_tick: Instant::now(),
     };
     while shell.exit.is_none() {
-        let timeout = if shell.focused() {
+        let timeout = if shell.focused {
             Duration::ZERO
         } else {
             shell.next_tick.duration_since(Instant::now())
         };
         platform.pump(Some(timeout), &mut |event| shell.event(event));
-        if shell.focused() || shell.event_received || Instant::now() >= shell.next_tick {
+        if shell.focused || shell.event_received || Instant::now() >= shell.next_tick {
             shell.update(&mut platform);
             shell.event_received = false;
         }
@@ -129,6 +127,8 @@ struct Shell {
     app: App,
     exit: Option<AppExit>,
     main: MainWindow,
+    /// `Window::focused`, which only `Event::Focused` writes.
+    focused: bool,
     monitors_stale: bool,
     /// Held keys, one bit per `KeyCode` discriminant (the table has at most 128).
     pressed: u128,
@@ -140,10 +140,6 @@ struct Shell {
 }
 
 impl Shell {
-    fn focused(&self) -> bool {
-        self.app.world().resource::<Window>().focused
-    }
-
     fn update(&mut self, platform: &mut Platform) {
         if self.monitors_stale {
             self.monitors_stale = false;
@@ -184,6 +180,7 @@ impl Shell {
             }
             Event::Moved | Event::MonitorsChanged => self.monitors_stale = true,
             Event::Focused(focused) => {
+                self.focused = focused;
                 self.main.on_focused(self.app.world_mut(), focused);
                 self.app
                     .world_mut()
@@ -217,7 +214,7 @@ impl Shell {
                 alt,
                 super_,
             } => {
-                if self.focused() {
+                if self.focused {
                     self.modifiers = Some([shift, control, alt, super_]);
                 }
             }

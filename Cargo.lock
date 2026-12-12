@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "anvil-app"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "anvil-appcore",
  "anvil-base",
@@ -18,19 +18,17 @@ dependencies = [
 
 [[package]]
 name = "anvil-appcore"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
- "anvil-base",
  "anvil-ecs",
  "anvil-platform",
  "anvil-tasks",
- "log",
  "variadics_please",
 ]
 
 [[package]]
 name = "anvil-base"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "anvil-platform",
  "bytemuck",
@@ -41,7 +39,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-ecs"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "anvil-base",
  "anvil-ecs-macros",
@@ -51,7 +49,6 @@ dependencies = [
  "anvil-utils",
  "arrayvec",
  "bitflags",
- "concurrent-queue",
  "fixedbitset",
  "indexmap",
  "log",
@@ -64,7 +61,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-ecs-macros"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -73,7 +70,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-gfx"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "anvil-app",
  "anvil-appcore",
@@ -92,7 +89,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-platform"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "foldhash",
  "hashbrown",
@@ -101,11 +98,11 @@ dependencies = [
 
 [[package]]
 name = "anvil-ptr"
-version = "0.2.7"
+version = "0.3.0"
 
 [[package]]
 name = "anvil-scene"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "anvil-appcore",
  "anvil-ecs",
@@ -115,7 +112,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-shader-build"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "lz4-sys",
  "serde_json",
@@ -123,7 +120,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-sound"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "anvil-platform",
  "lewton",
@@ -132,18 +129,15 @@ dependencies = [
 
 [[package]]
 name = "anvil-tasks"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "anvil-base",
  "anvil-platform",
- "async-task",
- "concurrent-queue",
- "futures-lite",
 ]
 
 [[package]]
 name = "anvil-utils"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "anvil-base",
  "disqualified",
@@ -151,11 +145,11 @@ dependencies = [
 
 [[package]]
 name = "anvil-vk"
-version = "0.2.7"
+version = "0.3.0"
 
 [[package]]
 name = "anvil-vkgen"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "roxmltree",
@@ -163,7 +157,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-window"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "anvil-platform",
  "libc",
@@ -180,12 +174,6 @@ name = "arrayvec"
 version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
-
-[[package]]
-name = "async-task"
-version = "4.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ba73fde82d895a41b0f864a3657264424d9804474e343edc5ca2a4a804218736"
 
 [[package]]
 name = "bitflags"
@@ -215,28 +203,13 @@ dependencies = [
 
 [[package]]
 name = "cc"
-version = "1.13.0"
+version = "1.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "53b4e5299ae8fd0d9e848f3efafd5b4feed729b8c731df9d62375cb1efdc3f4e"
+checksum = "e2c83b047f9bcb5587644e37662f4d130495e397921920a78a9f7508bb9f9fc9"
 dependencies = [
  "find-msvc-tools",
  "shlex",
 ]
-
-[[package]]
-name = "concurrent-queue"
-version = "2.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ca0197aee26d1ae37445ee532fefce43251d24cc7c166799f4d46817f1d3973"
-dependencies = [
- "crossbeam-utils",
-]
-
-[[package]]
-name = "crossbeam-utils"
-version = "0.8.23"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
 name = "disqualified"
@@ -252,9 +225,9 @@ checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
 name = "find-msvc-tools"
-version = "0.1.17"
+version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f35b0b9b788e7109a8eb0607f5c8a13495edee3ef8e246f60f0664a7cd25b277"
+checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
 name = "fixedbitset"
@@ -269,22 +242,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
-name = "futures-core"
-version = "0.3.34"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "92d699e522242e69e3003b94ecc1f960f3a5e015aa7c5d7486e65ad01dd94f5e"
-
-[[package]]
-name = "futures-lite"
-version = "2.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "28aadd44bf60a243dd4f49b467a5ff30fee9e4dbaed326795d433ffa8a561730"
-dependencies = [
- "futures-core",
- "pin-project-lite",
-]
-
-[[package]]
 name = "hashbrown"
 version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -292,9 +249,9 @@ checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 
 [[package]]
 name = "indexmap"
-version = "2.14.2"
+version = "2.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
+checksum = "79f7d9f3c5adb32b20c91a75e49ba642d67cf8a0c3df7432e685f2bfefa14b78"
 dependencies = [
  "equivalent",
  "hashbrown",
@@ -367,12 +324,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "105082f2ae42dd9deccf45ed56dbded39960d5cf84214e0ccb87abd0d3a6180b"
 
 [[package]]
-name = "pin-project-lite"
-version = "0.2.19"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
-
-[[package]]
 name = "proc-macro2"
 version = "1.0.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -392,9 +343,9 @@ dependencies = [
 
 [[package]]
 name = "roxmltree"
-version = "0.21.2"
+version = "0.21.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9da7f59328b09405b181fee1018925fad50f157afb43c0c0f5c522c256dd5907"
+checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
 dependencies = [
  "memchr",
 ]

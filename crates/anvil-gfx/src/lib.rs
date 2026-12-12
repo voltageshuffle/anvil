@@ -1,5 +1,5 @@
 //! The engine's generic Vulkan render infrastructure: device, buffers, textures, meshes, pipelines, the view and
-//! material data, colour grading, the compiled shader table and the quad UI (layout, batching, draw pass). Vulkan is
+//! material data, the compiled shader table and the quad UI (layout, batching, draw pass). Vulkan is
 //! the only backend; Linux and Windows are the only targets. [`gpu`] is the thin Vulkan layer over `anvil-vk`; shaders
 //! are Slang, compiled to SPIR-V by `build.rs` (`shader` only looks the variants up), so no shader compiler runs at
 //! startup. A game crate adds its own drawers and shaders over this crate (its `build.rs` imports this crate's shader
@@ -18,7 +18,7 @@
 //! # Contracts
 //! - `Image` is CPU-authoritative and re-uploadable per frame (video frames, procedural images);
 //!   GPU-only targets (no CPU data) are created once.
-//! - `ColorGrading`, `Visibility` (Hidden = not drawn), `NoFrustumCulling`.
+//! - `DollRig`, `Visibility` (Hidden = not drawn), `NoFrustumCulling`.
 //!
 //! Features (none on by default): `ui` (the quad UI and its shader), `gputime` (GPU timestamps), and the window
 //! system surfaces `wayland` / `x11` (Linux; forwarded to `anvil-window`).
@@ -42,11 +42,9 @@ pub mod prelude {
 }
 
 pub mod buffer;
-pub mod device;
 pub mod gpu;
 #[cfg(feature = "gputime")]
 pub mod gputime;
-pub mod grading;
 pub mod material;
 pub mod mesh;
 mod pack;

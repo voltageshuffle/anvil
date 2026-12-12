@@ -13,8 +13,6 @@ path = "src/lib.rs"
 
 [dependencies]
 anvil-ecs = { path = "../anvil-ecs" }
-anvil-base = { path = "../anvil-base" }
 anvil-tasks = { path = "../anvil-tasks" }
 anvil-platform = { path = "../anvil-platform" }
-log.workspace = true
 variadics_please = "2.0"

@@ -1,8 +1,4 @@
 //! The entity allocator: a free list of reusable [`Entity`] values and a cursor for fresh indices.
-//!
-//! Allocation through `&self` is concurrent (parallel systems share `&Entities`), `free` needs `&mut` and so never
-//! overlaps an allocation. The free list must stay pinned while it grows, so it is split into [`Chunk`]s that are
-//! added, never replaced; the length lives in a separate atomic ([`FreeCount`]).
 
 use anvil_base::{
     prelude::{Box, Vec},
@@ -14,19 +10,12 @@ use nonmax::NonMaxU32;
 
 use super::{Entity, EntityIndex};
 
-/// A free-list item: an `Entity` in atomic bits (`Entity::PLACEHOLDER` while unset), so `free` can write through `&self`.
 #[repr(C, align(8))]
 struct Slot {
     inner_entity: AtomicU64,
 }
 
 impl Slot {
-    /// Produces a meaningless empty value. This is a valid but incorrect `Entity`.
-    /// It's valid because the bits do represent a valid bit pattern of an `Entity`.
-    /// It's incorrect because this is in the free buffer even though the entity was never freed.
-    /// Importantly, [`FreeCount`] determines which part of the free buffer is the free list.
-    /// An empty slot may be in the free buffer, but should not be in the free list.
-    /// This can be thought of as the `MaybeUninit` uninit in `Vec`'s excess capacity.
     const fn empty() -> Self {
         let source = Entity::PLACEHOLDER;
         Self {
@@ -34,31 +23,24 @@ impl Slot {
         }
     }
 
-    /// Sets the entity at this slot.
     #[inline]
     fn set_entity(&self, entity: Entity) {
         self.inner_entity.store(entity.to_bits(), Ordering::Relaxed);
     }
 
-    /// Gets the stored entity. The result will be [`Entity::PLACEHOLDER`] unless [`set_entity`](Self::set_entity) has been called.
     #[inline]
     fn get_entity(&self) -> Entity {
         let inner = self.inner_entity.load(Ordering::Relaxed);
         // SAFETY: This is always sourced from a proper entity.
-        // Even if the low and high bits don't come from the same entity,
-        // this still forms a valid entity since both the index and generation are valid.
         unsafe { Entity::try_from_bits(inner).unwrap_unchecked() }
     }
 }
 
-/// Each chunk stores a buffer of [`Slot`]s at a fixed capacity.
 struct Chunk {
-    /// Points to the first slot. If this is null, we need to allocate it.
     first: AtomicPtr<Slot>,
 }
 
 impl Chunk {
-    /// Constructs a null [`Chunk`].
     const fn new() -> Self {
         Self {
             first: AtomicPtr::new(core::ptr::null_mut()),
@@ -66,7 +48,6 @@ impl Chunk {
     }
 
     /// Gets the entity at the index within this chunk.
-    ///
     /// # Safety
     ///
     /// [`Self::set`] must have been called on this index, and no `set` may be concurrent.
@@ -79,7 +60,6 @@ impl Chunk {
     }
 
     /// Sets this entity at this index.
-    ///
     /// # Safety
     ///
     /// Index must be in bounds.
@@ -87,7 +67,6 @@ impl Chunk {
     /// There must be a clear, strict order between this call and the previous `set`s of this `index`.
     #[inline]
     unsafe fn set(&self, index: u32, entity: Entity, chunk_capacity: u32) {
-        // Relaxed is fine here since the caller ensures memory ordering.
         let ptr = self.first.load(Ordering::Relaxed);
         let head = if ptr.is_null() {
             // SAFETY: Ensured by caller.
@@ -97,16 +76,12 @@ impl Chunk {
         };
 
         // SAFETY: caller ensures it is in bounds and we are not fighting with other `set` calls or `get` calls.
-        // A race condition is therefore impossible.
-        // The address can't wrap or pass isize max since this addition is within an allocation.
-        // For that to happen, you would first run out of memory in practice.
         let target = unsafe { &*head.add(index as usize) };
 
         target.set_entity(entity);
     }
 
     /// Initializes the chunk to be valid, returning the pointer.
-    ///
     /// # Safety
     ///
     /// This must not be called concurrently with itself.
@@ -116,13 +91,11 @@ impl Chunk {
         buff.reserve_exact(chunk_capacity as usize);
         buff.resize_with(chunk_capacity as usize, Slot::empty);
         let ptr = buff.as_mut_ptr();
-        // Relaxed is fine here since this is not called concurrently.
         self.first.store(ptr, Ordering::Relaxed);
         ptr
     }
 
     /// Frees memory
-    ///
     /// # Safety
     ///
     /// `chunk_capacity` must be the same as it was initialized with.
@@ -137,51 +110,32 @@ impl Chunk {
     }
 }
 
-/// This is a buffer that has been split into power-of-two sized chunks, so that each chunk is pinned in memory.
-/// Conceptually, each chunk is put end-to-end to form the buffer. This ultimately avoids copying elements on resize,
-/// while allowing it to expand in capacity as needed. A separate system must track the length of the list in the buffer.
-/// Each chunk is twice as large as the last, except for the first two which have a capacity of 512.
 struct FreeBuffer([Chunk; Self::NUM_CHUNKS as usize]);
 
 impl FreeBuffer {
     const NUM_CHUNKS: u32 = 24;
     const NUM_SKIPPED: u32 = u32::BITS - Self::NUM_CHUNKS;
 
-    /// Constructs an empty [`FreeBuffer`].
     const fn new() -> Self {
         Self([const { Chunk::new() }; Self::NUM_CHUNKS as usize])
     }
 
-    /// Computes the capacity of the chunk at this index within [`Self::NUM_CHUNKS`].
-    /// The first 2 have length 512 (2^9) and the last has length (2^31)
     #[inline]
     const fn capacity_of_chunk(chunk_index: u32) -> u32 {
-        // We do this because we're skipping the first `NUM_SKIPPED` powers, so we need to make up for them by doubling the first index.
-        // This is why the first 2 indices both have a capacity of 512.
         let corrected = if chunk_index == 0 { 1 } else { chunk_index };
-        // We add NUM_SKIPPED because the total capacity should be as if [`Self::NUM_CHUNKS`] were 32.
-        // This skips the first NUM_SKIPPED powers.
         let corrected = corrected + Self::NUM_SKIPPED;
-        // This bit shift is just 2^corrected.
         1 << corrected
     }
 
-    /// For this index in the whole buffer, returns the index of the [`Chunk`], the index within that chunk, and the capacity of that chunk.
     #[inline]
     const fn index_info(full_index: u32) -> (u32, u32, u32) {
-        // We do a `saturating_sub` because we skip the first `NUM_SKIPPED` powers to make space for the first chunk's entity count.
-        // The -1 is because this is the number of chunks, but we want the index in the end.
-        // We store chunks in smallest to biggest order, so we need to reverse it.
         let chunk_index = (Self::NUM_CHUNKS - 1).saturating_sub(full_index.leading_zeros());
         let chunk_capacity = Self::capacity_of_chunk(chunk_index);
-        // We only need to cut off this particular bit.
-        // The capacity is only one bit, and if other bits needed to be dropped, `leading` would have been greater
         let index_in_chunk = full_index & !chunk_capacity;
 
         (chunk_index, index_in_chunk, chunk_capacity)
     }
 
-    /// For this index in the whole buffer, returns the [`Chunk`], the index within that chunk, and the capacity of that chunk.
     #[inline]
     fn index_in_chunk(&self, full_index: u32) -> (&Chunk, u32, u32) {
         let (chunk_index, index_in_chunk, chunk_capacity) = Self::index_info(full_index);
@@ -200,7 +154,6 @@ impl FreeBuffer {
     }
 
     /// Sets an entity at an index.
-    ///
     /// # Safety
     ///
     /// This must not be called on the same buffer concurrently.
@@ -224,11 +177,6 @@ impl Drop for FreeBuffer {
     }
 }
 
-/// The length of the free list, in the low bits of one atomic.
-///
-/// `LENGTH_0` is added so that popping an empty list (an allocation that falls through to the fresh cursor)
-/// may dip below zero, which [`length`](Self::length) clamps back to 0. Fewer than `u32::MAX` such pops can happen
-/// before the fresh cursor overflows, so the value never wraps. `free` (exclusive access) restores the length.
 struct FreeCount(AtomicU64);
 
 impl FreeCount {
@@ -245,7 +193,6 @@ impl FreeCount {
             .saturating_sub(Self::LENGTH_0) as u32
     }
 
-    /// Pops one element off the length, returning the length before.
     #[inline]
     fn pop(&self) -> u32 {
         self.0
@@ -260,7 +207,6 @@ impl FreeCount {
     }
 }
 
-/// The free list: conceptually a `Vec<Entity>` of entities pending reuse.
 struct FreeList {
     buffer: FreeBuffer,
     len: FreeCount,
@@ -280,7 +226,6 @@ impl FreeList {
     }
 
     /// Appends `entities` to the free list.
-    ///
     /// # Safety
     ///
     /// Must not overlap [`Self::free`] or [`Self::alloc`] calls (guaranteed by `&mut Allocator`).
@@ -296,7 +241,6 @@ impl FreeList {
     }
 
     /// Pops a freed [`Entity`] if one is available.
-    ///
     /// # Safety
     ///
     /// Must not overlap [`Self::free`] calls (guaranteed by `&Allocator` vs `&mut Allocator`).
@@ -309,7 +253,6 @@ impl FreeList {
 }
 
 struct FreshAllocator {
-    /// The next never-used [`EntityIndex`].
     next_entity_index: AtomicU32,
 }
 
@@ -336,13 +279,9 @@ impl FreshAllocator {
     }
 }
 
-/// Hands out unique [`Entity`] values and reuses freed ones.
-///
-/// Not `Clone`: it relies on being the only holder of `free` permission.
 pub(crate) struct Allocator {
     free: FreeList,
     fresh: FreshAllocator,
-    /// Batches frees so the shared free list is touched once per 128 entities.
     local_free: Box<ArrayVec<Entity, 128>>,
 }
 

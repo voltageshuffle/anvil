@@ -3,6 +3,7 @@ extern crate std;
 mod synth;
 
 use super::*;
+use crate::bank;
 use alloc::format;
 use alloc::vec;
 use ogg_nrp::{Packet, StreamState};
@@ -63,10 +64,8 @@ fn stream(shape: &Shape, seq: &[Pkt], seed: u64, one_per_page: bool) -> (Vec<u8>
 
 /// Every sample the file decodes to, after its channel count and rate.
 fn decode(bytes: &[u8]) -> Option<(u16, u32, Vec<f32>)> {
-    let mut d = SoundFile {
-        bytes: Arc::from(bytes),
-    }
-    .decoder()?;
+    let id = bank::insert(bytes.into(), None).expect("bank slot");
+    let mut d = Decoder::new(Reader::new(id))?;
     let (channels, rate) = (d.channels(), d.rate());
     // A damaged or tiny stream must end long before this.
     let samples: Vec<f32> = d.by_ref().take(1 << 24).collect();

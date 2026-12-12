@@ -3288,65 +3288,6 @@ impl Default for PhysicalDeviceVulkan13Features {
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct PhysicalDeviceVulkan13Properties {
-    pub s_type: StructureType,
-    pub p_next: *mut c_void,
-    pub min_subgroup_size: u32,
-    pub max_subgroup_size: u32,
-    pub max_compute_workgroup_subgroups: u32,
-    pub required_subgroup_size_stages: ShaderStageFlags,
-    pub max_inline_uniform_block_size: u32,
-    pub max_per_stage_descriptor_inline_uniform_blocks: u32,
-    pub max_per_stage_descriptor_update_after_bind_inline_uniform_blocks: u32,
-    pub max_descriptor_set_inline_uniform_blocks: u32,
-    pub max_descriptor_set_update_after_bind_inline_uniform_blocks: u32,
-    pub max_inline_uniform_total_size: u32,
-    pub integer_dot_product8_bit_unsigned_accelerated: Bool32,
-    pub integer_dot_product8_bit_signed_accelerated: Bool32,
-    pub integer_dot_product8_bit_mixed_signedness_accelerated: Bool32,
-    pub integer_dot_product4x8_bit_packed_unsigned_accelerated: Bool32,
-    pub integer_dot_product4x8_bit_packed_signed_accelerated: Bool32,
-    pub integer_dot_product4x8_bit_packed_mixed_signedness_accelerated: Bool32,
-    pub integer_dot_product16_bit_unsigned_accelerated: Bool32,
-    pub integer_dot_product16_bit_signed_accelerated: Bool32,
-    pub integer_dot_product16_bit_mixed_signedness_accelerated: Bool32,
-    pub integer_dot_product32_bit_unsigned_accelerated: Bool32,
-    pub integer_dot_product32_bit_signed_accelerated: Bool32,
-    pub integer_dot_product32_bit_mixed_signedness_accelerated: Bool32,
-    pub integer_dot_product64_bit_unsigned_accelerated: Bool32,
-    pub integer_dot_product64_bit_signed_accelerated: Bool32,
-    pub integer_dot_product64_bit_mixed_signedness_accelerated: Bool32,
-    pub integer_dot_product_accumulating_saturating8_bit_unsigned_accelerated: Bool32,
-    pub integer_dot_product_accumulating_saturating8_bit_signed_accelerated: Bool32,
-    pub integer_dot_product_accumulating_saturating8_bit_mixed_signedness_accelerated: Bool32,
-    pub integer_dot_product_accumulating_saturating4x8_bit_packed_unsigned_accelerated: Bool32,
-    pub integer_dot_product_accumulating_saturating4x8_bit_packed_signed_accelerated: Bool32,
-    pub integer_dot_product_accumulating_saturating4x8_bit_packed_mixed_signedness_accelerated:
-        Bool32,
-    pub integer_dot_product_accumulating_saturating16_bit_unsigned_accelerated: Bool32,
-    pub integer_dot_product_accumulating_saturating16_bit_signed_accelerated: Bool32,
-    pub integer_dot_product_accumulating_saturating16_bit_mixed_signedness_accelerated: Bool32,
-    pub integer_dot_product_accumulating_saturating32_bit_unsigned_accelerated: Bool32,
-    pub integer_dot_product_accumulating_saturating32_bit_signed_accelerated: Bool32,
-    pub integer_dot_product_accumulating_saturating32_bit_mixed_signedness_accelerated: Bool32,
-    pub integer_dot_product_accumulating_saturating64_bit_unsigned_accelerated: Bool32,
-    pub integer_dot_product_accumulating_saturating64_bit_signed_accelerated: Bool32,
-    pub integer_dot_product_accumulating_saturating64_bit_mixed_signedness_accelerated: Bool32,
-    pub storage_texel_buffer_offset_alignment_bytes: DeviceSize,
-    pub storage_texel_buffer_offset_single_texel_alignment: Bool32,
-    pub uniform_texel_buffer_offset_alignment_bytes: DeviceSize,
-    pub uniform_texel_buffer_offset_single_texel_alignment: Bool32,
-    pub max_buffer_size: DeviceSize,
-}
-impl Default for PhysicalDeviceVulkan13Properties {
-    fn default() -> Self {
-        let mut s: Self = unsafe { core::mem::zeroed() };
-        s.s_type = StructureType::PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES;
-        s
-    }
-}
-#[repr(C)]
-#[derive(Clone, Copy)]
 pub struct PipelineColorBlendAttachmentState {
     pub blend_enable: Bool32,
     pub src_color_blend_factor: BlendFactor,
@@ -4326,7 +4267,6 @@ pub type PFN_vkResetCommandPool =
 pub type PFN_vkResetFences = unsafe extern "system" fn(Device, u32, *const Fence) -> VkResult;
 pub type PFN_vkSetDebugUtilsObjectNameEXT =
     unsafe extern "system" fn(Device, *const DebugUtilsObjectNameInfoEXT) -> VkResult;
-pub type PFN_vkSetDeviceMemoryPriorityEXT = unsafe extern "system" fn(Device, DeviceMemory, f32);
 pub type PFN_vkUpdateDescriptorSets = unsafe extern "system" fn(
     Device,
     u32,
@@ -4641,7 +4581,6 @@ pub struct DeviceFns {
     pub reset_command_pool: PFN_vkResetCommandPool,
     pub reset_fences: PFN_vkResetFences,
     pub set_debug_utils_object_name_ext: Option<PFN_vkSetDebugUtilsObjectNameEXT>,
-    pub set_device_memory_priority_ext: Option<PFN_vkSetDeviceMemoryPriorityEXT>,
     pub update_descriptor_sets: PFN_vkUpdateDescriptorSets,
     pub wait_for_fences: PFN_vkWaitForFences,
 }
@@ -5128,13 +5067,6 @@ impl DeviceFns {
                     core::mem::transmute::<
                         unsafe extern "system" fn(),
                         PFN_vkSetDebugUtilsObjectNameEXT,
-                    >(f)
-                }),
-            set_device_memory_priority_ext:
-                get(c"vkSetDeviceMemoryPriorityEXT").map(|f| unsafe {
-                    core::mem::transmute::<
-                        unsafe extern "system" fn(),
-                        PFN_vkSetDeviceMemoryPriorityEXT,
                     >(f)
                 }),
             update_descriptor_sets: match get(c"vkUpdateDescriptorSets") {

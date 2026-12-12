@@ -1,94 +1,22 @@
 use crate::change_detection::Tick;
-use alloc::borrow::ToOwned;
-use core::mem;
 
 /// Types that can read change detection information.
-/// This change detection is controlled by [`DetectChangesMut`] types such as [`ResMut`].
 pub trait DetectChanges {
-    /// Returns `true` if this value was added after the system last ran.
     fn is_added(&self) -> bool;
 
-    /// Returns `true` if this value was added or mutably dereferenced
-    /// either since the last time the system ran or, if the system never ran,
-    /// since the beginning of the program.
-    ///
-    /// To check if the value was mutably dereferenced only,
-    /// use `this.is_changed() && !this.is_added()`.
     fn is_changed(&self) -> bool;
 
-    /// Returns `true` if this value was added after the `other` tick.
-    fn is_added_after(&self, other: Tick) -> bool;
-
-    /// Returns `true` if this value was added or mutably dereferenced
-    /// after the `other` tick.
-    fn is_changed_after(&self, other: Tick) -> bool;
-
-    /// Returns the change tick recording the time this data was most recently changed.
-    ///
-    /// Note that components and resources are also marked as changed upon insertion.
-    ///
-    /// For comparison, the previous change tick of a system can be read using the
-    /// `SystemChangeTick`
-    /// [`SystemParam`](crate::system::SystemParam).
     fn last_changed(&self) -> Tick;
-
-    /// Returns the change tick recording the time this data was added.
-    fn added(&self) -> Tick;
-
-    /// Returns the change tick of the current run of this system.
-    fn this_run(&self) -> Tick;
-
-    /// Returns the change tick of the last run of this system.
-    fn last_run(&self) -> Tick;
 }
 
 /// Types that implement reliable change detection.
 pub trait DetectChangesMut: DetectChanges {
-    /// The type contained within this smart pointer
-    ///
-    /// For example, for `ResMut<T>` this would be `T`.
     type Inner: ?Sized;
 
-    /// Flags this value as having been changed.
-    ///
-    /// Mutably accessing this smart pointer will automatically flag this value as having been changed.
-    /// However, mutation through interior mutability requires manual reporting.
-    ///
-    /// **Note**: This operation cannot be undone.
     fn set_changed(&mut self);
 
-    /// Flags this value as having been added.
-    ///
-    /// It is not normally necessary to call this method.
-    /// The 'added' tick is set when the value is first added,
-    /// and is not normally changed afterwards.
-    ///
-    /// **Note**: This operation cannot be undone.
-    fn set_added(&mut self);
-
-    /// Manually sets the change tick recording the time when this data was last mutated.
-    fn set_last_changed(&mut self, last_changed: Tick);
-
-    /// Manually sets the added tick recording the time when this data was last added.
-    fn set_last_added(&mut self, last_added: Tick);
-
-    // NOTE: if you are changing the following comment also change the [`ContiguousMut::bypass_change_detection`] comment.
-    /// Manually bypasses change detection, allowing you to mutate the underlying value without updating the change tick.
     fn bypass_change_detection(&mut self) -> &mut Self::Inner;
 
-    /// Overwrites this smart pointer with the given value, if and only if `*self != value`.
-    /// Returns `true` if the value was overwritten, and returns `false` if it was not.
-    ///
-    /// This is useful to ensure change detection is only triggered when the underlying value
-    /// changes, instead of every time it is mutably accessed.
-    ///
-    /// If you're dealing with non-trivial structs which have multiple fields of non-trivial size,
-    /// then consider applying a `map_unchanged` beforehand to allow changing only the relevant
-    /// field and prevent unnecessary copying and cloning.
-    /// See the docs of [`Mut::map_unchanged`], [`MutUntyped::map_unchanged`],
-    /// [`ResMut::map_unchanged`] or [`NonSendMut::map_unchanged`] for an example
-    ///
-    /// If you need the previous value, use [`replace_if_neq`](DetectChangesMut::replace_if_neq).
     #[inline]
     fn set_if_neq(&mut self, value: Self::Inner) -> bool
     where
@@ -103,55 +31,6 @@ pub trait DetectChangesMut: DetectChanges {
             false
         }
     }
-
-    /// Overwrites this smart pointer with the given value, if and only if `*self != value`,
-    /// returning the previous value if this occurs.
-    ///
-    /// This is useful to ensure change detection is only triggered when the underlying value
-    /// changes, instead of every time it is mutably accessed.
-    ///
-    /// If you're dealing with non-trivial structs which have multiple fields of non-trivial size,
-    /// then consider applying a `map_unchanged` beforehand to allow
-    /// changing only the relevant field and prevent unnecessary copying and cloning.
-    /// See the docs of [`Mut::map_unchanged`], [`MutUntyped::map_unchanged`],
-    /// [`ResMut::map_unchanged`] or [`NonSendMut::map_unchanged`] for an example
-    ///
-    /// If you don't need the previous value, use [`set_if_neq`](DetectChangesMut::set_if_neq).
-    #[inline]
-    #[must_use = "If you don't need to handle the previous value, use `set_if_neq` instead."]
-    fn replace_if_neq(&mut self, value: Self::Inner) -> Option<Self::Inner>
-    where
-        Self::Inner: Sized + PartialEq,
-    {
-        let old = self.bypass_change_detection();
-        if *old != value {
-            let previous = mem::replace(old, value);
-            self.set_changed();
-            Some(previous)
-        } else {
-            None
-        }
-    }
-
-    /// Overwrites this smart pointer with a clone of the given value, if and only if `*self != value`.
-    /// Returns `true` if the value was overwritten, and returns `false` if it was not.
-    ///
-    /// This method is useful when the caller only has a borrowed form of `Inner`,
-    /// e.g. when writing a `&str` into a `Mut<String>`.
-    fn clone_from_if_neq<T>(&mut self, value: &T) -> bool
-    where
-        T: ToOwned<Owned = Self::Inner> + ?Sized,
-        Self::Inner: PartialEq<T>,
-    {
-        let old = self.bypass_change_detection();
-        if old != value {
-            value.clone_into(old);
-            self.set_changed();
-            true
-        } else {
-            false
-        }
-    }
 }
 
 macro_rules! change_detection_impl {
@@ -159,46 +38,17 @@ macro_rules! change_detection_impl {
         impl<$($generics),* : ?Sized $(+ $traits)?> DetectChanges for $name<$($generics),*> {
             #[inline]
             fn is_added(&self) -> bool {
-                self.is_added_after(self.ticks.last_run)
+                self.ticks.added.is_newer_than(self.ticks.last_run, self.ticks.this_run)
             }
 
             #[inline]
             fn is_changed(&self) -> bool {
-                self.is_changed_after(self.ticks.last_run)
-            }
-
-            #[inline]
-             fn is_added_after(&self, other: Tick) -> bool {
-                self.ticks
-                    .added
-                    .is_newer_than(other, self.ticks.this_run)
-            }
-
-            #[inline]
-            fn is_changed_after(&self, other: Tick) -> bool {
-                self.ticks
-                    .changed
-                    .is_newer_than(other, self.ticks.this_run)
+                self.ticks.changed.is_newer_than(self.ticks.last_run, self.ticks.this_run)
             }
 
             #[inline]
             fn last_changed(&self) -> Tick {
                 *self.ticks.changed
-            }
-
-            #[inline]
-            fn added(&self) -> Tick {
-                *self.ticks.added
-            }
-
-            #[inline]
-            fn this_run(&self) -> Tick {
-                self.ticks.this_run
-            }
-
-            #[inline]
-            fn last_run(&self) -> Tick {
-                self.ticks.last_run
             }
         }
 
@@ -236,32 +86,6 @@ macro_rules! change_detection_mut_impl {
             }
 
             #[inline]
-            fn set_added(&mut self) {
-                *self.ticks.changed = self.ticks.this_run;
-                *self.ticks.added = self.ticks.this_run;
-                if let Some(summary_tick) = self.ticks.summary_tick {
-                    summary_tick.set(self.ticks.this_run);
-                }
-            }
-
-            #[inline]
-            fn set_last_changed(&mut self, last_changed: Tick) {
-                *self.ticks.changed = last_changed;
-                if let Some(summary_tick) = self.ticks.summary_tick {
-                    summary_tick.set(self.ticks.this_run);
-                }
-            }
-
-            #[inline]
-            fn set_last_added(&mut self, last_added: Tick) {
-                *self.ticks.added = last_added;
-                *self.ticks.changed = last_added;
-                if let Some(summary_tick) = self.ticks.summary_tick {
-                    summary_tick.set(self.ticks.this_run);
-                }
-            }
-
-            #[inline]
             fn bypass_change_detection(&mut self) -> &mut Self::Inner {
                 self.value
             }
@@ -289,18 +113,13 @@ pub(crate) use change_detection_mut_impl;
 macro_rules! impl_methods {
     ($name:ident < $( $generics:tt ),+ >, $target:ty, $($traits:path)?) => {
         impl<$($generics),* : ?Sized $(+ $traits)?> $name<$($generics),*> {
-            /// Consume `self` and return a mutable reference to the
-            /// contained value while marking `self` as "changed".
             #[inline]
             pub fn into_inner(mut self) -> &'w mut $target {
                 self.set_changed();
                 self.value
             }
 
-            /// Returns a `Mut<>` with a smaller lifetime.
-            /// This is useful if you have `&mut
             #[doc = stringify!($name)]
-            /// <T>`, but you need a `Mut<T>`.
             pub fn reborrow(&mut self) -> Mut<'_, $target> {
                 Mut {
                     value: self.value,
@@ -313,26 +132,6 @@ macro_rules! impl_methods {
                     },
                 }
             }
-
-            /// Maps to an inner value by applying a function to the contained reference, without flagging a change.
-            ///
-            /// You should never modify the argument passed to the closure -- if you want to modify the data
-            /// without flagging a change, consider using [`DetectChangesMut::bypass_change_detection`] to make your intent explicit.
-            pub fn map_unchanged<U: ?Sized>(self, f: impl FnOnce(&mut $target) -> &mut U) -> Mut<'w, U> {
-                Mut {
-                    value: f(self.value),
-                    ticks: self.ticks,
-                }
-            }
-
-            /// Allows you access to the dereferenced value of this pointer without immediately
-            /// triggering change detection.
-            pub fn as_deref_mut(&mut self) -> Mut<'_, <$target as Deref>::Target>
-                where $target: DerefMut
-            {
-                self.reborrow().map_unchanged(|v| v.deref_mut())
-            }
-
         }
     };
 }

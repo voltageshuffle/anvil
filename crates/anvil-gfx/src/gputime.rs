@@ -5,14 +5,13 @@
 //! the ticks per frame slot: [`GpuTimes::collect`] reads those of the frame that last used the slot
 //! (labels kept per slot alike) at the start of a frame, never stalling it.
 
-use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::fmt::Write as _;
 
 use anvil_platform::time::Instant;
 use log::{info, warn};
 
-use super::device::{GfxDevice, GfxSurface};
 use super::gpu;
 
 const SLOTS: usize = 64;
@@ -24,22 +23,26 @@ pub struct GpuTimes {
     sums: Vec<(&'static str, f64)>,
     frames: u32,
     since: Instant,
+    /// The whole-frame GPU time (first to last mark, ms) of the latest frame [`Self::collect`] read; `None`
+    /// when that slot had no complete ticks.
+    pub last_total_ms: Option<f32>,
 }
 
 impl GpuTimes {
-    pub fn new(gfx: &GfxDevice, surface: &mut GfxSurface) -> Option<Self> {
-        if !gfx.device.supports_timestamps() {
+    pub fn new(gfx: &gpu::Device, surface: &mut gpu::Surface) -> Option<Self> {
+        if !gfx.supports_timestamps() {
             warn!("gputime: this device has no timestamp queries");
             return None;
         }
-        surface.surface.set_timestamps(true);
+        surface.set_timestamps(true);
         Some(Self {
             labels: [Vec::new(), Vec::new()],
             slot: 0,
-            period_ns: gfx.device.timestamp_period(),
+            period_ns: gfx.timestamp_period(),
             sums: Vec::new(),
             frames: 0,
             since: Instant::now(),
+            last_total_ms: None,
         })
     }
 
@@ -52,6 +55,7 @@ impl GpuTimes {
 
     pub fn collect(&mut self, frame: &gpu::Frame) {
         let ticks = frame.timestamps();
+        self.last_total_ms = None;
         let labels = core::mem::take(&mut self.labels[frame.slot]);
         let n = ticks.len().min(labels.len());
         if n >= 2 {
@@ -60,7 +64,9 @@ impl GpuTimes {
             for i in 1..n {
                 self.add(labels[i], ms_of(ticks[i - 1], ticks[i]));
             }
-            self.add("TOTAL", ms_of(ticks[0], ticks[n - 1]));
+            let total = ms_of(ticks[0], ticks[n - 1]);
+            self.add("TOTAL", total);
+            self.last_total_ms = Some(total as f32);
             self.frames += 1;
         }
         self.labels[frame.slot] = labels;
@@ -69,7 +75,7 @@ impl GpuTimes {
             let mut line = String::new();
             for (label, sum) in &self.sums {
                 if sum / n >= 0.005 {
-                    line.push_str(&format!(" {label} {:.2}", sum / n));
+                    let _ = write!(line, " {label} {:.2}", sum / n);
                 }
             }
             info!("gpu ms/frame over {} frames:{line}", self.frames);

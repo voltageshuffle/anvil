@@ -33,7 +33,7 @@ pub(super) fn clamp_into(src: &[f32], dst: &mut [f32]) {
         }
         while i < n {
             // max/min, not clamp: a NaN sample becomes -1.0.
-            #[allow(clippy::manual_clamp)]
+            #[allow(clippy::manual_clamp, reason = "max/min maps NaN to -1.0")]
             {
                 *d.add(i) = (*s.add(i)).max(-1.0).min(1.0);
             }
@@ -208,8 +208,14 @@ unsafe fn unit_wide(
     let mut g0 = ramp_pairs(gl, gr, dl, dr, 0.0);
     let mut g1 = ramp_pairs(gl, gr, dl, dr, 4.0);
     let d8 = _mm256_setr_ps(
-        8.0 * dl, 8.0 * dr, 8.0 * dl, 8.0 * dr,
-        8.0 * dl, 8.0 * dr, 8.0 * dl, 8.0 * dr,
+        8.0 * dl,
+        8.0 * dr,
+        8.0 * dl,
+        8.0 * dr,
+        8.0 * dl,
+        8.0 * dr,
+        8.0 * dl,
+        8.0 * dr,
     );
     for c in 0..chunks {
         let p = s.add(8 * c * ch);
@@ -221,7 +227,10 @@ unsafe fn unit_wide(
         };
         let o = out.add(16 * c);
         _mm256_storeu_ps(o, _mm256_fmadd_ps(group(0), g0, _mm256_loadu_ps(o)));
-        _mm256_storeu_ps(o.add(8), _mm256_fmadd_ps(group(4), g1, _mm256_loadu_ps(o.add(8))));
+        _mm256_storeu_ps(
+            o.add(8),
+            _mm256_fmadd_ps(group(4), g1, _mm256_loadu_ps(o.add(8))),
+        );
         g0 = _mm256_add_ps(g0, d8);
         g1 = _mm256_add_ps(g1, d8);
     }

@@ -20,9 +20,8 @@ use anvil_vk as vk;
 use super::barriers::{Batch, Range as Sub, Use};
 use super::conv;
 use super::device::Device;
-use super::resources::{Buffer, BufferRange, RenderPipeline, Texture};
-use super::types::Extent3d;
-use super::types::{Load, Rendering};
+use super::resources::{Buffer, BufferRange, RenderPipeline, Texture, TextureHot, TextureView};
+use super::types::{Extent3d, Load, Rendering, TextureFormat};
 
 /// Vertex-buffer slots tracked (Vulkan guarantees at least 16 bindings; the drawers use far fewer).
 const MAX_VERTEX: usize = 16;
@@ -43,12 +42,12 @@ pub struct CommandEncoder {
     index: (vk::Buffer, u64, vk::IndexType),
 }
 
-fn whole(t: &Texture) -> Sub {
+fn whole(t: &TextureHot) -> Sub {
     Sub {
         mip: 0,
-        mips: t.0.mip_level_count,
+        mips: t.mips,
         layer: 0,
-        layers: t.0.size.depth_or_array_layers,
+        layers: t.size.depth_or_array_layers,
     }
 }
 
@@ -96,80 +95,51 @@ impl CommandEncoder {
         self.begin_rendering_with_reads(r, core::iter::empty())
     }
 
-    pub(crate) fn begin_rendering_with_reads<'t>(
+    pub(crate) fn begin_rendering_with_reads(
         &mut self,
-        r: &Rendering<'t>,
-        reads: impl Iterator<Item = &'t Texture>,
+        r: &Rendering<'_>,
+        reads: impl Iterator<Item = Texture>,
     ) -> RenderPass<'_> {
         assert!(
             r.colors.len() <= MAX_COLOR,
             "more than {MAX_COLOR} colour attachments"
         );
-        let d = &*self.dev.0;
+        let d = self.dev.0;
         let (mut width, mut height) = (0, 0);
         {
             let mut states = d.states.lock();
-            let mut extent_of = |v: &super::resources::TextureView| {
-                let t = &v.0.texture.0;
+            let mut attach = |view: TextureView, use_: Use, discard: bool| {
+                let v = d.views.hot(view.0);
+                let t = d.textures.hot(v.texture);
                 debug_assert!(!t.uploaded, "an uploaded texture is never an attachment");
                 debug_assert!(
-                    v.0.mips == 1 && v.0.layers == 1,
+                    d.views.cold(view.0).mips == 1 && d.views.cold(view.0).layers == 1,
                     "attachment views are single-mip, single-layer"
                 );
-                width = conv::mip_dim(t.size.width, v.0.base_mip);
-                height = conv::mip_dim(t.size.height, v.0.base_mip);
+                width = conv::mip_dim(t.size.width, v.base_mip);
+                height = conv::mip_dim(t.size.height, v.base_mip);
+                let range = Sub {
+                    mip: v.base_mip,
+                    mips: 1,
+                    layer: v.base_layer,
+                    layers: 1,
+                };
+                states.transition(v.texture, t.raw, range, use_, discard, &mut self.batch);
             };
             for a in r.colors {
-                extent_of(a.view);
-                let v = &a.view.0;
-                let range = Sub {
-                    mip: v.base_mip,
-                    mips: 1,
-                    layer: v.base_layer,
-                    layers: 1,
-                };
-                let discard = !matches!(a.load, Load::Load);
-                states.transition(
-                    v.texture.0.state,
-                    v.texture.0.raw,
-                    range,
-                    Use::ColorWrite,
-                    discard,
-                    &mut self.batch,
-                );
+                attach(a.view, Use::ColorWrite, !matches!(a.load, Load::Load));
             }
             if let Some(dp) = &r.depth {
-                extent_of(dp.view);
-                let v = &dp.view.0;
-                let range = Sub {
-                    mip: v.base_mip,
-                    mips: 1,
-                    layer: v.base_layer,
-                    layers: 1,
-                };
                 let (use_, discard) = if dp.read_only {
                     (Use::Sampled, false)
                 } else {
                     (Use::DepthWrite, !matches!(dp.load, Load::Load))
                 };
-                states.transition(
-                    v.texture.0.state,
-                    v.texture.0.raw,
-                    range,
-                    use_,
-                    discard,
-                    &mut self.batch,
-                );
+                attach(dp.view, use_, discard);
             }
             for t in r.reads.iter().copied().chain(reads) {
-                states.transition(
-                    t.0.state,
-                    t.0.raw,
-                    whole(t),
-                    Use::Sampled,
-                    false,
-                    &mut self.batch,
-                );
+                let th = d.textures.hot(t.0);
+                states.transition(t.0, th.raw, whole(th), Use::Sampled, false, &mut self.batch);
             }
         }
         let (fns, cb) = (&d.fns, self.cb);
@@ -177,7 +147,7 @@ impl CommandEncoder {
 
         let mut colors = [vk::RenderingAttachmentInfo::default(); MAX_COLOR];
         for (info, a) in colors.iter_mut().zip(r.colors) {
-            info.image_view = a.view.0.raw;
+            info.image_view = d.views.hot(a.view.0).raw;
             info.image_layout = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
             match a.load {
                 Load::Clear(v) => {
@@ -195,7 +165,7 @@ impl CommandEncoder {
         }
         let mut depth = vk::RenderingAttachmentInfo::default();
         if let Some(dp) = &r.depth {
-            depth.image_view = dp.view.0.raw;
+            depth.image_view = d.views.hot(dp.view.0).raw;
             if dp.read_only {
                 depth.image_layout = vk::ImageLayout::READ_ONLY_OPTIMAL;
                 depth.load_op = vk::AttachmentLoadOp::LOAD;
@@ -234,26 +204,20 @@ impl CommandEncoder {
         // SAFETY: `cb` is recording outside a pass; the attachment infos outlive the call.
         unsafe { (fns.cmd_begin_rendering)(cb, &info) };
         // The default viewport flips Y (see the module docs of `gpu`); the default scissor is the attachment.
-        set_viewport(fns, cb, [0.0, 0.0, width as f32, height as f32], [0.0, 1.0]);
+        set_viewport(fns, cb, width, height);
         set_scissor(fns, cb, 0, 0, width, height);
         RenderPass { enc: self }
     }
 
     /// Moves every texture of `textures` (whole) to the sampled layout before the commands that follow: for
     /// textures that passes sample without listing them in [`Rendering::reads`].
-    pub fn read_barrier<'t>(&mut self, textures: impl Iterator<Item = &'t Texture>) {
-        let d = &*self.dev.0;
+    pub fn read_barrier(&mut self, textures: impl Iterator<Item = Texture>) {
+        let d = self.dev.0;
         {
             let mut states = d.states.lock();
             for t in textures {
-                states.transition(
-                    t.0.state,
-                    t.0.raw,
-                    whole(t),
-                    Use::Sampled,
-                    false,
-                    &mut self.batch,
-                );
+                let th = d.textures.hot(t.0);
+                states.transition(t.0, th.raw, whole(th), Use::Sampled, false, &mut self.batch);
             }
         }
         self.batch.flush(&d.fns, self.cb);
@@ -261,12 +225,13 @@ impl CommandEncoder {
 
     /// Copies mip `mip` of every layer of `src` to `dst` (both tracked textures of the same format, `extent`
     /// texels from the origin; `extent.depth_or_array_layers` layers).
-    pub fn copy_texture(&mut self, src: &Texture, dst: &Texture, mip: u32, extent: Extent3d) {
+    pub fn copy_texture(&mut self, src: Texture, dst: Texture, mip: u32, extent: Extent3d) {
+        let d = self.dev.0;
+        let (s, t) = (d.textures.hot(src.0), d.textures.hot(dst.0));
         debug_assert!(
-            !src.0.uploaded && !dst.0.uploaded,
+            !s.uploaded && !t.uploaded,
             "an uploaded texture is never a copy endpoint"
         );
-        let d = &*self.dev.0;
         let range = Sub {
             mip,
             mips: 1,
@@ -275,42 +240,28 @@ impl CommandEncoder {
         };
         {
             let mut states = d.states.lock();
-            states.transition(
-                src.0.state,
-                src.0.raw,
-                range,
-                Use::CopySrc,
-                false,
-                &mut self.batch,
-            );
-            states.transition(
-                dst.0.state,
-                dst.0.raw,
-                range,
-                Use::CopyDst,
-                false,
-                &mut self.batch,
-            );
+            states.transition(src.0, s.raw, range, Use::CopySrc, false, &mut self.batch);
+            states.transition(dst.0, t.raw, range, Use::CopyDst, false, &mut self.batch);
         }
         self.batch.flush(&d.fns, self.cb);
-        let layers = |t: &Texture| vk::ImageSubresourceLayers {
-            aspect_mask: conv::aspect(t.0.format),
+        let layers = |format: TextureFormat| vk::ImageSubresourceLayers {
+            aspect_mask: conv::aspect(format),
             mip_level: mip,
             base_array_layer: 0,
             layer_count: extent.depth_or_array_layers,
         };
         let mut r = vk::ImageCopy2::default();
-        r.src_subresource = layers(src);
-        r.dst_subresource = layers(dst);
+        r.src_subresource = layers(s.format);
+        r.dst_subresource = layers(t.format);
         r.extent = vk::Extent3D {
             width: extent.width,
             height: extent.height,
             depth: 1,
         };
         let mut info = vk::CopyImageInfo2::default();
-        info.src_image = src.0.raw;
+        info.src_image = s.raw;
         info.src_image_layout = vk::ImageLayout::TRANSFER_SRC_OPTIMAL;
-        info.dst_image = dst.0.raw;
+        info.dst_image = t.raw;
         info.dst_image_layout = vk::ImageLayout::TRANSFER_DST_OPTIMAL;
         info.region_count = 1;
         info.p_regions = &r;
@@ -321,13 +272,11 @@ impl CommandEncoder {
     /// Copies mip 0, layer 0 of `src` to `dst` (a `MAP_READ` buffer), rows `bytes_per_row` apart (a multiple of
     /// the texel size; bytes per row of blocks for a compressed format). The copy is made visible to the host:
     /// read it after the frame's fence (see `Surface::wait_last_frame`).
-    pub fn copy_texture_to_buffer(&mut self, src: &Texture, dst: &Buffer, bytes_per_row: u32) {
-        debug_assert!(
-            !src.0.uploaded,
-            "an uploaded texture is never a copy endpoint"
-        );
-        let d = &*self.dev.0;
-        let t = &src.0;
+    pub fn copy_texture_to_buffer(&mut self, src: Texture, dst: Buffer, bytes_per_row: u32) {
+        let d = self.dev.0;
+        let t = d.textures.hot(src.0);
+        debug_assert!(!t.uploaded, "an uploaded texture is never a copy endpoint");
+        let dst = d.buffers.hot(dst.0).raw;
         let range = Sub {
             mip: 0,
             mips: 1,
@@ -336,7 +285,7 @@ impl CommandEncoder {
         };
         d.states
             .lock()
-            .transition(t.state, t.raw, range, Use::CopySrc, false, &mut self.batch);
+            .transition(src.0, t.raw, range, Use::CopySrc, false, &mut self.batch);
         self.batch.flush(&d.fns, self.cb);
         let (block_w, _) = t.format.block_dimensions();
         let mut r = vk::BufferImageCopy2::default();
@@ -355,7 +304,7 @@ impl CommandEncoder {
         let mut info = vk::CopyImageToBufferInfo2::default();
         info.src_image = t.raw;
         info.src_image_layout = vk::ImageLayout::TRANSFER_SRC_OPTIMAL;
-        info.dst_buffer = dst.raw();
+        info.dst_buffer = dst;
         info.region_count = 1;
         info.p_regions = &r;
         // SAFETY: `cb` is recording outside a pass; `r` outlives the call.
@@ -367,7 +316,7 @@ impl CommandEncoder {
         b.dst_access_mask = vk::AccessFlags2::HOST_READ;
         b.src_queue_family_index = vk::QUEUE_FAMILY_IGNORED;
         b.dst_queue_family_index = vk::QUEUE_FAMILY_IGNORED;
-        b.buffer = dst.raw();
+        b.buffer = dst;
         b.offset = 0;
         b.size = vk::WHOLE_SIZE;
         let mut dep = vk::DependencyInfo::default();
@@ -409,9 +358,9 @@ impl Drop for RenderPass<'_> {
 }
 
 impl RenderPass<'_> {
-    pub fn set_pipeline(&mut self, pipeline: &RenderPipeline) {
+    pub fn set_pipeline(&mut self, pipeline: RenderPipeline) {
         let enc = &mut *self.enc;
-        let p = pipeline.0.pipeline;
+        let p = *enc.dev.0.pipelines.hot(pipeline.0);
         if enc.pipeline != p {
             // SAFETY: `cb` is recording inside the pass.
             unsafe {
@@ -424,7 +373,7 @@ impl RenderPass<'_> {
     /// Writes `data` into the push constants at byte `offset` (both a multiple of 4, within
     /// [`super::PUSH_BYTES`]). Values persist across pipelines, so push a drawer's whole struct after its first
     /// `set_pipeline` in a pass.
-    pub fn push_constants(&mut self, offset: u32, data: &[u8]) {
+    fn push_constants(&mut self, offset: u32, data: &[u8]) {
         debug_assert!(
             offset % 4 == 0
                 && data.len() % 4 == 0
@@ -451,7 +400,7 @@ impl RenderPass<'_> {
 
     pub fn set_vertex_buffer(&mut self, slot: u32, range: BufferRange) {
         let enc = &mut *self.enc;
-        let want = (range.raw, range.offset);
+        let want = (enc.dev.0.buffers.hot(range.buffer.0).raw, range.offset);
         if enc.vertex[slot as usize] != want {
             enc.vertex[slot as usize] = want;
             // SAFETY: `cb` is recording inside the pass.
@@ -461,21 +410,12 @@ impl RenderPass<'_> {
 
     pub fn set_index_buffer(&mut self, range: BufferRange, ty: vk::IndexType) {
         let enc = &mut *self.enc;
-        let want = (range.raw, range.offset, ty);
+        let want = (enc.dev.0.buffers.hot(range.buffer.0).raw, range.offset, ty);
         if enc.index != want {
             enc.index = want;
             // SAFETY: `cb` is recording inside the pass.
             unsafe { (enc.dev.0.fns.cmd_bind_index_buffer)(enc.cb, want.0, want.1, want.2) };
         }
-    }
-
-    pub fn set_viewport(&mut self, x: f32, y: f32, w: f32, h: f32, min_depth: f32, max_depth: f32) {
-        set_viewport(
-            &self.enc.dev.0.fns,
-            self.enc.cb,
-            [x, y, w, h],
-            [min_depth, max_depth],
-        );
     }
 
     pub fn set_scissor_rect(&mut self, x: u32, y: u32, width: u32, height: u32) {
@@ -512,21 +452,16 @@ impl RenderPass<'_> {
     }
 }
 
-/// Y flipped: the SPIR-V is built without `ADJUST_COORDINATE_SPACE`, so the viewport has a negative height.
-/// `rect` is x, y, width, height in pixels; `depth` the min and max depth.
-fn set_viewport(
-    fns: &vk::DeviceFns,
-    cb: vk::CommandBuffer,
-    [x, y, w, h]: [f32; 4],
-    [min, max]: [f32; 2],
-) {
+/// The full-attachment viewport, Y flipped: the SPIR-V is built without `ADJUST_COORDINATE_SPACE`, so the height is
+/// negative.
+fn set_viewport(fns: &vk::DeviceFns, cb: vk::CommandBuffer, width: u32, height: u32) {
     let v = vk::Viewport {
-        x,
-        y: y + h,
-        width: w,
-        height: -h,
-        min_depth: min,
-        max_depth: max,
+        x: 0.0,
+        y: height as f32,
+        width: width as f32,
+        height: -(height as f32),
+        min_depth: 0.0,
+        max_depth: 1.0,
     };
     // SAFETY: `cb` is recording.
     unsafe { (fns.cmd_set_viewport)(cb, 0, 1, &v) };

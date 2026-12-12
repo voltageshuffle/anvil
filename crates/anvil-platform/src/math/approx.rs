@@ -7,7 +7,10 @@
 //! `rint(x)` in its low mantissa bits), which gives the integer part, the parity / exponent bits and NaN safety
 //! in one add. Errors are absolute unless stated, measured against `f64` over dense and random samples.
 
-#![allow(clippy::excessive_precision)]
+#![allow(
+    clippy::excessive_precision,
+    reason = "constants keep the digits that identify the stored float"
+)]
 
 use super::fast::{fma_f32 as fma, sqrt_f32};
 use core::f32::consts::{FRAC_1_PI, FRAC_2_PI, FRAC_PI_2, LN_2, LOG2_E, PI};

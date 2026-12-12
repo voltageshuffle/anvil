@@ -1,156 +1,83 @@
-//! Traits used by label implementations
+//! Schedule labels and system sets are `u32` ids. A label value maps to an id once, through a process-wide table
+//! keyed by `(type, variant)`; schedules and graphs then compare and index by the integer. `#[derive(ScheduleLabel)]`
+//! and `#[derive(SystemSet)]` accept unit structs and fieldless enums (the variant index is the second key); a type
+//! carrying one `u32` can implement the trait by hand with [`register_set`] / [`register_schedule`].
+//!
+//! Set ids carry their kind in the top bits: [`SYSTEM_TYPE`] sets (one per system function, made by
+//! [`type_set_id`]) and [`ANONYMOUS`] sets (made by a schedule for a shared run condition).
 
-use core::{
-    any::Any,
-    hash::{Hash, Hasher},
-};
+use alloc::vec::Vec;
+use anvil_base::{collections::HashMap, hash::FixedHasher, sync::RwLock};
+use core::any::TypeId;
 
-// Re-exported for use within `define_label!`
-#[doc(hidden)]
-pub use alloc::boxed::Box;
+pub const SYSTEM_TYPE: u32 = 1 << 30;
+pub const ANONYMOUS: u32 = 1 << 31;
 
-/// An object safe version of [`Eq`]. This trait is automatically implemented
-/// for any `'static` type that implements `Eq`.
-pub trait DynEq: Any {
-    /// This method tests for `self` and `other` values to be equal.
-    ///
-    /// Implementers should avoid returning `true` when the underlying types are
-    /// not the same.
-    fn dyn_eq(&self, other: &dyn DynEq) -> bool;
+struct Table {
+    ids: HashMap<(TypeId, u32), u32>,
+    names: Vec<&'static str>,
 }
 
-// Tests that this trait is dyn-compatible
-const _: Option<Box<dyn DynEq>> = None;
+/// One id space: ids are handed out in order of first use.
+struct Space(RwLock<Table>);
 
-impl<T> DynEq for T
-where
-    T: Any + Eq,
-{
-    fn dyn_eq(&self, other: &dyn DynEq) -> bool {
-        if let Some(other) = (other as &dyn Any).downcast_ref::<T>() {
-            return self == other;
+impl Space {
+    const fn new() -> Self {
+        Self(RwLock::new(Table {
+            ids: HashMap::with_hasher(FixedHasher::with_seed(0)),
+            names: Vec::new(),
+        }))
+    }
+
+    fn id(&self, ty: TypeId, variant: u32, name: &'static str) -> u32 {
+        if let Some(&id) = self.0.read().ids.get(&(ty, variant)) {
+            return id;
         }
-        false
+        let mut table = self.0.write();
+        let next = table.names.len() as u32;
+        let id = *table.ids.entry((ty, variant)).or_insert(next);
+        if id == next {
+            table.names.push(name);
+        }
+        id
+    }
+
+    fn name(&self, id: u32) -> &'static str {
+        self.0.read().names[id as usize]
     }
 }
 
-/// An object safe version of [`Hash`]. This trait is automatically implemented
-/// for any `'static` type that implements `Hash`.
-pub trait DynHash: DynEq {
-    /// Feeds this value into the given [`Hasher`].
-    fn dyn_hash(&self, state: &mut dyn Hasher);
+static SETS: Space = Space::new();
+static SCHEDULES: Space = Space::new();
+static SYSTEM_TYPES: Space = Space::new();
+
+/// The id of variant `variant` of the set type `ty`; `name` is for diagnostics.
+pub fn register_set(ty: TypeId, variant: u32, name: &'static str) -> u32 {
+    SETS.id(ty, variant, name)
 }
 
-// Tests that this trait is dyn-compatible
-const _: Option<Box<dyn DynHash>> = None;
+/// The id of variant `variant` of the schedule label type `ty`; `name` is for diagnostics.
+pub fn register_schedule(ty: TypeId, variant: u32, name: &'static str) -> u32 {
+    SCHEDULES.id(ty, variant, name)
+}
 
-impl<T> DynHash for T
-where
-    T: DynEq + Hash,
-{
-    fn dyn_hash(&self, mut state: &mut dyn Hasher) {
-        T::hash(self, &mut state);
-        self.type_id().hash(&mut state);
+/// The id of the system type set of function type `F`.
+pub fn type_set_id<F: 'static>() -> u32 {
+    SYSTEM_TYPE | SYSTEM_TYPES.id(TypeId::of::<F>(), 0, core::any::type_name::<F>())
+}
+
+/// A set's name for diagnostics.
+pub fn set_name(id: u32) -> &'static str {
+    if id & ANONYMOUS != 0 {
+        "<anonymous set>"
+    } else if id & SYSTEM_TYPE != 0 {
+        SYSTEM_TYPES.name(id & !SYSTEM_TYPE)
+    } else {
+        SETS.name(id)
     }
 }
 
-/// Macro to define a new label trait.
-///
-/// Each label trait has an associated [`Interner<dyn YourLabelTraitHere>`][crate::intern::Interner]
-/// The trait has an `intern(&self)` method which uses that interner to
-/// produce [`Interned<dyn YourLabelTraitHere>`][crate::intern::Interned] values,
-/// and a `dyn_clone(&self)` method which must be implemented for the system to work.
-#[macro_export]
-macro_rules! define_label {
-    (
-        $(#[$label_attr:meta])*
-        $label_trait_name:ident $(,)?
-    ) => {
-        $crate::define_label!(
-            $(#[$label_attr])*
-            $label_trait_name,
-            extra_methods: {},
-            extra_methods_impl: {}
-        );
-    };
-    (
-        $(#[$label_attr:meta])*
-        $label_trait_name:ident,
-        extra_methods: { $($trait_extra_methods:tt)* },
-        extra_methods_impl: { $($interned_extra_methods_impl:tt)* }  $(,)?
-    ) => {
-
-        $(#[$label_attr])*
-        pub trait $label_trait_name: ::core::marker::Send + ::core::marker::Sync + ::core::fmt::Debug + $crate::label::DynEq + $crate::label::DynHash {
-
-            $($trait_extra_methods)*
-
-            /// Clones this `
-            #[doc = ::core::stringify!($label_trait_name)]
-            /// `.
-            fn dyn_clone(&self) -> $crate::label::Box<dyn $label_trait_name>;
-
-            /// Returns an [`Interned`] value corresponding to `self`.
-            fn intern(&self) -> $crate::intern::Interned<dyn $label_trait_name>
-            where Self: ::core::marker::Sized {
-                static INTERNER: $crate::intern::Interner<dyn $label_trait_name> =
-                    $crate::intern::Interner::new();
-
-                INTERNER.intern(self)
-            }
-        }
-
-        #[diagnostic::do_not_recommend]
-        impl $label_trait_name for $crate::intern::Interned<dyn $label_trait_name> {
-
-            $($interned_extra_methods_impl)*
-
-            fn dyn_clone(&self) -> $crate::label::Box<dyn $label_trait_name> {
-                (**self).dyn_clone()
-            }
-
-            fn intern(&self) -> Self {
-                *self
-            }
-        }
-
-        impl ::core::cmp::PartialEq for dyn $label_trait_name {
-            fn eq(&self, other: &Self) -> bool {
-                self.dyn_eq(other)
-            }
-        }
-
-        impl ::core::cmp::Eq for dyn $label_trait_name {}
-
-        impl ::core::hash::Hash for dyn $label_trait_name {
-            fn hash<H: ::core::hash::Hasher>(&self, state: &mut H) {
-                self.dyn_hash(state);
-            }
-        }
-
-        impl $crate::intern::Internable for dyn $label_trait_name {
-            fn leak(&self) -> &'static Self {
-                $crate::label::Box::leak(self.dyn_clone())
-            }
-
-            fn ref_eq(&self, other: &Self) -> bool {
-                use ::core::ptr;
-
-                // Test that both the type id and pointer address are equivalent.
-                self.type_id() == other.type_id()
-                    && ptr::addr_eq(ptr::from_ref::<Self>(self), ptr::from_ref::<Self>(other))
-            }
-
-            fn ref_hash<H: ::core::hash::Hasher>(&self, state: &mut H) {
-                use ::core::{hash::Hash, ptr};
-
-                // Hash the type id...
-                self.type_id().hash(state);
-
-                // ...and the pointer address.
-                // Cast to a unit `()` first to discard any pointer metadata.
-                ptr::from_ref::<Self>(self).cast::<()>().hash(state);
-            }
-        }
-    };
+/// A schedule label's name for diagnostics.
+pub fn schedule_name(id: u32) -> &'static str {
+    SCHEDULES.name(id)
 }

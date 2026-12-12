@@ -13,15 +13,11 @@ use core::{
 };
 
 /// Used as a type argument to [`Ptr`], [`PtrMut`], [`OwningPtr`], and [`MovingPtr`] to specify that the pointer is guaranteed
-/// to be [aligned].
-///
-/// [aligned]: https://doc.rust-lang.org/std/ptr/index.html#alignment
+/// to be aligned.
 #[derive(Debug, Copy, Clone)]
 pub struct Aligned;
 
-/// Used as a type argument to [`Ptr`], [`PtrMut`], [`OwningPtr`], and [`MovingPtr`] to specify that the pointer may not [aligned].
-///
-/// [aligned]: https://doc.rust-lang.org/std/ptr/index.html#alignment
+/// Used as a type argument to [`Ptr`], [`PtrMut`], [`OwningPtr`], and [`MovingPtr`] to specify that the pointer may not aligned.
 #[derive(Debug, Copy, Clone)]
 pub struct Unaligned;
 
@@ -33,9 +29,7 @@ pub trait IsAligned: sealed::Sealed {
     /// # Safety
     ///  - `ptr` must be valid for reads.
     ///  - `ptr` must point to a valid instance of type `T`
-    ///  - If this type is [`Aligned`], then `ptr` must be [properly aligned] for type `T`.
-    ///
-    /// [properly aligned]: https://doc.rust-lang.org/std/ptr/index.html#alignment
+    ///  - If this type is [`Aligned`], then `ptr` must be properly aligned for type `T`.
     #[doc(hidden)]
     unsafe fn read_ptr<T>(ptr: *const T) -> T;
 
@@ -58,12 +52,10 @@ pub trait IsAligned: sealed::Sealed {
     /// # Safety
     ///  - `ptr` must be valid for reads and writes.
     ///  - `ptr` must point to a valid instance of type `T`
-    ///  - If this type is [`Aligned`], then `ptr` must be [properly aligned] for type `T`.
+    ///  - If this type is [`Aligned`], then `ptr` must be properly aligned for type `T`.
     ///  - The value pointed to by `ptr` must be valid for dropping.
     ///  - While `drop_in_place` is executing, the only way to access parts of `ptr` is through
     ///    the `&mut Self` supplied to it's `Drop::drop` impl.
-    ///
-    /// [properly aligned]: https://doc.rust-lang.org/std/ptr/index.html#alignment
     #[doc(hidden)]
     unsafe fn drop_in_place<T>(ptr: *mut T);
 }
@@ -71,21 +63,13 @@ pub trait IsAligned: sealed::Sealed {
 impl IsAligned for Aligned {
     #[inline]
     unsafe fn read_ptr<T>(ptr: *const T) -> T {
-        // SAFETY:
-        //  - The caller is required to ensure that `src` must be valid for reads.
-        //  - The caller is required to ensure that `src` points to a valid instance of type `T`.
-        //  - This type is `Aligned` so the caller must ensure that `src` is properly aligned for type `T`.
+        // SAFETY: caller guarantees `ptr` is a valid, aligned `T`.
         unsafe { ptr.read() }
     }
 
     #[inline]
     unsafe fn copy_nonoverlapping<T>(src: *const T, dst: *mut T, count: usize) {
-        // SAFETY:
-        //  - The caller is required to ensure that `src` must be valid for reads.
-        //  - The caller is required to ensure that `dst` must be valid for writes.
-        //  - The caller is required to ensure that `src` and `dst` are aligned.
-        //  - The caller is required to ensure that the memory region covered by `src`
-        //    and `dst`, fitting up to `count` elements do not overlap.
+        // SAFETY: caller guarantees `src`/`dst` are valid, aligned and non-overlapping for `count` elements.
         unsafe {
             ptr::copy_nonoverlapping(src, dst, count);
         }
@@ -93,13 +77,7 @@ impl IsAligned for Aligned {
 
     #[inline]
     unsafe fn drop_in_place<T>(ptr: *mut T) {
-        // SAFETY:
-        //  - The caller is required to ensure that `ptr` must be valid for reads and writes.
-        //  - The caller is required to ensure that `ptr` points to a valid instance of type `T`.
-        //  - This type is `Aligned` so the caller must ensure that `ptr` is properly aligned for type `T`.
-        //  - The caller is required to ensure that `ptr` points must be valid for dropping.
-        //  - The caller is required to ensure that the value `ptr` points must not be used after this function
-        //    call.
+        // SAFETY: caller guarantees `ptr` is a valid, aligned `T` that may be dropped and is not used again.
         unsafe {
             ptr::drop_in_place(ptr);
         }
@@ -109,21 +87,13 @@ impl IsAligned for Aligned {
 impl IsAligned for Unaligned {
     #[inline]
     unsafe fn read_ptr<T>(ptr: *const T) -> T {
-        // SAFETY:
-        //  - The caller is required to ensure that `src` must be valid for reads.
-        //  - The caller is required to ensure that `src` points to a valid instance of type `T`.
+        // SAFETY: caller guarantees `ptr` is a valid `T`.
         unsafe { ptr.read_unaligned() }
     }
 
     #[inline]
     unsafe fn copy_nonoverlapping<T>(src: *const T, dst: *mut T, count: usize) {
-        // SAFETY:
-        //  - The caller is required to ensure that `src` must be valid for reads.
-        //  - The caller is required to ensure that `dst` must be valid for writes.
-        //  - This is doing a byte-wise copy. `src` and `dst` are always guaranteed to be
-        //    aligned.
-        //  - The caller is required to ensure that the memory region covered by `src`
-        //    and `dst`, fitting up to `count` elements do not overlap.
+        // SAFETY: byte-wise copy, so alignment is moot; caller guarantees `src`/`dst` are valid and non-overlapping for `count` elements.
         unsafe {
             ptr::copy_nonoverlapping::<u8>(
                 src.cast::<u8>(),
@@ -135,13 +105,7 @@ impl IsAligned for Unaligned {
 
     #[inline]
     unsafe fn drop_in_place<T>(ptr: *mut T) {
-        // SAFETY:
-        //  - The caller is required to ensure that `ptr` must be valid for reads and writes.
-        //  - The caller is required to ensure that `ptr` points to a valid instance of type `T`.
-        //  - This type is not `Aligned` so the caller does not need to ensure that `ptr` is properly aligned for type `T`.
-        //  - The caller is required to ensure that `ptr` points must be valid for dropping.
-        //  - The caller is required to ensure that the value `ptr` points must not be used after this function
-        //    call.
+        // SAFETY: caller guarantees `ptr` is a valid `T` that may be dropped and is not used again (alignment not required).
         unsafe {
             drop(ptr.read_unaligned());
         }
@@ -168,7 +132,7 @@ impl<T: ?Sized> ConstNonNull<T> {
     ///
     /// When calling this method, you have to ensure that all of the following is true:
     ///
-    /// * The pointer must be [properly aligned].
+    /// * The pointer must be properly aligned.
     ///
     /// * It must be "dereferenceable" in the sense defined in [the `core::ptr` documentation].
     ///
@@ -184,7 +148,6 @@ impl<T: ?Sized> ConstNonNull<T> {
     /// it is, the only safe approach is to ensure that they are indeed initialized.)
     ///
     /// [the `core::ptr` documentation]: core::ptr#safety
-    /// [properly aligned]: https://doc.rust-lang.org/std/ptr/index.html#alignment
     #[inline]
     pub unsafe fn as_ref<'a>(&self) -> &'a T {
         // SAFETY: This function's safety invariants are identical to `NonNull::as_ref`
@@ -205,12 +168,10 @@ impl<'a, T: ?Sized> From<&'a T> for ConstNonNull<T> {
 /// - It should be considered immutable: its target must not be changed while this pointer is alive.
 /// - It must always point to a valid value of whatever the pointee type is.
 /// - The lifetime `'a` accurately represents how long the pointer is valid for.
-/// - If `A` is [`Aligned`], the pointer must always be [properly aligned] for the unknown pointee type.
+/// - If `A` is [`Aligned`], the pointer must always be properly aligned for the unknown pointee type.
 ///
 /// It may be helpful to think of this type as similar to `&'a dyn Any` but without
 /// the metadata and able to point to data that does not correspond to a Rust type.
-///
-/// [properly aligned]: https://doc.rust-lang.org/std/ptr/index.html#alignment
 #[derive(Copy, Clone)]
 #[repr(transparent)]
 pub struct Ptr<'a, A: IsAligned = Aligned>(NonNull<u8>, PhantomData<(&'a u8, A)>);
@@ -222,12 +183,10 @@ pub struct Ptr<'a, A: IsAligned = Aligned>(NonNull<u8>, PhantomData<(&'a u8, A)>
 ///   aliased mutability.
 /// - It must always point to a valid value of whatever the pointee type is.
 /// - The lifetime `'a` accurately represents how long the pointer is valid for.
-/// - If `A` is [`Aligned`], the pointer must always be [properly aligned] for the unknown pointee type.
+/// - If `A` is [`Aligned`], the pointer must always be properly aligned for the unknown pointee type.
 ///
 /// It may be helpful to think of this type as similar to `&'a mut dyn Any` but without
 /// the metadata and able to point to data that does not correspond to a Rust type.
-///
-/// [properly aligned]: https://doc.rust-lang.org/std/ptr/index.html#alignment
 #[repr(transparent)]
 pub struct PtrMut<'a, A: IsAligned = Aligned>(NonNull<u8>, PhantomData<(&'a mut u8, A)>);
 
@@ -243,12 +202,10 @@ pub struct PtrMut<'a, A: IsAligned = Aligned>(NonNull<u8>, PhantomData<(&'a mut 
 ///   to aliased mutability and potentially use after free bugs.
 /// - It must always point to a valid value of whatever the pointee type is.
 /// - The lifetime `'a` accurately represents how long the pointer is valid for.
-/// - If `A` is [`Aligned`], the pointer must always be [properly aligned] for the unknown pointee type.
+/// - If `A` is [`Aligned`], the pointer must always be properly aligned for the unknown pointee type.
 ///
 /// It may be helpful to think of this type as similar to `&'a mut ManuallyDrop<dyn Any>` but
 /// without the metadata and able to point to data that does not correspond to a Rust type.
-///
-/// [properly aligned]: https://doc.rust-lang.org/std/ptr/index.html#alignment
 /// [`Box`]: https://doc.rust-lang.org/std/boxed/struct.Box.html
 #[repr(transparent)]
 pub struct OwningPtr<'a, A: IsAligned = Aligned>(NonNull<u8>, PhantomData<(&'a mut u8, A)>);
@@ -267,12 +224,10 @@ pub struct OwningPtr<'a, A: IsAligned = Aligned>(NonNull<u8>, PhantomData<(&'a m
 /// - It must always point to a valid value of whatever the pointee type is.
 /// - The lifetime `'a` accurately represents how long the pointer is valid for.
 /// - It does not support pointer arithmetic in any way.
-/// - If `A` is [`Aligned`], the pointer must always be [properly aligned] for the type `T`.
+/// - If `A` is [`Aligned`], the pointer must always be properly aligned for the type `T`.
 ///
 /// A value can be deconstructed into its fields via [`deconstruct_moving_ptr`], see it's documentation
 /// for an example on how to use it.
-///
-/// [properly aligned]: https://doc.rust-lang.org/std/ptr/index.html#alignment
 /// [`Box`]: https://doc.rust-lang.org/std/boxed/struct.Box.html
 #[repr(transparent)]
 pub struct MovingPtr<'a, T, A: IsAligned = Aligned>(NonNull<T>, PhantomData<(&'a mut T, A)>);
@@ -347,9 +302,7 @@ impl<'a, T> MovingPtr<'a, T, Aligned> {
     ///   it were uninitialized unless it was explicitly leaked via [`core::mem::forget`].
     #[inline]
     pub unsafe fn from_value(value: &'a mut MaybeUninit<T>) -> Self {
-        // SAFETY:
-        // - MaybeUninit<T> has the same memory layout as T
-        // - The caller guarantees that `value` must point to a valid instance of type `T`.
+        // SAFETY: `MaybeUninit<T>` has `T`'s layout; caller guarantees `value` points to a valid `T`.
         MovingPtr(NonNull::from(value).cast::<T>(), PhantomData)
     }
 }
@@ -361,12 +314,10 @@ impl<'a, T, A: IsAligned> MovingPtr<'a, T, A> {
     ///
     /// # Safety
     /// - `inner` must point to valid value of `T`.
-    /// - If the `A` type parameter is [`Aligned`] then `inner` must be [properly aligned] for `T`.
+    /// - If the `A` type parameter is [`Aligned`] then `inner` must be properly aligned for `T`.
     /// - `inner` must have correct provenance to allow read and writes of the pointee type.
     /// - The lifetime `'a` must be constrained such that this [`MovingPtr`] will stay valid and nothing
     ///   else can read or mutate the pointee while this [`MovingPtr`] is live.
-    ///
-    /// [properly aligned]: https://doc.rust-lang.org/std/ptr/index.html#alignment
     #[inline]
     pub unsafe fn new(inner: NonNull<T>) -> Self {
         Self(inner, PhantomData)
@@ -446,10 +397,7 @@ impl<'a, T, A: IsAligned> MovingPtr<'a, MaybeUninit<T>, A> {
         f: impl Fn(*mut T) -> *mut U,
     ) -> MovingPtr<'a, MaybeUninit<U>, A> {
         let self_ptr = self.0.as_ptr().cast::<T>();
-        // SAFETY:
-        // - The caller must ensure that `U` is the correct type for the field at `byte_offset` and thus
-        //   cannot be null.
-        // - `MaybeUninit<T>` is `repr(transparent)` and thus must have the same memory layout as `T``
+        // SAFETY: caller guarantees `U` matches the field at `byte_offset` (so non-null); `MaybeUninit<T>` is `repr(transparent)`.
         let field_ptr = unsafe { NonNull::new_unchecked(f(self_ptr)) };
         MovingPtr(field_ptr.cast::<MaybeUninit<U>>(), PhantomData)
     }
@@ -479,12 +427,7 @@ impl<T> Debug for MovingPtr<'_, T, Unaligned> {
 impl<'a, T, A: IsAligned> From<MovingPtr<'a, T, A>> for OwningPtr<'a, A> {
     #[inline]
     fn from(value: MovingPtr<'a, T, A>) -> Self {
-        // SAFETY:
-        // - `value.0` must always point to valid value of type `T`.
-        // - The type parameter `A` is mirrored from input to output, keeping the same alignment guarantees.
-        // - `value.0` by construction must have correct provenance to allow read and writes of type `T`.
-        // - The lifetime `'a` is mirrored from input to output, keeping the same lifetime guarantees.
-        // - `OwningPtr` maintains the same aliasing invariants as `MovingPtr`.
+        // SAFETY: `value.0` is a valid `T` with full provenance; `A` and `'a` carry over, and `OwningPtr` keeps `MovingPtr`'s aliasing rules.
         let ptr = unsafe { OwningPtr::new(value.0.cast::<u8>()) };
         mem::forget(value);
         ptr
@@ -512,12 +455,7 @@ impl<T> DerefMut for MovingPtr<'_, T, Aligned> {
 
 impl<T, A: IsAligned> Drop for MovingPtr<'_, T, A> {
     fn drop(&mut self) {
-        // SAFETY:
-        //  - `self.0` must be valid for reads and writes as this pointer type owns the value it points to.
-        //  - `self.0` must always point to a valid instance of type `T`
-        //  - If `A` is `Aligned`, then `ptr` must be properly aligned for type `T` by construction.
-        //  - `self.0` owns the value it points to so it must always be valid for dropping until this pointer is dropped.
-        //  - This type owns the value it points to, so it's required to not mutably alias value that it points to.
+        // SAFETY: this pointer owns a valid `T` (aligned if `A` is `Aligned`) that is exclusively its to drop.
         unsafe { A::drop_in_place(self.0.as_ptr()) };
     }
 }
@@ -527,12 +465,10 @@ impl<'a, A: IsAligned> Ptr<'a, A> {
     ///
     /// # Safety
     /// - `inner` must point to valid value of whatever the pointee type is.
-    /// - If the `A` type parameter is [`Aligned`] then `inner` must be [properly aligned] for the pointee type.
+    /// - If the `A` type parameter is [`Aligned`] then `inner` must be properly aligned for the pointee type.
     /// - `inner` must have correct provenance to allow reads of the pointee type.
     /// - The lifetime `'a` must be constrained such that this [`Ptr`] will stay valid and nothing
     ///   can mutate the pointee while this [`Ptr`] is live except through an [`UnsafeCell`].
-    ///
-    /// [properly aligned]: https://doc.rust-lang.org/std/ptr/index.html#alignment
     #[inline]
     pub unsafe fn new(inner: NonNull<u8>) -> Self {
         Self(inner, PhantomData)
@@ -553,10 +489,8 @@ impl<'a, A: IsAligned> Ptr<'a, A> {
     ///
     /// # Safety
     /// - `T` must be the erased pointee type for this [`Ptr`].
-    /// - If the type parameter `A` is [`Unaligned`] then this pointer must be [properly aligned]
+    /// - If the type parameter `A` is [`Unaligned`] then this pointer must be properly aligned
     ///   for the pointee type `T`.
-    ///
-    /// [properly aligned]: https://doc.rust-lang.org/std/ptr/index.html#alignment
     #[inline]
     pub unsafe fn deref<T>(self) -> &'a T {
         let ptr = self.as_ptr().cast::<T>().debug_ensure_aligned();
@@ -588,12 +522,10 @@ impl<'a, A: IsAligned> PtrMut<'a, A> {
     ///
     /// # Safety
     /// - `inner` must point to valid value of whatever the pointee type is.
-    /// - If the `A` type parameter is [`Aligned`] then `inner` must be [properly aligned] for the pointee type.
+    /// - If the `A` type parameter is [`Aligned`] then `inner` must be properly aligned for the pointee type.
     /// - `inner` must have correct provenance to allow read and writes of the pointee type.
     /// - The lifetime `'a` must be constrained such that this [`PtrMut`] will stay valid and nothing
     ///   else can read or mutate the pointee while this [`PtrMut`] is live.
-    ///
-    /// [properly aligned]: https://doc.rust-lang.org/std/ptr/index.html#alignment
     #[inline]
     pub unsafe fn new(inner: NonNull<u8>) -> Self {
         Self(inner, PhantomData)
@@ -612,10 +544,8 @@ impl<'a, A: IsAligned> PtrMut<'a, A> {
     ///
     /// # Safety
     /// - `T` must be the erased pointee type for this [`PtrMut`].
-    /// - If the type parameter `A` is [`Unaligned`] then this pointer must be [properly aligned]
+    /// - If the type parameter `A` is [`Unaligned`] then this pointer must be properly aligned
     ///   for the pointee type `T`.
-    ///
-    /// [properly aligned]: https://doc.rust-lang.org/std/ptr/index.html#alignment
     #[inline]
     pub unsafe fn deref_mut<T>(self) -> &'a mut T {
         let ptr = self.as_ptr().cast::<T>().debug_ensure_aligned();
@@ -683,12 +613,10 @@ impl<'a, A: IsAligned> OwningPtr<'a, A> {
     ///
     /// # Safety
     /// - `inner` must point to valid value of whatever the pointee type is.
-    /// - If the `A` type parameter is [`Aligned`] then `inner` must be [properly aligned] for the pointee type.
+    /// - If the `A` type parameter is [`Aligned`] then `inner` must be properly aligned for the pointee type.
     /// - `inner` must have correct provenance to allow read and writes of the pointee type.
     /// - The lifetime `'a` must be constrained such that this [`OwningPtr`] will stay valid and nothing
     ///   else can read or mutate the pointee while this [`OwningPtr`] is live.
-    ///
-    /// [properly aligned]: https://doc.rust-lang.org/std/ptr/index.html#alignment
     #[inline]
     pub unsafe fn new(inner: NonNull<u8>) -> Self {
         Self(inner, PhantomData)
@@ -698,10 +626,8 @@ impl<'a, A: IsAligned> OwningPtr<'a, A> {
     ///
     /// # Safety
     /// - `T` must be the erased pointee type for this [`OwningPtr`].
-    /// - If the type parameter `A` is [`Unaligned`] then this pointer must be [properly aligned]
+    /// - If the type parameter `A` is [`Unaligned`] then this pointer must be properly aligned
     ///   for the pointee type `T`.
-    ///
-    /// [properly aligned]: https://doc.rust-lang.org/std/ptr/index.html#alignment
     #[inline]
     pub unsafe fn read<T>(self) -> T {
         let ptr = self.as_ptr().cast::<T>().debug_ensure_aligned();
@@ -713,10 +639,8 @@ impl<'a, A: IsAligned> OwningPtr<'a, A> {
     ///
     /// # Safety
     /// - `T` must be the erased pointee type for this [`OwningPtr`].
-    /// - If the type parameter `A` is [`Unaligned`] then this pointer must be [properly aligned]
+    /// - If the type parameter `A` is [`Unaligned`] then this pointer must be properly aligned
     ///   for the pointee type `T`.
-    ///
-    /// [properly aligned]: https://doc.rust-lang.org/std/ptr/index.html#alignment
     #[inline]
     pub unsafe fn drop_as<T>(self) {
         let ptr = self.as_ptr().cast::<T>().debug_ensure_aligned();
@@ -912,11 +836,7 @@ impl<T: Sized> DebugEnsureAligned for *const T {
 macro_rules! move_as_ptr {
     ($value: ident) => {
         let mut $value = ::core::mem::MaybeUninit::new($value);
-        // SAFETY:
-        // - This macro shadows a MaybeUninit value that took ownership of the original value.
-        //   it is impossible to refer to the original value, preventing further access after
-        //   the `MovingPtr` has been used. `MaybeUninit` also prevents the compiler from
-        //   dropping the original value.
+        // SAFETY: the shadowed `MaybeUninit` owns the value, so the original is unreachable and not dropped.
         let $value = unsafe { $crate::MovingPtr::from_value(&mut $value) };
     };
 }
@@ -946,11 +866,7 @@ macro_rules! deconstruct_moving_ptr {
             }
             *value = ($(unreachable($field_index),)*);
         };
-        // SAFETY:
-        // - `f` does a raw pointer offset, which always returns a non-null pointer to a field inside `T`
-        // - The struct is not `repr(packed)`, since otherwise the block of code above would fail compilation
-        // - `mem::forget` is called on `self` immediately after these calls
-        // - Each field is distinct, since otherwise the block of code above would fail compilation
+        // SAFETY: `f` offsets to a non-null field of a non-packed `T`; fields are distinct (else the code above fails to compile); `self` is forgotten right after.
         $(let $pattern = unsafe { ptr.move_field(|f| &raw mut (*f).$field_index) };)*
         ::core::mem::forget(ptr);
     };
@@ -970,11 +886,7 @@ macro_rules! deconstruct_moving_ptr {
             }
             *value = ($(unreachable($field_index),)*);
         };
-        // SAFETY:
-        // - `f` does a raw pointer offset, which always returns a non-null pointer to a field inside `T`
-        // - The struct is not `repr(packed)`, since otherwise the block of code above would fail compilation
-        // - `mem::forget` is called on `self` immediately after these calls
-        // - Each field is distinct, since otherwise the block of code above would fail compilation
+        // SAFETY: `f` offsets to a non-null field of a non-packed `T`; fields are distinct (else the code above fails to compile); `self` is forgotten right after.
         $(let $pattern = unsafe { ptr.move_maybe_uninit_field(|f| &raw mut (*f).$field_index) };)*
         ::core::mem::forget(ptr);
     };

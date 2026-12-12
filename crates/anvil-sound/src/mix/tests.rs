@@ -1,18 +1,18 @@
 use super::*;
-use crate::ring::channel;
+use crate::bank::{self, Pcm};
 
 /// A bus driven by hand: voices go in through `inbox`, finished ones come back through `grave`.
 struct Rig {
     state: BusState,
-    inbox: Tx<BusVoice>,
-    grave: Rx<BusVoice>,
+    inbox: VoiceTx,
+    grave: VoiceRx,
     starter: VoiceStarter,
 }
 
 impl Rig {
     fn new(cap: usize, inbox: usize, grave: usize) -> Rig {
-        let (inbox, rx) = channel(inbox);
-        let (tx, grave) = channel(grave);
+        let (inbox, rx) = bus_channel(inbox);
+        let (tx, grave) = bus_channel(grave);
         Rig {
             state: BusState::new(rx, tx, cap),
             inbox,
@@ -32,48 +32,38 @@ impl Rig {
     }
 }
 
-fn ctl(volume: f32) -> Arc<VoiceCtl> {
-    let c = Arc::new(VoiceCtl::default());
-    c.set_volume(volume);
-    c.set_paused(false);
-    c
-}
-
 /// `voice` as the mixer takes it, at `speed` (a file at [`OUT_HZ`] advances `speed` frames per output frame).
 fn make(
     starter: &mut VoiceStarter,
     voice: Voice3d,
     volume: f32,
     speed: f32,
-) -> (BusVoice, Arc<VoiceCtl>) {
-    let c = ctl(volume);
-    let v = voice
-        .start(starter, c.clone(), speed)
-        .expect("voice starts");
-    (v, c)
+) -> (BusVoice, VoiceId) {
+    let (v, id) = voice.start(starter, speed).expect("voice starts");
+    id.set_volume(volume);
+    id.set_paused(false);
+    (v, id)
 }
 
-fn play(rig: &mut Rig, voice: Voice3d, volume: f32, speed: f32) -> Arc<VoiceCtl> {
-    let (v, c) = make(&mut rig.starter, voice, volume, speed);
+fn play(rig: &mut Rig, voice: Voice3d, volume: f32, speed: f32) -> VoiceId {
+    let (v, id) = make(&mut rig.starter, voice, volume, speed);
     assert!(rig.inbox.push(v).is_ok(), "inbox has room");
-    c
+    id
 }
 
-fn pcm(samples: &[f32], channels: u16, looped: bool, ears: Option<EarGains>) -> Voice3d {
-    let samples: Arc<[f32]> = samples.into();
-    let pcm = Some(Pcm {
-        samples,
+/// A voice of bank file `bytes` / `pcm`.
+fn file(bytes: Vec<u8>, pcm: Option<Pcm>, looped: bool, ears: Option<[f32; 2]>) -> Voice3d {
+    let id = bank::insert(bytes.into(), pcm).expect("bank slot");
+    Voice3d::new(id, looped, ears)
+}
+
+fn pcm(samples: &[f32], channels: u16, looped: bool, ears: Option<[f32; 2]>) -> Voice3d {
+    let pcm = Pcm {
+        samples: samples.into(),
         channels,
         rate: OUT_HZ,
-    });
-    Voice3d::new(
-        SoundFile {
-            bytes: Arc::from([]),
-        },
-        pcm,
-        looped,
-        ears,
-    )
+    };
+    file(Vec::new(), Some(pcm), looped, ears)
 }
 
 /// Seeded noise in about ±0.9 (a 16-bit sample's range).
@@ -128,14 +118,11 @@ fn pcm_stream_and_live_voices_sound_alike() {
             for speed in [1.0f32, 0.5, 0.37, 2.5, 3.0] {
                 let render = |kind: u8| {
                     let mut rig = Rig::new(2, 2, 2);
-                    let file = SoundFile {
-                        bytes: wav.clone().into(),
-                    };
                     let voice = match kind {
                         0 => pcm(&floats, channels, looped, None),
-                        1 => Voice3d::new(file, None, looped, None),
+                        1 => file(wav.clone(), None, looped, None),
                         _ => {
-                            let (mut live, input) = LiveAudio::new(OUT_HZ);
+                            let (mut live, input) = LiveAudio::new(OUT_HZ).expect("a free stream");
                             assert_eq!(live.push(&floats), floats.len() / 2);
                             live.close();
                             Voice3d::live(input)
@@ -199,7 +186,7 @@ fn finished_voices_wait_for_the_grave_and_come_back_once() {
         .grave
         .pop()
         .expect("the other follows once there is room");
-    assert!(!Arc::ptr_eq(&first.ctl, &second.ctl));
+    assert_ne!(first.id, second.id);
     assert_eq!(rig.voices(), 0);
 
     // Nine voices through a bus of three, a grave of one drained one voice per block.
@@ -237,7 +224,7 @@ fn finished_voices_wait_for_the_grave_and_come_back_once() {
             }
         }
         if let Some(v) = rig.grave.pop() {
-            back.push(Arc::as_ptr(&v.ctl));
+            back.push(v.id.slot());
         }
         if back.len() == 9 {
             break;
@@ -258,9 +245,7 @@ fn pump_is_chunk_size_independent_and_never_leaves_the_range() {
     let pump = || {
         let mut rig = Rig::new(8, 8, 8);
         play(&mut rig, pcm(&stereo, 2, true, None), 0.8, 0.73);
-        let ears = EarGains::default();
-        ears.set([0.9, 0.2]);
-        play(&mut rig, pcm(&mono, 1, true, Some(ears)), 0.5, 1.31);
+        play(&mut rig, pcm(&mono, 1, true, Some([0.9, 0.2])), 0.5, 1.31);
         Pump::new(rig.state)
     };
     let mut whole = vec![0.0; 4096];
@@ -310,7 +295,7 @@ fn pump_is_chunk_size_independent_and_never_leaves_the_range() {
 /// and the clock a video follows counts exactly the frames taken.
 #[test]
 fn live_voice_hears_every_frame_in_order_across_underruns() {
-    let (mut live, input) = LiveAudio::new(OUT_HZ);
+    let (mut live, input) = LiveAudio::new(OUT_HZ).expect("a free stream");
     let mut rig = Rig::new(2, 2, 2);
     let ctl = play(&mut rig, Voice3d::live(input), 1.0, 1.0);
     let frame = |k: usize| 1.0 + k as f32 / 1000.0;

@@ -6,7 +6,7 @@
 //! frame's messages made (they are cleared at the start of the next fold, so a press is visible for exactly the
 //! frame it was folded in). A key the table does not list is [`KeyCode::Other`], one shared bit; its message
 //! still carries the typed character. The logical key ([`Key`]) names only what the text fields match on.
-use crate::{InitDefault, add_frame_msg};
+use crate::InitDefault;
 use anvil_appcore::{App, Plugin, PreUpdate};
 use anvil_ecs::prelude::*;
 use anvil_scene::math::Vec2;
@@ -248,11 +248,11 @@ pub struct InputPlugin;
 
 impl Plugin for InputPlugin {
     fn build(&self, app: &mut App) {
-        add_frame_msg::<KeyboardInput>(app);
-        add_frame_msg::<KeyboardFocusLost>(app);
-        add_frame_msg::<MouseButtonInput>(app);
-        add_frame_msg::<MouseMotion>(app);
-        add_frame_msg::<MouseWheel>(app);
+        app.add_frame_message::<KeyboardInput>();
+        app.add_frame_message::<KeyboardFocusLost>();
+        app.add_frame_message::<MouseButtonInput>();
+        app.add_frame_message::<MouseMotion>();
+        app.add_frame_message::<MouseWheel>();
         app.init_default::<ButtonInput<KeyCode>>()
             .init_default::<ButtonInput<MouseButton>>()
             .init_default::<AccumulatedMouseMotion>()

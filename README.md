@@ -25,7 +25,7 @@ None is on by default.
 - `anvil-base`: `bytemuck`; `anvil-ecs`, `anvil-utils`: `debug`
 
 ## Maths
-Determinism across platforms is not a goal (single-player use): scalar maths takes the fastest path on the x86-64-v3 baseline. `anvil_platform::math::Float` uses `sqrtss`, `roundss` and FMA directly, and FMA polynomial approximations for the `f32` `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `exp`, `exp2`, `ln`, `log2`, `powf` and `hypot` (table kernels and `f64`-internal polynomials rounded once: at most 0.52 ulp, as accurate as glibc and faster than it); the `f64` transcendentals are in-house too (FMA kernels, at most 0.54 ulp, faster than glibc), and out-of-range or special arguments take the `f64` path. Error bounds are in the module docs. View-frustum culling is an AVX2 plane test. Results therefore differ from std's in the last digits, and an engine build without `-Ctarget-cpu=x86-64-v3` is slower, not different.
+Cross-platform determinism is not a goal (single-player use): `anvil_platform::math::Float` takes the fastest path on the x86-64-v3 baseline (`sqrtss`, `roundss`, FMA, branch-free `f32` kernels with a documented domain and error). Correctly rounded kernels are opt-in by name (`Precise`). Results differ from std's in the last digits, and a build without `-Ctarget-cpu=x86-64-v3` is slower, not different. The vectors, matrices and quaternions are the engine's own (`anvil_scene::math`); view-frustum culling is an AVX2 plane test. Error bounds are in the module docs.
 
 ## Build
 ```sh

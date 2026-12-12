@@ -8,12 +8,15 @@ description = "Window layer: one window on Wayland, X11 or Win32, its input even
 license = "MIT"
 
 [features]
-# Linux backends: libwayland-client / libxcb, opened at run time. Unix needs at least one.
-wayland = []
-x11 = []
+# Linux backends: libwayland-client / libxcb, opened at run time..
+wayland = ["dep:anvil-platform", "dep:libc"]
+x11 = ["dep:anvil-platform", "dep:libc"]
 
 [dependencies]
+anvil-platform = { path = "../anvil-platform", optional = true }
+
+[target.'cfg(windows)'.dependencies]
 anvil-platform = { path = "../anvil-platform" }
 
 [target.'cfg(unix)'.dependencies]
-libc.workspace = true
+libc = { workspace = true, optional = true }

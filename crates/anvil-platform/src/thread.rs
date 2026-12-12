@@ -48,13 +48,54 @@ pub fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> Result<JoinHandle
 }
 
 /// [`spawn`] with an explicit stack size in bytes.
-pub fn spawn_sized(
+pub fn spawn_sized<F: FnOnce() + Send + 'static>(
     name: &str,
     stack_size: usize,
-    f: impl FnOnce() + Send + 'static,
+    f: F,
 ) -> Result<JoinHandle, SpawnError> {
-    let boxed: Box<Box<dyn FnOnce() + Send>> = Box::new(Box::new(f));
-    let arg = Box::into_raw(boxed).cast::<c_void>();
+    // SAFETY: `F: 'static`, so nothing it holds can be gone while the thread runs.
+    unsafe { spawn_unbound(name, stack_size, f) }
+}
+
+/// A thread's start record: the monomorphized entry first, so the OS entry point can call it from the bare
+/// `*mut c_void` argument without knowing `F`. One allocation holds both; the entry frees it.
+#[repr(C)]
+struct Start<F> {
+    run: unsafe fn(*mut c_void),
+    f: F,
+}
+
+/// The monomorphized entry of a [`Start<F>`]: takes the closure out, frees the record, runs it.
+///
+/// # Safety
+/// `arg` is the `Box<Start<F>>` pointer [`spawn_unbound`] made, passed exactly once.
+unsafe fn start<F: FnOnce()>(arg: *mut c_void) {
+    // SAFETY: by the contract above.
+    let Start { f, .. } = *unsafe { Box::from_raw(arg.cast::<Start<F>>()) };
+    f();
+}
+
+/// Runs the entry stored at the head of a thread's start argument.
+///
+/// # Safety
+/// `arg` is a `Box<Start<F>>` pointer from [`spawn_unbound`], passed exactly once.
+unsafe fn run_start(arg: *mut c_void) {
+    // SAFETY: `Start` is `repr(C)` with `run` first, so the pointer is also a pointer to that field.
+    let run = unsafe { *arg.cast::<unsafe fn(*mut c_void)>() };
+    // SAFETY: by the contract above.
+    unsafe { run(arg) };
+}
+
+/// [`spawn_sized`] without the `'static` bound.
+///
+/// # Safety
+/// Everything `f` borrows outlives the thread: the caller joins the returned handle before any of it ends.
+unsafe fn spawn_unbound<F: FnOnce() + Send>(
+    name: &str,
+    stack_size: usize,
+    f: F,
+) -> Result<JoinHandle, SpawnError> {
+    let arg = Box::into_raw(Box::new(Start { run: start::<F>, f })).cast::<c_void>();
     match sys::spawn(name, stack_size, arg) {
         Some(inner) => Ok(JoinHandle {
             inner,
@@ -62,20 +103,10 @@ pub fn spawn_sized(
         }),
         None => {
             // SAFETY: the thread never started, so `arg` is still the box made above.
-            drop(unsafe { Box::from_raw(arg.cast::<Box<dyn FnOnce() + Send>>()) });
+            drop(unsafe { Box::from_raw(arg.cast::<Start<F>>()) });
             Err(SpawnError)
         }
     }
-}
-
-/// Runs the closure behind a thread's start argument.
-///
-/// # Safety
-/// `arg` is the pointer [`spawn`] made from a `Box<Box<dyn FnOnce() + Send>>`, passed exactly once.
-unsafe fn run_start(arg: *mut c_void) {
-    // SAFETY: by the contract above.
-    let f = unsafe { Box::from_raw(arg.cast::<Box<dyn FnOnce() + Send>>()) };
-    f();
 }
 
 pub struct Scope<'env> {
@@ -85,11 +116,9 @@ pub struct Scope<'env> {
 
 impl<'env> Scope<'env> {
     pub fn spawn(&self, name: &str, f: impl FnOnce() + Send + 'env) {
-        let boxed: Box<dyn FnOnce() + Send + 'env> = Box::new(f);
         // SAFETY: `scope` joins every thread it started before it returns (also when its closure unwinds), so
         // nothing the closure borrows for `'env` is gone while the thread runs.
-        let boxed: Box<dyn FnOnce() + Send + 'static> = unsafe { core::mem::transmute(boxed) };
-        let h = spawn(name, boxed).expect("thread spawn");
+        let h = unsafe { spawn_unbound(name, STACK_SIZE, f) }.expect("thread spawn");
         self.handles.lock().push(h);
     }
 }
@@ -143,6 +172,12 @@ pub fn yield_now() {
     sys::yield_now();
 }
 
+/// Lowers the calling thread's scheduling priority below the default (Linux nice 10, Windows below normal), so
+/// it gets a core only when the normal-priority threads leave one idle. For background workers.
+pub fn lower_priority() {
+    sys::lower_priority();
+}
+
 static NEXT_INDEX: AtomicUsize = AtomicUsize::new(0);
 #[thread_local]
 static INDEX: Cell<usize> = Cell::new(usize::MAX);
@@ -172,73 +207,11 @@ pub fn registered() -> usize {
     NEXT_INDEX.load(Ordering::Relaxed).min(MAX_THREADS)
 }
 
-/// A lazily initialised per-thread value (`thread_local!` without std). Declare it as a `static`; each thread
-/// gets its own value from `init`, dropped when the thread exits.
-pub struct LocalKey<T: 'static> {
-    /// The OS key plus one (0 = not created yet).
-    key: AtomicUsize,
-    init: fn() -> T,
-}
-
-impl<T: 'static> LocalKey<T> {
-    pub const fn new(init: fn() -> T) -> Self {
-        Self {
-            key: AtomicUsize::new(0),
-            init,
-        }
-    }
-
-    /// Runs `f` on this thread's value, creating it first if needed. `init` must not use this key.
-    pub fn with<R>(&'static self, f: impl FnOnce(&T) -> R) -> R {
-        let key = self.key();
-        let mut p = sys::key_get(key).cast::<T>();
-        if p.is_null() {
-            p = Box::into_raw(Box::new((self.init)()));
-            sys::key_set(key, p.cast());
-        }
-        // SAFETY: `p` is this thread's own box; only its destructor (at thread exit) frees it.
-        f(unsafe { &*p })
-    }
-
-    fn key(&self) -> sys::Key {
-        let k = self.key.load(Ordering::Acquire);
-        if k != 0 {
-            return sys::key_from_usize(k - 1);
-        }
-        let fresh = sys::key_create(destroy::<T>);
-        match self.key.compare_exchange(
-            0,
-            sys::key_to_usize(fresh) + 1,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        ) {
-            Ok(_) => fresh,
-            Err(won) => {
-                sys::key_delete(fresh);
-                sys::key_from_usize(won - 1)
-            }
-        }
-    }
-}
-
-/// A thread-exit destructor, called with the stored non-null pointer.
-type Dtor = unsafe extern "C" fn(*mut c_void);
-
-/// The thread-exit destructor: frees the box `with` made.
-///
-/// # Safety
-/// `p` is a `Box<T>` pointer made by `LocalKey::<T>::with`.
-unsafe extern "C" fn destroy<T>(p: *mut c_void) {
-    // SAFETY: by the contract above.
-    drop(unsafe { Box::from_raw(p.cast::<T>()) });
-}
-
 #[cfg(target_os = "linux")]
 mod sys {
     use super::*;
 
     pub type Handle = libc::pthread_t;
-    pub type Key = libc::pthread_key_t;
 
     extern "C" fn entry(arg: *mut c_void) -> *mut c_void {
         // SAFETY: `spawn` passes the boxed closure exactly once.
@@ -300,35 +273,9 @@ mod sys {
         unsafe { libc::sched_yield() };
     }
 
-    pub fn key_create(dtor: Dtor) -> Key {
-        let mut k = 0;
-        // SAFETY: valid out pointer; pthread calls the destructor only with non-null values.
-        let r = unsafe { libc::pthread_key_create(&mut k, Some(dtor)) };
-        assert!(r == 0, "pthread_key_create failed");
-        k
-    }
-
-    pub fn key_delete(k: Key) {
-        // SAFETY: a key this crate created and never stored into.
-        unsafe { libc::pthread_key_delete(k) };
-    }
-
-    pub fn key_get(k: Key) -> *mut c_void {
-        // SAFETY: a live key.
-        unsafe { libc::pthread_getspecific(k) }
-    }
-
-    pub fn key_set(k: Key, v: *mut c_void) {
-        // SAFETY: a live key.
-        unsafe { libc::pthread_setspecific(k, v) };
-    }
-
-    pub fn key_to_usize(k: Key) -> usize {
-        k as usize
-    }
-
-    pub fn key_from_usize(k: usize) -> Key {
-        k as Key
+    pub fn lower_priority() {
+        // SAFETY: plain syscalls on the calling thread (nice is per thread on Linux).
+        unsafe { libc::setpriority(libc::PRIO_PROCESS, libc::gettid() as libc::id_t, 10) };
     }
 }
 
@@ -338,7 +285,6 @@ mod sys {
     use crate::sys::windows::*;
 
     pub struct Handle(HANDLE);
-    pub type Key = DWORD;
 
     unsafe extern "system" fn entry(arg: *mut c_void) -> DWORD {
         // SAFETY: `spawn` passes the boxed closure exactly once.
@@ -390,75 +336,8 @@ mod sys {
         unsafe { SwitchToThread() };
     }
 
-    unsafe extern "system" fn fls_callback(p: *const c_void) {
-        // The stored destructor is not reachable from here, so values are tagged: see `key_set`.
-        // SAFETY: values stored by `key_set` are `*mut Slot`.
-        unsafe { run_dtor(p.cast_mut().cast()) };
-    }
-
-    /// A stored value with its destructor, so one FLS callback serves every key.
-    struct Slot {
-        value: *mut c_void,
-        dtor: Dtor,
-    }
-
-    /// Per-key destructors: FLS callbacks do not receive the key, so each key records its own here.
-    static DTORS: crate::sync::Mutex<alloc::vec::Vec<(DWORD, Dtor)>> =
-        crate::sync::Mutex::new(alloc::vec::Vec::new());
-
-    unsafe fn run_dtor(slot: *mut Slot) {
-        // SAFETY: allocated by `key_set`, freed here once.
-        let s = unsafe { Box::from_raw(slot) };
-        // SAFETY: the destructor made for this key, called with the value it stored.
-        unsafe { (s.dtor)(s.value) };
-    }
-
-    pub fn key_create(dtor: Dtor) -> Key {
-        // SAFETY: plain Win32 call.
-        let k = unsafe { FlsAlloc(Some(fls_callback)) };
-        assert!(k != FLS_OUT_OF_INDEXES, "FlsAlloc failed");
-        DTORS.lock().push((k, dtor));
-        k
-    }
-
-    pub fn key_delete(_k: Key) {
-        // The index stays allocated (FlsFree would need a matching callback pass); a lost race wastes one slot.
-    }
-
-    fn dtor_of(k: Key) -> Dtor {
-        DTORS
-            .lock()
-            .iter()
-            .find(|(key, _)| *key == k)
-            .map(|(_, d)| *d)
-            .expect("unknown FLS key")
-    }
-
-    pub fn key_get(k: Key) -> *mut c_void {
-        // SAFETY: a live index.
-        let s = unsafe { FlsGetValue(k) }.cast::<Slot>();
-        if s.is_null() {
-            core::ptr::null_mut()
-        } else {
-            // SAFETY: `key_set` stored a live `Slot` here.
-            unsafe { (*s).value }
-        }
-    }
-
-    pub fn key_set(k: Key, v: *mut c_void) {
-        let slot = Box::into_raw(Box::new(Slot {
-            value: v,
-            dtor: dtor_of(k),
-        }));
-        // SAFETY: a live index; the callback frees the slot at thread exit.
-        unsafe { FlsSetValue(k, slot.cast()) };
-    }
-
-    pub fn key_to_usize(k: Key) -> usize {
-        k as usize
-    }
-
-    pub fn key_from_usize(k: usize) -> Key {
-        k as Key
+    pub fn lower_priority() {
+        // SAFETY: the pseudo handle of the calling thread.
+        unsafe { SetThreadPriority(GetCurrentThread(), -1) };
     }
 }
