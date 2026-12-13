@@ -4,7 +4,8 @@
 //! texture by the index [`super::TextureView::index`] stored in a push constant or a record, and a sampler by
 //! [`sampler_index`]. The layout has `UPDATE_AFTER_BIND_POOL` and every binding is `PARTIALLY_BOUND |
 //! UPDATE_AFTER_BIND | UPDATE_UNUSED_WHILE_PENDING`, so a view's descriptor is written once, when the view is
-//! created, and the set is never rebound or reallocated.
+//! created, and the set is never reallocated (a command buffer binds it once, again only after a pass of
+//! secondaries: see `encoder`).
 //!
 //! | binding | type | count |
 //! |---|---|---|
@@ -14,9 +15,10 @@
 //! | 3 | SAMPLER, immutable | [`SAMPLERS`] |
 //! | 4 | SAMPLER, immutable, comparison | 1 |
 //!
-//! The pipeline layout is this set plus one push-constant range, [`PUSH_BYTES`] bytes for the vertex and fragment
-//! stages. Slots return to their free list when the graveyard destroys the view's texture, so a slot is never
-//! rewritten while a frame that may sample it is in flight.
+//! The pipeline layout is this set plus one push-constant range, [`PUSH_BYTES`] bytes for the vertex, fragment and
+//! compute stages ([`STAGES`]; every push names all of them, since the range is shared). Slots return to their free
+//! list when the graveyard destroys the view's texture, so a slot is never rewritten while a frame that may sample
+//! it is in flight.
 
 use alloc::vec::Vec;
 use core::ptr::null;
@@ -40,6 +42,13 @@ pub(super) const SAMPLERS: u32 = 33;
 const SHADOW_BINDING: u32 = 4;
 /// The push-constant range every pipeline has.
 pub const PUSH_BYTES: u32 = 128;
+
+/// The stages the set and the push-constant range are visible to.
+pub(super) const STAGES: vk::ShaderStageFlags = vk::ShaderStageFlags(
+    vk::ShaderStageFlags::VERTEX.0
+        | vk::ShaderStageFlags::FRAGMENT.0
+        | vk::ShaderStageFlags::COMPUTE.0,
+);
 
 /// Linear / linear, mip nearest, clamp to edge: the sampler of every post, tonemap, glow and UI pass.
 pub const SAMPLER_LINEAR_CLAMP: u32 = 32;
@@ -144,7 +153,7 @@ impl Bindless {
             );
         }
 
-        let stages = vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT;
+        let stages = STAGES;
         let counts = [TEX2D, TEX2D_ARRAY, TEX_CUBE];
         let mut bindings = [vk::DescriptorSetLayoutBinding::default(); 5];
         for (i, b) in bindings.iter_mut().enumerate() {

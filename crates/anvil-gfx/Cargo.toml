@@ -18,6 +18,20 @@ gputime = []
 # Window system surfaces (Linux): which `RawWindow` variants the instance and surface code handles.
 wayland = ["anvil-window/wayland"]
 x11 = ["anvil-window/x11"]
+# Three frames in flight instead of two: one more frame of CPU run-ahead and latency (`gpu::FRAMES`).
+frames3 = []
+# Static buffer data (`create_buffer_init`) written by the CPU straight into host-visible device-local memory when the
+# device has it (resizable BAR, unified memory), skipping the staging copy; the staged path otherwise.
+upload-rebar = []
+# Smaller mesh vertex stream (56 instead of 68 bytes): normal and tangent as 10-bit snorm, skin weights as 8-bit unorm.
+# Needs A2B10G10R10_SNORM_PACK32 vertex-buffer support (optional in Vulkan, universal on desktop GPUs).
+packed-vertex = []
+# Frame completion through one device timeline semaphore (signalled by every submit with the frame serial) instead of
+# a fence per frame slot. Needs the Vulkan 1.2 `timelineSemaphore` feature (core; universal on desktop GPUs).
+sync-timeline = []
+# Bone palettes as 3x4 affine matrices (three `Vec4` rows, 48 instead of 64 bytes per bone): `view::Bone`, the shader
+# define `ANVIL_SKIN_AFFINE`; shaders of crates built on anvil-gfx get the define through `DEP_ANVIL_GFX_SKIN_AFFINE`.
+skin-affine = []
 
 [dependencies]
 anvil-appcore = { path = "../anvil-appcore" }

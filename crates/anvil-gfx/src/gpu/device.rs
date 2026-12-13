@@ -1,17 +1,19 @@
 //! Adapter pick, the logical device, the graveyard and resource creation.
 //!
 //! Pick: devices with API >= 1.3, the features `dynamicRendering`, `synchronization2`,
-//! `shaderDemoteToHelperInvocation`, `samplerAnisotropy`, `textureCompressionBC`, and the Vulkan 1.2 features the
+//! `shaderDemoteToHelperInvocation`, `samplerAnisotropy`, `textureCompressionBC`, the indirect-draw features
+//! `multiDrawIndirect`, `drawIndirectFirstInstance` and `drawIndirectCount`, and the Vulkan 1.2 features the
 //! bindless set and device-address shaders need (`descriptorIndexing`, `runtimeDescriptorArray`,
 //! `descriptorBindingPartiallyBound`, `descriptorBindingSampledImageUpdateAfterBind`,
 //! `descriptorBindingUpdateUnusedWhilePending`, `bufferDeviceAddress`, `scalarBlockLayout`) with at least
-//! [`super::bindless::SAMPLED_IMAGES`] update-after-bind sampled images, and a GRAPHICS queue family the surface
-//! supports. By exact name when one is given
+//! [`super::bindless::SAMPLED_IMAGES`] update-after-bind sampled images, and a GRAPHICS | COMPUTE queue family the
+//! surface supports (frames bind the compute bind point). By exact name when one is given
 //! ([`InitError::AdapterNotFound`] otherwise), else by [`AdapterKind`] rank, then name. The device enables exactly
 //! those features plus `VK_KHR_swapchain`, and uses one queue (only [`Surface`] submits, so it needs no lock).
 //! When the adapter offers them it also enables `VK_EXT_memory_priority` and
 //! `VK_EXT_pageable_device_local_memory` (with their features); the allocator then gives every memory block a
-//! priority.
+//! priority. With the `sync-timeline` feature, adapters without the Vulkan 1.2 `timelineSemaphore` feature are not
+//! picked, and the device enables it (see [`Surface::begin_frame`]).
 //!
 //! The graveyard: [`Device::destroy_buffer`] and its siblings push a resource's id with the serial of the frame being
 //! recorded (the next one submitted; [`Surface::end_frame`] closes it); [`Surface::begin_frame`] destroys what the
@@ -22,7 +24,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::ffi::c_void;
 use core::ptr::null;
-use core::sync::atomic::AtomicBool;
+use core::sync::atomic::{AtomicBool, AtomicUsize};
 
 use anvil_platform::sync::Mutex;
 use anvil_vk as vk;
@@ -34,6 +36,7 @@ use super::conv;
 use super::frame::Surface;
 use super::loader::{AdapterKind, InitError, Instance};
 use super::memory::{Allocator, Owner, Place, Raw, Request};
+use super::pipeline::{CacheKey, ShaderModules, new_cache};
 use super::resources::{
     Buffer, BufferCold, BufferHot, NO_VIEW, RenderPipeline, Table, Texture, TextureCold,
     TextureHot, ViewCold, ViewHot,
@@ -50,11 +53,13 @@ pub(super) fn check(r: vk::VkResult, what: &str) {
 }
 
 /// Opens Vulkan for `window`: the instance, its surface, the adapter (`adapter_name` from the device option, or
-/// the best by rank) and the device. With `validation`, the Khronos validation layer reports through `log`.
+/// the best by rank) and the device. With `validation`, the Khronos validation layer reports through `log`. With
+/// `cache_file`, the pipeline cache is loaded from and saved to that file (`pipeline` module doc).
 pub fn create(
     adapter_name: Option<&str>,
     window: RawWindow,
     validation: bool,
+    cache_file: Option<&str>,
 ) -> Result<(Device, Surface), InitError> {
     let instance = Instance::new(Some(window), validation)?;
     let surface = instance.create_surface(window)?;
@@ -67,6 +72,8 @@ pub fn create(
         }
     };
     let names = instance.debug_utils;
+    let (pipeline_cache, cache_seeded) =
+        new_cache(opened.handle, &opened.fns, &opened.cache_key, cache_file);
     // SAFETY: the box is reclaimed by `Device::destroy` (the surface's drop, or the failure below), once.
     let core: &'static DeviceInner = unsafe {
         &*Box::into_raw(Box::new(DeviceInner {
@@ -84,6 +91,11 @@ pub fn create(
             states: Mutex::new(TextureStates::default()),
             graveyard: Mutex::new(Graveyard::new()),
             pending: Mutex::new(Uploads::default()),
+            modules: Mutex::new(ShaderModules::new()),
+            pipeline_cache,
+            cache_key: opened.cache_key,
+            cache_path: cache_file.map(String::from),
+            cache_saved: AtomicUsize::new(cache_seeded),
             buffers: Table::new(),
             textures: Table::new(),
             views: Table::new(),
@@ -117,6 +129,18 @@ struct Opened {
     memory: vk::PhysicalDeviceMemoryProperties,
     /// `VK_EXT_memory_priority` is enabled.
     memory_priority: bool,
+    cache_key: CacheKey,
+}
+
+/// The adapter offers the Vulkan 1.2 `timelineSemaphore` feature.
+#[cfg(feature = "sync-timeline")]
+fn has_timeline(instance: &Instance, phys: vk::PhysicalDevice) -> bool {
+    let mut f12 = vk::PhysicalDeviceVulkan12Features::default();
+    let mut f2 = vk::PhysicalDeviceFeatures2::default();
+    f2.p_next = (&raw mut f12).cast();
+    // SAFETY: `f12` is chained into `f2`; both outlive the call.
+    unsafe { (instance.fns.get_physical_device_features2)(phys, &mut f2) };
+    f12.timeline_semaphore != vk::FALSE
 }
 
 fn open_device(
@@ -130,9 +154,17 @@ fn open_device(
         let Some((name, kind)) = instance.usable(phys) else {
             continue;
         };
+        #[cfg(feature = "sync-timeline")]
+        if !has_timeline(instance, phys) {
+            continue;
+        }
         let families = instance.queue_families(phys);
         let family = families.iter().enumerate().find_map(|(i, f)| {
-            if !f.queue_flags.contains(vk::QueueFlags::GRAPHICS) || f.queue_count == 0 {
+            if !f
+                .queue_flags
+                .contains(vk::QueueFlags::GRAPHICS | vk::QueueFlags::COMPUTE)
+                || f.queue_count == 0
+            {
                 return None;
             }
             let mut supported = vk::FALSE;
@@ -177,6 +209,10 @@ fn open_device(
     f12.descriptor_binding_update_unused_while_pending = vk::TRUE;
     f12.buffer_device_address = vk::TRUE;
     f12.scalar_block_layout = vk::TRUE;
+    #[cfg(feature = "sync-timeline")]
+    {
+        f12.timeline_semaphore = vk::TRUE;
+    }
     let mut f13 = vk::PhysicalDeviceVulkan13Features::default();
     f13.dynamic_rendering = vk::TRUE;
     f13.synchronization2 = vk::TRUE;
@@ -190,7 +226,10 @@ fn open_device(
         exts.push(vk::EXT_MEMORY_PRIORITY_NAME.as_ptr());
         f13.p_next = (&raw mut f_priority).cast();
     }
+    f12.draw_indirect_count = vk::TRUE;
     let mut f2 = vk::PhysicalDeviceFeatures2::default();
+    f2.features.multi_draw_indirect = vk::TRUE;
+    f2.features.draw_indirect_first_instance = vk::TRUE;
     f2.features.sampler_anisotropy = vk::TRUE;
     f2.features.texture_compression_bc = vk::TRUE;
     f2.features.shader_sampled_image_array_dynamic_indexing = vk::TRUE;
@@ -259,6 +298,12 @@ fn open_device(
         max_anisotropy: l.max_sampler_anisotropy,
         memory,
         memory_priority: support.priority,
+        cache_key: CacheKey {
+            vendor: props.properties.vendor_id,
+            device: props.properties.device_id,
+            driver: props.properties.driver_version,
+            uuid: props.properties.pipeline_cache_uuid,
+        },
     })
 }
 
@@ -299,6 +344,16 @@ pub(super) struct DeviceInner {
     pub(super) textures: Table<TextureHot, TextureCold>,
     pub(super) views: Table<ViewHot, ViewCold>,
     pub(super) pipelines: Table<vk::Pipeline>,
+    /// The shader modules pipelines are built from, shared per shader-table entry.
+    pub(super) modules: Mutex<ShaderModules>,
+    /// The cache every pipeline is created through.
+    pub(super) pipeline_cache: vk::PipelineCache,
+    /// Identifies the adapter and driver in the cache file.
+    pub(super) cache_key: CacheKey,
+    /// The cache file, when the application named one.
+    pub(super) cache_path: Option<String>,
+    /// The driver data size at the last load or save (`pipeline` module doc).
+    pub(super) cache_saved: AtomicUsize,
     /// Labels become `VK_EXT_debug_utils` object names.
     pub(super) names: bool,
     /// Declared last: dropped after the device is destroyed.
@@ -464,6 +519,22 @@ impl DeviceInner {
         force_dedicated: bool,
         label: Option<&str>,
     ) -> Buffer {
+        match self.try_new_buffer(size, usage, flags, place, force_dedicated, label) {
+            Ok(buffer) => buffer,
+            Err(e) => panic!("out of GPU memory for a {size}-byte buffer: {}", e.name()),
+        }
+    }
+
+    /// [`Self::new_buffer`], or the allocator's error when `place` has no memory for it.
+    pub(super) fn try_new_buffer(
+        &self,
+        size: u64,
+        usage: vk::BufferUsageFlags,
+        flags: BufferUsages,
+        place: Place,
+        force_dedicated: bool,
+        label: Option<&str>,
+    ) -> Result<Buffer, vk::VkResult> {
         let mut info = vk::BufferCreateInfo::default();
         info.size = size.max(4);
         info.usage = usage | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS;
@@ -497,7 +568,7 @@ impl DeviceInner {
             Err(e) => {
                 // SAFETY: the buffer is unused.
                 unsafe { (self.fns.destroy_buffer)(self.handle, raw, null()) };
-                panic!("out of GPU memory for a {size}-byte buffer: {}", e.name());
+                return Err(e);
             }
         };
         // SAFETY: the memory fits the requirements; the buffer is unbound.
@@ -507,14 +578,14 @@ impl DeviceInner {
         );
         self.name(vk::ObjectType::BUFFER, raw.0, label);
         let address = self.address_of(raw);
-        Buffer(self.buffers.insert(
+        Ok(Buffer(self.buffers.insert(
             BufferHot { raw, address },
             BufferCold {
                 size,
                 usage: flags,
                 alloc,
             },
-        ))
+        )))
     }
 
     /// A swapchain image as a tracked texture (the swapchain owns the image; destroying the texture destroys only
@@ -577,6 +648,10 @@ impl Drop for DeviceInner {
             device: dev,
             fns: &fns,
         };
+        self.modules.get_mut().destroy(dev, &fns);
+        self.save_pipeline_cache();
+        // SAFETY: every pipeline is destroyed.
+        unsafe { (fns.destroy_pipeline_cache)(dev, self.pipeline_cache, null()) };
         self.bindless.destroy(dev, &fns);
         self.allocator.get_mut().destroy(&raw);
         // SAFETY: every child object is destroyed.

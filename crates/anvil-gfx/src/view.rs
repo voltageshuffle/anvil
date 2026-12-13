@@ -5,6 +5,9 @@
 //! `build.rs` checks the two agree.
 //!
 //! The world projection is reverse-Z perspective.
+//!
+//! Feature `skin-affine` stores a bone as the three rows of its affine transform ([`Bone`], 48 bytes) instead of a
+//! `Mat4`; `anvil_mesh.slang` reads three rows per bone (define `ANVIL_SKIN_AFFINE`).
 
 use anvil_ecs::component::Component;
 use anvil_scene::math::{Mat4, Vec2, Vec4};
@@ -128,8 +131,40 @@ impl ViewAddrs {
     }
 }
 
+/// One bone of a palette: a `Mat4`, or with feature `skin-affine` the three rows of its affine transform (48 bytes;
+/// the fourth row is implied (0, 0, 0, 1)). Palettes are written in this form where they are produced.
+#[cfg(not(feature = "skin-affine"))]
+pub type Bone = Mat4;
+#[cfg(feature = "skin-affine")]
+pub type Bone = [Vec4; 3];
+
+/// The [`Bone`] form of an affine `m`.
+#[cfg(not(feature = "skin-affine"))]
+#[inline]
+pub fn bone_of(m: Mat4) -> Bone {
+    m
+}
+#[cfg(feature = "skin-affine")]
+#[inline]
+pub fn bone_of(m: Mat4) -> Bone {
+    let t = m.transpose();
+    [t.x_axis, t.y_axis, t.z_axis]
+}
+
+/// The matrix of a [`Bone`].
+#[cfg(not(feature = "skin-affine"))]
+#[inline]
+pub fn bone_matrix(b: &Bone) -> Mat4 {
+    *b
+}
+#[cfg(feature = "skin-affine")]
+#[inline]
+pub fn bone_matrix(b: &Bone) -> Mat4 {
+    Mat4::from_cols(b[0], b[1], b[2], Vec4::new(0.0, 0.0, 0.0, 1.0)).transpose()
+}
+
 /// One draw's record in the frame arena: the vertex shader reads `draws[instance]`, the draw's `firstInstance`.
-/// `bones` is the palette's address (an unskinned draw: the default palette, `bone_count` 1).
+/// `bones` is the palette's address, `bone_count` [`Bone`]s (an unskinned draw: the default palette, `bone_count` 1).
 #[repr(C)]
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct DrawData {

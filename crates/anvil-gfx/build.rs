@@ -19,6 +19,16 @@ fn main() {
     } else {
         (&[][..], &[][..])
     };
-    anvil_shader_build::build(&shaders, &[], entries, layouts);
+    let skin_affine = std::env::var_os("CARGO_FEATURE_SKIN_AFFINE").is_some();
+    let defines: &[&str] = if skin_affine {
+        &["ANVIL_SKIN_AFFINE"]
+    } else {
+        &[]
+    };
+    anvil_shader_build::build(&shaders, &[], entries, layouts, defines);
     println!("cargo::metadata=shaders={}", shaders.display());
+    // Dependents compile shaders that import `anvil_mesh`: they set `ANVIL_SKIN_AFFINE` when this is present.
+    if skin_affine {
+        println!("cargo::metadata=skin_affine=1");
+    }
 }

@@ -27,10 +27,18 @@ struct VertexOutput {
 };
 
 // The per-draw record: the model matrix (world_from_local), the bone palette (`bone_count` matrices; an unskinned
-// draw points at the default palette with `bone_count` 1) and the mesh tag (light group / highlight bits).
+// draw points at the default palette with `bone_count` 1) and the mesh tag (light group / highlight bits). With
+// `ANVIL_SKIN_AFFINE` a bone is three float4 rows (the affine transform, fourth row implied (0, 0, 0, 1)), so the
+// palette is `float4` rows, three per bone.
+#if defined(ANVIL_SKIN_AFFINE)
+typealias BonePtr = float4*;
+#else
+typealias BonePtr = float4x4*;
+#endif
+
 struct DrawData {
     float4x4 world_from_local;
-    float4x4* bones;
+    BonePtr bones;
     uint tag;
     uint bone_count;
 };
@@ -48,6 +56,32 @@ float4 mesh_tangent_local_to_world(float4x4 m, float4 t)
 
 // Blend the four bone influences (the engine's skin_model). The joint indices come from the mesh file, so they are
 // clamped to the palette.
+#if defined(ANVIL_SKIN_AFFINE)
+float4x4 bone_matrix(DrawData d, uint index)
+{
+    float4* b = d.bones + index * 3u;
+    return float4x4(b[0], b[1], b[2], float4(0.0, 0.0, 0.0, 1.0));
+}
+
+float4x4 skin_model(DrawData d, uint4 joints, float4 weights)
+{
+    uint hi = d.bone_count - 1u;
+    float4* a = d.bones + min(joints.x, hi) * 3u;
+    float4* b = d.bones + min(joints.y, hi) * 3u;
+    float4* c = d.bones + min(joints.z, hi) * 3u;
+    float4* e = d.bones + min(joints.w, hi) * 3u;
+    return float4x4(
+        weights.x * a[0] + weights.y * b[0] + weights.z * c[0] + weights.w * e[0],
+        weights.x * a[1] + weights.y * b[1] + weights.z * c[1] + weights.w * e[1],
+        weights.x * a[2] + weights.y * b[2] + weights.z * c[2] + weights.w * e[2],
+        float4(0.0, 0.0, 0.0, 1.0));
+}
+#else
+float4x4 bone_matrix(DrawData d, uint index)
+{
+    return d.bones[index];
+}
+
 float4x4 skin_model(DrawData d, uint4 joints, float4 weights)
 {
     uint hi = d.bone_count - 1u;
@@ -56,9 +90,10 @@ float4x4 skin_model(DrawData d, uint4 joints, float4 weights)
          + weights.z * d.bones[min(joints.z, hi)]
          + weights.w * d.bones[min(joints.w, hi)];
 }
+#endif
 
 // The first bone's world matrix (the engine turns the normal/tangent by bone 0 only).
 float4x4 skin_first_bone(DrawData d, uint4 joints)
 {
-    return d.bones[min(joints.x, d.bone_count - 1u)];
+    return bone_matrix(d, min(joints.x, d.bone_count - 1u));
 }

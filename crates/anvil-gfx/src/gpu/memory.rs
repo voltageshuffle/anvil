@@ -12,6 +12,8 @@
 //! Host-visible memory is mapped for good: a sub-allocation's pointer is its block's base plus its offset.
 //!
 //! Where a resource lives is a [`Place`]: device-local, upload staging (host-visible, coherent, not device-local)
+//! (with `upload-rebar`: also static data, host-visible and device-local only, in the normal priority class, and
+//! only on a heap larger than 256 MiB: not the small window of a non-resizable BAR)
 //! or readback (host-visible, coherent, cached when available). Memory is never non-coherent: the layer has no
 //! flush / invalidate.
 
@@ -339,6 +341,26 @@ pub(super) enum Place {
     Stream,
     /// Host-visible and coherent, preferably cached: readback buffers.
     Readback,
+    /// Host-visible, coherent and `DEVICE_LOCAL`, on a heap past [`STATIC_MIN_HEAP`], and nothing else (the request
+    /// fails where there is no such type): static data the CPU writes once, straight into the memory the GPU reads.
+    #[cfg(feature = "upload-rebar")]
+    Static,
+}
+
+/// A heap this small is the window of a non-resizable BAR, which the frame arenas need.
+#[cfg(feature = "upload-rebar")]
+const STATIC_MIN_HEAP: u64 = 256 << 20;
+
+impl Place {
+    /// Placed in device memory: the normal priority class.
+    const fn resident(self) -> bool {
+        match self {
+            Place::Device => true,
+            #[cfg(feature = "upload-rebar")]
+            Place::Static => true,
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -358,12 +380,56 @@ pub(super) struct Request {
     pub(super) owner: Owner,
 }
 
+/// The memory type for `place` among those in `type_bits`: the first of the place's tiers that has one.
+fn pick_type(
+    props: &vk::PhysicalDeviceMemoryProperties,
+    type_bits: u32,
+    place: Place,
+) -> Option<u32> {
+    use vk::MemoryPropertyFlags as F;
+    let host = F::HOST_VISIBLE | F::HOST_COHERENT;
+    // (must have, must not have), tried in order.
+    let tiers: &[(F, F)] = match place {
+        Place::Device => &[
+            (F::DEVICE_LOCAL, F::HOST_VISIBLE),
+            (F::DEVICE_LOCAL, F::empty()),
+            (F::empty(), F::empty()),
+        ],
+        Place::Upload => &[(host, F::DEVICE_LOCAL), (host, F::empty())],
+        Place::Stream => &[
+            (host | F::DEVICE_LOCAL, F::empty()),
+            (host, F::DEVICE_LOCAL),
+            (host, F::empty()),
+        ],
+        Place::Readback => &[(host | F::HOST_CACHED, F::empty()), (host, F::empty())],
+        #[cfg(feature = "upload-rebar")]
+        Place::Static => &[(host | F::DEVICE_LOCAL, F::empty())],
+    };
+    let min_heap = match place {
+        #[cfg(feature = "upload-rebar")]
+        Place::Static => STATIC_MIN_HEAP,
+        _ => 0,
+    };
+    tiers.iter().find_map(|&(want, avoid)| {
+        (0..props.memory_type_count).find(|&i| {
+            let ty = props.memory_types[i as usize];
+            type_bits & (1 << i) != 0
+                && ty.property_flags.contains(want)
+                && ty.property_flags.bits() & avoid.bits() == 0
+                && props.memory_heaps[ty.heap_index as usize].size > min_heap
+        })
+    })
+}
+
 pub(super) struct Allocator {
     props: vk::PhysicalDeviceMemoryProperties,
     /// `[class][linear, optimal]` per memory type, flattened: see [`Allocator::slot`].
     pools: Vec<[Pool; CLASSES * 2]>,
     /// `VK_EXT_memory_priority` is enabled: allocations are split by class and chain their priority.
     priority: bool,
+    /// Some memory type qualifies for [`Place::Static`]: without one, `upload-rebar` creates nothing to probe.
+    #[cfg(feature = "upload-rebar")]
+    pub(super) has_static: bool,
 }
 
 pub(super) struct Raw<'a> {
@@ -382,6 +448,8 @@ impl Allocator {
             })
             .collect();
         Self {
+            #[cfg(feature = "upload-rebar")]
+            has_static: pick_type(&props, !0, Place::Static).is_some(),
             props,
             pools,
             priority,
@@ -390,7 +458,7 @@ impl Allocator {
 
     /// The pool slot of a request: priority class (always 0 without the extension) times two plus the tiling.
     fn slot(&self, req: &Request) -> usize {
-        let class = if !self.priority || req.place != Place::Device {
+        let class = if !self.priority || !req.place.resident() {
             0
         } else if req.render_target {
             2
@@ -404,43 +472,12 @@ impl Allocator {
         self.priority.then(|| PRIORITIES[slot / 2])
     }
 
-    fn flags(&self, ty: u32) -> vk::MemoryPropertyFlags {
-        self.props.memory_types[ty as usize].property_flags
-    }
-
-    fn pick_type(&self, type_bits: u32, place: Place) -> Option<u32> {
-        use vk::MemoryPropertyFlags as F;
-        let host = F::HOST_VISIBLE | F::HOST_COHERENT;
-        // (must have, must not have), tried in order.
-        let tiers: &[(F, F)] = match place {
-            Place::Device => &[
-                (F::DEVICE_LOCAL, F::HOST_VISIBLE),
-                (F::DEVICE_LOCAL, F::empty()),
-                (F::empty(), F::empty()),
-            ],
-            Place::Upload => &[(host, F::DEVICE_LOCAL), (host, F::empty())],
-            Place::Stream => &[
-                (host | F::DEVICE_LOCAL, F::empty()),
-                (host, F::DEVICE_LOCAL),
-                (host, F::empty()),
-            ],
-            Place::Readback => &[(host | F::HOST_CACHED, F::empty()), (host, F::empty())],
-        };
-        tiers.iter().find_map(|&(want, avoid)| {
-            (0..self.props.memory_type_count).find(|&i| {
-                let f = self.flags(i);
-                type_bits & (1 << i) != 0 && f.contains(want) && f.bits() & avoid.bits() == 0
-            })
-        })
-    }
-
     pub(super) fn allocate(
         &mut self,
         raw: &Raw<'_>,
         req: &Request,
     ) -> Result<Allocation, vk::VkResult> {
-        let ty = self
-            .pick_type(req.reqs.memory_type_bits, req.place)
+        let ty = pick_type(&self.props, req.reqs.memory_type_bits, req.place)
             .ok_or(vk::VkResult::ERROR_FEATURE_NOT_PRESENT)?;
         let pool_index = self.slot(req);
         let priority = self.priority_of(pool_index);
@@ -567,8 +604,8 @@ impl Allocator {
         memory: vk::DeviceMemory,
         ty: u32,
     ) -> Result<MappedPtr, vk::VkResult> {
-        if !self
-            .flags(ty)
+        if !self.props.memory_types[ty as usize]
+            .property_flags
             .contains(vk::MemoryPropertyFlags::HOST_VISIBLE)
         {
             return Ok(MappedPtr::NULL);

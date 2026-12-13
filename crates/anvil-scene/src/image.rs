@@ -12,7 +12,8 @@ use alloc::vec::Vec;
 use crate::math::UVec2;
 
 /// The texture formats the engine uses: the engine's raw UNORM / float data, DXT-compressed colour and the two
-/// depth formats (no sRGB split: textures are sampled raw).
+/// depth formats (no sRGB split: textures are sampled raw). `Rg11b10Float` is a 4-byte unsigned float colour target
+/// with no alpha.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TextureFormat {
     R8Unorm,
@@ -21,6 +22,7 @@ pub enum TextureFormat {
     Bgra8Unorm,
     Rg16Float,
     Rgba16Float,
+    Rg11b10Float,
     Depth16Unorm,
     Depth32Float,
     Bc1RgbaUnorm,
@@ -33,7 +35,11 @@ impl TextureFormat {
         match self {
             Self::R8Unorm => 1,
             Self::Rg8Unorm | Self::Depth16Unorm => 2,
-            Self::Rgba8Unorm | Self::Bgra8Unorm | Self::Rg16Float | Self::Depth32Float => 4,
+            Self::Rgba8Unorm
+            | Self::Bgra8Unorm
+            | Self::Rg16Float
+            | Self::Rg11b10Float
+            | Self::Depth32Float => 4,
             Self::Rgba16Float | Self::Bc1RgbaUnorm => 8,
             Self::Bc2RgbaUnorm | Self::Bc3RgbaUnorm => 16,
         }
@@ -62,6 +68,7 @@ impl TextureFormat {
             Self::Bgra8Unorm => "Bgra8Unorm",
             Self::Rg16Float => "Rg16Float",
             Self::Rgba16Float => "Rgba16Float",
+            Self::Rg11b10Float => "Rg11b10Float",
             Self::Depth16Unorm => "Depth16Unorm",
             Self::Depth32Float => "Depth32Float",
             Self::Bc1RgbaUnorm => "Bc1RgbaUnorm",

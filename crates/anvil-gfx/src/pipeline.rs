@@ -17,10 +17,9 @@ pub fn create(
     debug_assert!(
         shader.has_entry(vertex_entry) && fragment_entry.is_none_or(|e| shader.has_entry(e))
     );
-    let spirv = shader.words();
     gfx.create_render_pipeline(&gpu::RenderPipelineDescriptor {
         label: Some(label),
-        spirv: &spirv,
+        shader,
         vertex_entry,
         fragment_entry,
         vertex_buffers,

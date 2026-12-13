@@ -28,10 +28,12 @@ macro_rules! wl {
 const ALWAYS_TYPES: &[&str] = &[
     "VkPhysicalDeviceVulkan12Features",
     "VkPhysicalDeviceVulkan13Features",
+    "VkSemaphoreTypeCreateInfo",
     "VkPhysicalDeviceVulkan12Properties",
     "VkMemoryAllocateFlagsInfo",
     "VkDescriptorSetLayoutBindingFlagsCreateInfo",
     "VkPipelineRenderingCreateInfo",
+    "VkCommandBufferInheritanceRenderingInfo",
     "VkMemoryDedicatedRequirements",
     "VkMemoryDedicatedAllocateInfo",
     "VkMemoryPriorityAllocateInfoEXT",

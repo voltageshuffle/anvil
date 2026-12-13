@@ -58,13 +58,38 @@ macro_rules! flag_set {
 flag_set! {
     /// What a buffer may be used for. `MAP_READ` buffers are host-visible (readback, see [`super::Buffer::mapped`]);
     /// every other buffer is device-local, written through the upload path and read by shaders through its device
-    /// address (every buffer has `SHADER_DEVICE_ADDRESS`).
+    /// address (every buffer has `SHADER_DEVICE_ADDRESS`). `STORAGE` marks a buffer shaders write through its
+    /// address (compute); `INDIRECT` one that holds draw or dispatch arguments. `COPY_DST` also allows
+    /// [`super::CommandEncoder::fill_buffer`].
     BufferUsages(u32) {
         COPY_SRC = 1;
         COPY_DST = 2;
         VERTEX = 16;
         INDEX = 32;
         MAP_READ = 64;
+        STORAGE = 128;
+        INDIRECT = 256;
+    }
+}
+
+flag_set! {
+    /// How a buffer is accessed by the commands on one side of [`super::CommandEncoder::buffer_barrier`]: the
+    /// stages and accesses the barrier waits for (`from`) or makes the data visible to (`to`). Several may be
+    /// combined on either side.
+    BufferUse(u8) {
+        /// [`super::CommandEncoder::fill_buffer`] or a copy into the buffer.
+        TRANSFER_WRITE = 1;
+        /// A compute shader writes the buffer through its address.
+        COMPUTE_WRITE = 2;
+        /// A compute shader reads the buffer through its address.
+        COMPUTE_READ = 4;
+        /// Draw or dispatch arguments (and the count of an indirect-count draw).
+        INDIRECT_READ = 8;
+        /// A vertex or fragment shader reads the buffer through its address.
+        SHADER_READ = 16;
+        /// The host reads a `MAP_READ` buffer ([`super::Device::buffer_mapped`]) after the frame's fence; a `to`
+        /// side only.
+        HOST_READ = 32;
     }
 }
 
@@ -228,7 +253,8 @@ impl Default for PrimitiveState {
 
 pub struct RenderPipelineDescriptor<'a> {
     pub label: Option<&'a str>,
-    pub spirv: &'a [u32],
+    /// The shader module both stages come from (one `VkShaderModule` per table entry, shared by its pipelines).
+    pub shader: &'a crate::shader::Shader,
     pub vertex_entry: &'a str,
     pub fragment_entry: Option<&'a str>,
     pub vertex_buffers: &'a [VertexBufferLayout<'a>],
@@ -237,6 +263,29 @@ pub struct RenderPipelineDescriptor<'a> {
     pub targets: &'a [Option<ColorTargetState>],
     pub depth_stencil: Option<DepthStencilState>,
     pub primitive: PrimitiveState,
+}
+
+pub struct ComputePipelineDescriptor<'a> {
+    pub label: Option<&'a str>,
+    /// The shader module the entry comes from (shared with the table entry's other pipelines).
+    pub shader: &'a crate::shader::Shader,
+    /// A `[shader("compute")]` entry point of the module.
+    pub entry: &'a str,
+}
+
+/// One record of an indexed indirect draw buffer (`VkDrawIndexedIndirectCommand`): [`Self::STRIDE`] bytes.
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+#[repr(C)]
+pub struct DrawIndexedIndirectCommand {
+    pub index_count: u32,
+    pub instance_count: u32,
+    pub first_index: u32,
+    pub vertex_offset: i32,
+    pub first_instance: u32,
+}
+
+impl DrawIndexedIndirectCommand {
+    pub const STRIDE: u32 = core::mem::size_of::<Self>() as u32;
 }
 
 // ---- passes ----

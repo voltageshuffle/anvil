@@ -12,17 +12,17 @@ A `no_std`, data-oriented Rust engine core for Linux and Windows (x86-64-v3): a 
 | `anvil-scene` | Assets, transforms, meshes, cameras, lights, visibility, maths, colour |
 | `anvil-sound` | Output devices, decoding (WAV, Ogg Vorbis), mixer |
 | `anvil-app` | App helpers, time, state, input, window shell |
-| `anvil-gfx` | Vulkan device, buffers, textures, pipelines, shaders, quad UI |
+| `anvil-gfx` | Vulkan device, buffers, textures, graphics and compute pipelines, indirect draws, shaders, quad UI |
 | `anvil-shader-build` | Build-script library compiling Slang to a SPIR-V table |
 | `anvil-ecs`, `anvil-ecs-macros`, `anvil-ptr`, `anvil-tasks`, `anvil-base`, `anvil-utils`, `anvil-appcore` | Forked ECS stack |
 
 ## Features
 None is on by default.
 - `anvil-window`: `wayland`, `x11` (Unix needs at least one)
-- `anvil-gfx`: `ui`, `gputime`, `wayland`, `x11`
+- `anvil-gfx`: `ui`, `gputime`, `wayland`, `x11`; alternatives to the default algorithm: `frames3` (three frames in flight), `upload-rebar` (static buffers written straight into host-visible device-local memory), `packed-vertex` (56-byte mesh vertex: 10-bit normal and tangent, 8-bit skin weights), `sync-timeline` (frame completion through one timeline semaphore instead of a fence per frame slot), `skin-affine` (bone palettes as 3x4 affine matrices, 48 bytes per bone)
 - `anvil-app`: `shell`, `logger`, `wayland`, `x11`
 - `anvil-sound`: `wav`, `vorbis`, `pipewire`, `alsa`, `wasapi`
-- `anvil-base`: `bytemuck`; `anvil-ecs`, `anvil-utils`: `debug`
+- `anvil-base`: `bytemuck`; `anvil-ecs`: `debug`, `systime`; `anvil-utils`: `debug`
 
 ## Maths
 Cross-platform determinism is not a goal (single-player use): `anvil_platform::math::Float` takes the fastest path on the x86-64-v3 baseline (`sqrtss`, `roundss`, FMA, branch-free `f32` kernels with a documented domain and error). Correctly rounded kernels are opt-in by name (`Precise`). Results differ from std's in the last digits, and a build without `-Ctarget-cpu=x86-64-v3` is slower, not different. The vectors, matrices and quaternions are the engine's own (`anvil_scene::math`); view-frustum culling is an AVX2 plane test. Error bounds are in the module docs.

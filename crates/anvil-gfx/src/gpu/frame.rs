@@ -1,19 +1,23 @@
-//! The window's swapchain and the two frame slots.
+//! The window's swapchain and the frame slots ([`FRAMES`] of them).
 //!
 //! A slot is a command pool with two command buffers (the frame's uploads and its commands), an acquire semaphore, a
-//! fence, the frame arena and (`gputime`) a timestamp query pool, created when timestamps are turned on. The
-//! swapchain is B8G8R8A8_UNORM, else R8G8B8A8_UNORM, in SRGB_NONLINEAR (the frame holds gamma bytes already), with
-//! TRANSFER_SRC usage when supported, 3 images preferred and one render-finished semaphore per image.
+//! fence, the frame arena and (`gputime`) a timestamp query pool, created when timestamps are turned on. With the
+//! `sync-timeline` feature the slots have no fences: the surface owns one timeline semaphore that every submit
+//! signals with the frame's serial (the graveyard's, from 1), and a slot's frame is complete once the counter
+//! reaches the serial of its last submit (acquire and present keep binary semaphores). The swapchain is
+//! B8G8R8A8_UNORM, else R8G8B8A8_UNORM, in SRGB_NONLINEAR (the frame holds gamma bytes already), with TRANSFER_SRC
+//! usage when supported, `FRAMES + 1` images preferred (3 with two slots) and one render-finished semaphore per
+//! image.
 //!
-//! [`Surface::begin_frame`] waits for the slot's fence (polling up to [`FENCE_SPIN`] before blocking, so a GPU-bound
-//! frame keeps the CPU clock up), destroys what the graveyard released, resets the pool and the arena, acquires an
-//! image (OUT_OF_DATE: recreate and retry once), begins the frame's command buffer and binds the bindless set once.
-//! The frame's commands record straight into it ([`CommandEncoder`]). [`Surface::end_frame`] moves the swapchain
-//! image to present, ends it, records the queued uploads and the clears of the render targets created since the last
-//! frame into the second command buffer (only on a frame with uploads), submits it ahead of the first with
-//! `vkQueueSubmit2` (waiting for the acquire at colour output, signalling the image's semaphore and the slot fence)
-//! and presents (SUBOPTIMAL / OUT_OF_DATE: recreate next frame). The swapchain is recreated after `vkDeviceWaitIdle`,
-//! on resize or a present-mode change.
+//! [`Surface::begin_frame`] waits for the slot's fence, or its serial on the timeline (polling up to [`FENCE_SPIN`]
+//! before blocking, so a GPU-bound frame keeps the CPU clock up), destroys what the graveyard released, resets the
+//! pool and the arena, acquires an image (OUT_OF_DATE: recreate and retry once), begins the frame's command buffer
+//! and binds the bindless set once. The frame's commands record straight into it ([`CommandEncoder`]).
+//! [`Surface::end_frame`] moves the swapchain image to present, ends it, records the queued uploads and the clears of
+//! the render targets created since the last frame into the second command buffer (only on a frame with uploads),
+//! submits it ahead of the first with `vkQueueSubmit2` (waiting for the acquire at colour output, signalling the
+//! image's semaphore and the slot fence or the timeline) and presents (SUBOPTIMAL / OUT_OF_DATE: recreate next
+//! frame). The swapchain is recreated after `vkDeviceWaitIdle`, on resize or a present-mode change.
 
 use alloc::vec::Vec;
 use core::ptr::null;
@@ -24,7 +28,7 @@ use super::arena::FrameArena;
 use super::barriers::{Batch, Range, Use};
 use super::conv;
 use super::device::{Device, check};
-use super::encoder::CommandEncoder;
+use super::encoder::{CommandEncoder, SecondaryPools, bind_bindless};
 use super::loader::{InitError, enumerate};
 use super::resources::{Texture, TextureView};
 use super::types::{PresentMode, TextureFormat, TextureUsages, TextureViewDescriptor};
@@ -32,9 +36,18 @@ use super::upload::Uploads;
 
 #[cfg(feature = "gputime")]
 pub(super) const TIMESTAMPS: u32 = 64;
-const FRAMES: usize = 2;
-/// How long [`Surface::begin_frame`] polls the slot fence before blocking on it.
+/// Frames in flight: the number of slots. Two; three with the `frames3` feature (one more frame of CPU run-ahead and
+/// of latency, less CPU stall when the CPU and GPU frame times differ, and one more arena, staging buffer and
+/// command pool).
+pub const FRAMES: usize = if cfg!(feature = "frames3") { 3 } else { 2 };
+/// How long [`Surface::begin_frame`] polls the slot fence (the timeline counter) before blocking on it.
 const FENCE_SPIN: core::time::Duration = core::time::Duration::from_millis(4);
+/// The semaphores a frame's submit signals: the image's, and with `sync-timeline` the timeline.
+const SIGNALS: usize = if cfg!(feature = "sync-timeline") {
+    2
+} else {
+    1
+};
 
 struct Slot {
     pool: vk::CommandPool,
@@ -42,6 +55,7 @@ struct Slot {
     /// The frame's uploads and render-target clears, recorded at `end_frame` and submitted before `cb`.
     upload_cb: vk::CommandBuffer,
     acquire: vk::Semaphore,
+    #[cfg(not(feature = "sync-timeline"))]
     fence: vk::Fence,
     #[cfg(feature = "gputime")]
     query_pool: vk::QueryPool,
@@ -54,12 +68,14 @@ struct Slot {
     serial: u64,
     uploads: Uploads,
     batch: Batch,
+    /// The secondary command buffers (moved into the frame's encoder while it records).
+    secondaries: SecondaryPools,
     /// The frame's bump arena (moved into the [`Frame`] while it records).
     arena: Option<FrameArena>,
 }
 
 impl Slot {
-    fn new(device: Device) -> Self {
+    fn new(device: Device, index: usize) -> Self {
         let d = device.0;
         let mut pool_info = vk::CommandPoolCreateInfo::default();
         pool_info.flags = vk::CommandPoolCreateFlags::TRANSIENT;
@@ -81,19 +97,24 @@ impl Slot {
             "vkAllocateCommandBuffers",
         );
         let acquire = new_semaphore(d.handle, &d.fns);
-        let mut fence_info = vk::FenceCreateInfo::default();
-        fence_info.flags = vk::FenceCreateFlags::SIGNALED;
-        let mut fence = vk::Fence::NULL;
-        // SAFETY: valid create info and out pointer.
-        check(
-            unsafe { (d.fns.create_fence)(d.handle, &fence_info, null(), &mut fence) },
-            "vkCreateFence",
-        );
+        #[cfg(not(feature = "sync-timeline"))]
+        let fence = {
+            let mut fence_info = vk::FenceCreateInfo::default();
+            fence_info.flags = vk::FenceCreateFlags::SIGNALED;
+            let mut fence = vk::Fence::NULL;
+            // SAFETY: valid create info and out pointer.
+            check(
+                unsafe { (d.fns.create_fence)(d.handle, &fence_info, null(), &mut fence) },
+                "vkCreateFence",
+            );
+            fence
+        };
         Self {
             pool,
             cb: cbs[0],
             upload_cb: cbs[1],
             acquire,
+            #[cfg(not(feature = "sync-timeline"))]
             fence,
             #[cfg(feature = "gputime")]
             query_pool: vk::QueryPool::NULL,
@@ -106,7 +127,8 @@ impl Slot {
             serial: 0,
             uploads: Uploads::default(),
             batch: Batch::default(),
-            arena: Some(FrameArena::new(device)),
+            secondaries: SecondaryPools::default(),
+            arena: Some(FrameArena::new(device, index)),
         }
     }
 }
@@ -120,6 +142,37 @@ fn new_semaphore(device: vk::Device, fns: &vk::DeviceFns) -> vk::Semaphore {
         "vkCreateSemaphore",
     );
     s
+}
+
+/// The device timeline semaphore, at 0: the counter reaches a frame's serial when its submit completes.
+#[cfg(feature = "sync-timeline")]
+fn new_timeline(device: vk::Device, fns: &vk::DeviceFns) -> vk::Semaphore {
+    let mut kind = vk::SemaphoreTypeCreateInfo::default();
+    kind.semaphore_type = vk::SemaphoreType::TIMELINE;
+    kind.initial_value = 0;
+    let mut info = vk::SemaphoreCreateInfo::default();
+    info.p_next = (&raw const kind).cast();
+    let mut s = vk::Semaphore::NULL;
+    // SAFETY: valid create info (`kind` outlives the call) and out pointer.
+    check(
+        unsafe { (fns.create_semaphore)(device, &info, null(), &mut s) },
+        "vkCreateSemaphore",
+    );
+    s
+}
+
+/// Blocks until the timeline counter reaches `value`.
+#[cfg(feature = "sync-timeline")]
+fn wait_timeline(device: vk::Device, fns: &vk::DeviceFns, timeline: vk::Semaphore, value: u64) {
+    let mut info = vk::SemaphoreWaitInfo::default();
+    info.semaphore_count = 1;
+    info.p_semaphores = &timeline;
+    info.p_values = &value;
+    // SAFETY: valid wait info (the semaphore and value outlive the call).
+    check(
+        unsafe { (fns.wait_semaphores)(device, &info, u64::MAX) },
+        "vkWaitSemaphores",
+    );
 }
 
 struct SwapImage {
@@ -191,6 +244,9 @@ pub struct Surface {
     #[cfg(feature = "gputime")]
     blocked: core::time::Duration,
     slots: [Slot; FRAMES],
+    /// Signalled by every submit with the frame's serial.
+    #[cfg(feature = "sync-timeline")]
+    timeline: vk::Semaphore,
     frame: u64,
     acquired: u32,
     last: Option<usize>,
@@ -237,7 +293,9 @@ impl Surface {
         } else {
             (caps.current_extent.width, caps.current_extent.height)
         };
-        let slots = [Slot::new(device), Slot::new(device)];
+        let slots = core::array::from_fn(|i| Slot::new(device, i));
+        #[cfg(feature = "sync-timeline")]
+        let timeline = new_timeline(d.handle, &d.fns);
         Ok(Self {
             device,
             surface,
@@ -254,6 +312,8 @@ impl Surface {
             #[cfg(feature = "gputime")]
             blocked: core::time::Duration::ZERO,
             slots,
+            #[cfg(feature = "sync-timeline")]
+            timeline,
             frame: 0,
             acquired: 0,
             last: None,
@@ -356,7 +416,7 @@ impl Surface {
             self.dirty = false;
             return true;
         }
-        let mut count = caps.min_image_count.max(3);
+        let mut count = caps.min_image_count.max(FRAMES as u32 + 1);
         if caps.max_image_count != 0 {
             count = count.min(caps.max_image_count);
         }
@@ -460,9 +520,10 @@ impl Surface {
         let waited = anvil_platform::time::Instant::now();
         let slot = &mut self.slots[index];
         // Spin first: blocking parks the thread, and under a load-following governor (Linux `powersave` with HWP)
-        // the clock drops while a GPU-bound frame waits, so the next frames' CPU work runs slower (2-3× in bursts).
+        // the clock drops while a GPU-bound frame waits, so the next frames' CPU work runs slower.
         // Past `FENCE_SPIN` the wait blocks.
         let spin = anvil_platform::time::Instant::now();
+        #[cfg(not(feature = "sync-timeline"))]
         loop {
             // SAFETY: valid fence; a zero timeout only polls.
             let r = unsafe { (d.fns.wait_for_fences)(d.handle, 1, &slot.fence, vk::TRUE, 0) };
@@ -477,6 +538,24 @@ impl Surface {
                     },
                     "vkWaitForFences",
                 );
+                break;
+            }
+            core::hint::spin_loop();
+        }
+        // The slot's last submit signals its serial (0 before the first, which the counter starts at).
+        #[cfg(feature = "sync-timeline")]
+        loop {
+            let mut value = 0u64;
+            // SAFETY: valid semaphore and out pointer.
+            check(
+                unsafe { (d.fns.get_semaphore_counter_value)(d.handle, self.timeline, &mut value) },
+                "vkGetSemaphoreCounterValue",
+            );
+            if value >= slot.serial {
+                break;
+            }
+            if spin.elapsed() > FENCE_SPIN {
+                wait_timeline(d.handle, &d.fns, self.timeline, slot.serial);
                 break;
             }
             core::hint::spin_loop();
@@ -544,6 +623,7 @@ impl Surface {
             },
             "vkResetCommandPool",
         );
+        slot.secondaries.reset(d);
 
         let mut image = 0u32;
         let mut retried = false;
@@ -588,6 +668,7 @@ impl Surface {
             self.blocked += acquiring.elapsed();
         }
         let slot = &mut self.slots[index];
+        #[cfg(not(feature = "sync-timeline"))]
         // SAFETY: valid fence, signalled (waited above) and about to be signalled by this frame's submit.
         check(
             unsafe { (d.fns.reset_fences)(d.handle, 1, &slot.fence) },
@@ -613,21 +694,11 @@ impl Surface {
             // SAFETY: `cb` is recording, outside a pass.
             unsafe { (d.fns.cmd_reset_query_pool)(cb, slot.query_pool, 0, TIMESTAMPS) };
         }
-        // The bindless set is bound once and never rebound.
-        // SAFETY: `cb` is recording; the set was allocated from the layout of the global pipeline layout.
-        unsafe {
-            (d.fns.cmd_bind_descriptor_sets)(
-                cb,
-                vk::PipelineBindPoint::GRAPHICS,
-                d.bindless.layout,
-                0,
-                1,
-                &d.bindless.set,
-                0,
-                null(),
-            )
-        };
-        let encoder = CommandEncoder::new(device, cb, core::mem::take(&mut slot.batch));
+        // The bindless set is bound once, for both bind points (again only after a pass of secondaries, see `encoder`).
+        bind_bindless(d, cb, vk::PipelineBindPoint::GRAPHICS);
+        bind_bindless(d, cb, vk::PipelineBindPoint::COMPUTE);
+        let mut encoder = CommandEncoder::new(device, cb, core::mem::take(&mut slot.batch));
+        encoder.secondaries = core::mem::take(&mut slot.secondaries);
         #[cfg(feature = "gputime")]
         let encoder = encoder.with_timestamps(slot.query_pool, timestamps_on);
         Some(Frame {
@@ -654,6 +725,7 @@ impl Surface {
             arena,
         } = frame;
         let slot = &mut self.slots[index];
+        slot.secondaries = core::mem::take(&mut encoder.secondaries);
         let cb = encoder.cb();
         {
             let range = Range {
@@ -710,9 +782,17 @@ impl Surface {
         let mut wait = vk::SemaphoreSubmitInfo::default();
         wait.semaphore = slot.acquire;
         wait.stage_mask = acquire_stage;
-        let mut signal = vk::SemaphoreSubmitInfo::default();
-        signal.semaphore = done;
-        signal.stage_mask = vk::PipelineStageFlags2::ALL_COMMANDS;
+        // The serial this frame's submit completes, which is also the timeline value it signals.
+        let serial = d.submit_serial();
+        let mut signals = [vk::SemaphoreSubmitInfo::default(); SIGNALS];
+        signals[0].semaphore = done;
+        signals[0].stage_mask = vk::PipelineStageFlags2::ALL_COMMANDS;
+        #[cfg(feature = "sync-timeline")]
+        {
+            signals[1].semaphore = self.timeline;
+            signals[1].value = serial;
+            signals[1].stage_mask = vk::PipelineStageFlags2::ALL_COMMANDS;
+        }
         let mut cb_infos = [vk::CommandBufferSubmitInfo::default(); 2];
         cb_infos[0].command_buffer = upload_cb;
         cb_infos[1].command_buffer = cb;
@@ -726,15 +806,19 @@ impl Surface {
             submit.command_buffer_info_count = 1;
             submit.p_command_buffer_infos = &cb_infos[1];
         }
-        submit.signal_semaphore_info_count = 1;
-        submit.p_signal_semaphore_infos = &signal;
-        // SAFETY: valid submit info; the semaphores and fence belong to the slot / swapchain image.
+        submit.signal_semaphore_info_count = SIGNALS as u32;
+        submit.p_signal_semaphore_infos = signals.as_ptr();
+        #[cfg(not(feature = "sync-timeline"))]
+        let fence = slot.fence;
+        #[cfg(feature = "sync-timeline")]
+        let fence = vk::Fence::NULL;
+        // SAFETY: valid submit info; the semaphores and fence belong to the slot / swapchain image / surface.
         check(
-            unsafe { (d.fns.queue_submit2)(d.queue, 1, &submit, slot.fence) },
+            unsafe { (d.fns.queue_submit2)(d.queue, 1, &submit, fence) },
             "vkQueueSubmit2",
         );
 
-        slot.serial = d.submit_serial();
+        slot.serial = serial;
         #[cfg(feature = "gputime")]
         {
             slot.ts_count = if timestamps_on { timestamps } else { 0 };
@@ -782,6 +866,7 @@ impl Surface {
     pub fn wait_last_frame(&mut self) {
         let Some(index) = self.last else { return };
         let d = self.device.0;
+        #[cfg(not(feature = "sync-timeline"))]
         // SAFETY: valid fence.
         check(
             unsafe {
@@ -789,6 +874,8 @@ impl Surface {
             },
             "vkWaitForFences",
         );
+        #[cfg(feature = "sync-timeline")]
+        wait_timeline(d.handle, &d.fns, self.timeline, self.slots[index].serial);
     }
 }
 
@@ -806,17 +893,24 @@ impl Drop for Surface {
             unsafe {
                 (d.fns.destroy_command_pool)(d.handle, slot.pool, null());
                 (d.fns.destroy_semaphore)(d.handle, slot.acquire, null());
+                #[cfg(not(feature = "sync-timeline"))]
                 (d.fns.destroy_fence)(d.handle, slot.fence, null());
                 #[cfg(feature = "gputime")]
                 if slot.query_pool != vk::QueryPool::NULL {
                     (d.fns.destroy_query_pool)(d.handle, slot.query_pool, null());
                 }
             }
+            slot.secondaries.destroy(d);
             slot.uploads.release(d);
             if let Some(arena) = &mut slot.arena {
                 arena.release();
             }
         }
+        #[cfg(feature = "sync-timeline")]
+        // SAFETY: the device is idle.
+        unsafe {
+            (d.fns.destroy_semaphore)(d.handle, self.timeline, null())
+        };
         // SAFETY: the swapchain is gone.
         unsafe { (d.instance.fns.destroy_surface_khr)(d.instance.handle, self.surface, null()) };
         // SAFETY: the surface owns the device; every other copy of the handle is dead with it (see `Device`).

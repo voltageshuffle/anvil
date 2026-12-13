@@ -6,22 +6,46 @@
 //! against what is bound in the command buffer, across passes. Push constants persist across pipelines (all share
 //! the layout), but a drawer pushes its whole struct after its first `set_pipeline` in a pass.
 //!
+//! Parallel recording: [`CommandEncoder::secondary`] hands out a [`Secondary`], a secondary command buffer for the
+//! draws of one pass (inheriting its attachment formats), with the bindless set, the viewport and the scissor set.
+//! It is `Send`: each comes from its own command pool (the slot's [`SecondaryPools`], reset with the slot), so any
+//! thread records one while the frame's encoder waits. [`CommandEncoder::begin_rendering_secondaries`] begins the
+//! pass for them and [`SecondaryPass::execute`] runs them in order; the primary's bound state is undefined after
+//! that, so the pass's end forgets the de-duplicated binds and marks the bindless set lost for both bind points: the
+//! next primary pass ([`CommandEncoder::begin_rendering`]) and the next [`CommandEncoder::set_compute_pipeline`]
+//! rebind it for theirs. Recording reads the device's tables without a lock: no resource is created or destroyed
+//! (arena overflow included) on any thread while a `Secondary` records on another. Timestamps are the primary's
+//! alone: a [`Secondary`]'s pass never writes one ([`RenderPass::write_timestamp`]).
+//!
 //! Barriers come from the texture-state tracker (`barriers`), under the device's lock: [`CommandEncoder::begin_rendering`]
 //! moves the attachments and the [`Rendering::reads`] textures with one batched `vkCmdPipelineBarrier2`; copies and
 //! [`CommandEncoder::read_barrier`] barrier just before themselves. Only render targets, depth, copy destinations and
 //! the swapchain are tracked; textures made by `create_texture_with_data` are uploaded ones and stay in the shader
 //! layout (see `upload`), so they are never attachments or copy endpoints. Buffers have no tracker: the frame's
 //! first command orders its uploads after earlier frames, and the arena is host-written before the submit.
+//! GPU-written buffers (compute output, [`CommandEncoder::fill_buffer`]) are ordered by the caller with
+//! [`CommandEncoder::buffer_barrier`], one memory barrier between two [`BufferUse`]s.
+//!
+//! Compute: outside a pass the encoder binds a [`ComputePipeline`] ([`CommandEncoder::set_compute_pipeline`]), pushes
+//! constants ([`CommandEncoder::push`]) and dispatches (directly or from an `INDIRECT` buffer). The bindless set is
+//! bound for the compute bind point too, once per command buffer. A pass draws from `INDIRECT` buffers
+//! ([`RenderPass::draw_indexed_indirect`], [`RenderPass::draw_indexed_indirect_count`]). A depth texture a compute
+//! shader samples is moved by [`CommandEncoder::read_barrier`] like any sampled texture.
 
 use core::ops::Range;
 
 use anvil_vk as vk;
 
+use super::barriers::buffer_use_params;
 use super::barriers::{Batch, Range as Sub, Use};
+use super::bindless::STAGES;
 use super::conv;
-use super::device::Device;
-use super::resources::{Buffer, BufferRange, RenderPipeline, Texture, TextureHot, TextureView};
-use super::types::{Extent3d, Load, Rendering, TextureFormat};
+use super::device::{Device, DeviceInner};
+use super::resources::{
+    Buffer, BufferRange, ComputePipeline, RenderPipeline, Texture, TextureHot, TextureView,
+};
+use super::types::{BufferAddress, BufferUse, Extent3d, Load, Rendering, TextureFormat};
+use super::upload::memory_barrier;
 
 /// Vertex-buffer slots tracked (Vulkan guarantees at least 16 bindings; the drawers use far fewer).
 const MAX_VERTEX: usize = 16;
@@ -30,6 +54,8 @@ const MAX_COLOR: usize = 8;
 pub struct CommandEncoder {
     dev: Device,
     cb: vk::CommandBuffer,
+    /// The slot's secondary command buffers (empty on a [`Secondary`]'s own encoder).
+    pub(super) secondaries: SecondaryPools,
     #[cfg(feature = "gputime")]
     query_pool: vk::QueryPool,
     #[cfg(feature = "gputime")]
@@ -38,8 +64,12 @@ pub struct CommandEncoder {
     timestamps_on: bool,
     pub(super) batch: Batch,
     pipeline: vk::Pipeline,
+    compute_pipeline: vk::Pipeline,
     vertex: [(vk::Buffer, u64); MAX_VERTEX],
     index: (vk::Buffer, u64, vk::IndexType),
+    /// The bindless set is unbound for the graphics / compute bind point (secondaries ran); rebound lazily.
+    graphics_set_lost: bool,
+    compute_set_lost: bool,
 }
 
 fn whole(t: &TextureHot) -> Sub {
@@ -63,10 +93,22 @@ impl CommandEncoder {
             #[cfg(feature = "gputime")]
             timestamps_on: false,
             batch,
+            secondaries: SecondaryPools::default(),
             pipeline: vk::Pipeline::NULL,
+            compute_pipeline: vk::Pipeline::NULL,
             vertex: [(vk::Buffer::NULL, 0); MAX_VERTEX],
             index: (vk::Buffer::NULL, 0, vk::IndexType::UINT16),
+            graphics_set_lost: false,
+            compute_set_lost: false,
         }
+    }
+
+    /// Forgets the de-duplicated binds: the command buffer's state is undefined (after secondaries ran).
+    fn forget_binds(&mut self) {
+        self.pipeline = vk::Pipeline::NULL;
+        self.compute_pipeline = vk::Pipeline::NULL;
+        self.vertex = [(vk::Buffer::NULL, 0); MAX_VERTEX];
+        self.index = (vk::Buffer::NULL, 0, vk::IndexType::UINT16);
     }
 
     /// Points the encoder at the slot's query pool; `on` when the frame writes timestamps.
@@ -100,6 +142,77 @@ impl CommandEncoder {
         r: &Rendering<'_>,
         reads: impl Iterator<Item = Texture>,
     ) -> RenderPass<'_> {
+        self.begin(r, reads, vk::RenderingFlags::empty());
+        RenderPass {
+            enc: self,
+            secondary: false,
+        }
+    }
+
+    /// Begins a pass whose draws come from [`Secondary`]s made for `r` ([`Self::secondary`]), run by
+    /// [`SecondaryPass::execute`].
+    pub fn begin_rendering_secondaries(&mut self, r: &Rendering<'_>) -> SecondaryPass<'_> {
+        self.begin(
+            r,
+            core::iter::empty(),
+            vk::RenderingFlags::CONTENTS_SECONDARY_COMMAND_BUFFERS,
+        );
+        SecondaryPass { enc: self }
+    }
+
+    /// A secondary command buffer for draws inside a pass with `r`'s attachments
+    /// ([`Self::begin_rendering_secondaries`]): begun, with the bindless set bound and the full-attachment viewport
+    /// and scissor. Record it on any thread ([`Secondary::pass`]) before the pass executes it.
+    pub fn secondary(&mut self, r: &Rendering<'_>) -> Secondary {
+        let d = self.dev.0;
+        let cb = self.secondaries.next(d);
+        let mut colors = [vk::Format::UNDEFINED; MAX_COLOR];
+        let (mut width, mut height) = (0, 0);
+        let mut format_of = |view: TextureView| {
+            let v = d.views.hot(view.0);
+            let t = d.textures.hot(v.texture);
+            width = conv::mip_dim(t.size.width, v.base_mip);
+            height = conv::mip_dim(t.size.height, v.base_mip);
+            conv::format(t.format)
+        };
+        for (f, a) in colors.iter_mut().zip(r.colors) {
+            *f = format_of(a.view);
+        }
+        let depth = r
+            .depth
+            .as_ref()
+            .map_or(vk::Format::UNDEFINED, |dp| format_of(dp.view));
+        let mut rendering = vk::CommandBufferInheritanceRenderingInfo::default();
+        rendering.color_attachment_count = r.colors.len() as u32;
+        rendering.p_color_attachment_formats = colors.as_ptr();
+        rendering.depth_attachment_format = depth;
+        rendering.rasterization_samples = vk::SampleCountFlags::TYPE_1;
+        let mut inheritance = vk::CommandBufferInheritanceInfo::default();
+        inheritance.p_next = (&raw const rendering).cast();
+        let mut begin = vk::CommandBufferBeginInfo::default();
+        begin.flags = vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT
+            | vk::CommandBufferUsageFlags::RENDER_PASS_CONTINUE;
+        begin.p_inheritance_info = &inheritance;
+        // SAFETY: `cb` comes from a pool reset with the slot; the infos outlive the call.
+        super::device::check(
+            unsafe { (d.fns.begin_command_buffer)(cb, &begin) },
+            "vkBeginCommandBuffer",
+        );
+        bind_bindless(d, cb, vk::PipelineBindPoint::GRAPHICS);
+        set_viewport(&d.fns, cb, width, height);
+        set_scissor(&d.fns, cb, 0, 0, width, height);
+        Secondary {
+            enc: CommandEncoder::new(self.dev, cb, Batch::default()),
+        }
+    }
+
+    /// Moves the attachments and `reads`, then begins the pass (`flags`: its contents).
+    fn begin(
+        &mut self,
+        r: &Rendering<'_>,
+        reads: impl Iterator<Item = Texture>,
+        flags: vk::RenderingFlags,
+    ) {
         assert!(
             r.colors.len() <= MAX_COLOR,
             "more than {MAX_COLOR} colour attachments"
@@ -191,6 +304,7 @@ impl CommandEncoder {
             }
         }
         let mut info = vk::RenderingInfo::default();
+        info.flags = flags;
         info.render_area = vk::Rect2D {
             offset: vk::Offset2D { x: 0, y: 0 },
             extent: vk::Extent2D { width, height },
@@ -203,10 +317,16 @@ impl CommandEncoder {
         }
         // SAFETY: `cb` is recording outside a pass; the attachment infos outlive the call.
         unsafe { (fns.cmd_begin_rendering)(cb, &info) };
-        // The default viewport flips Y (see the module docs of `gpu`); the default scissor is the attachment.
-        set_viewport(fns, cb, width, height);
-        set_scissor(fns, cb, 0, 0, width, height);
-        RenderPass { enc: self }
+        // The default viewport flips Y (see the module docs of `gpu`); the default scissor is the attachment. A pass of
+        // secondaries records nothing but them: they set their own (and bind the set).
+        if flags.is_empty() {
+            if self.graphics_set_lost {
+                bind_bindless(d, cb, vk::PipelineBindPoint::GRAPHICS);
+                self.graphics_set_lost = false;
+            }
+            set_viewport(fns, cb, width, height);
+            set_scissor(fns, cb, 0, 0, width, height);
+        }
     }
 
     /// Moves every texture of `textures` (whole) to the sampled layout before the commands that follow: for
@@ -326,6 +446,89 @@ impl CommandEncoder {
         unsafe { (d.fns.cmd_pipeline_barrier2)(self.cb, &dep) };
     }
 
+    /// Binds `pipeline` for the dispatches that follow (outside a pass). Pushed constants persist across pipelines,
+    /// except over a pass of secondaries.
+    pub fn set_compute_pipeline(&mut self, pipeline: ComputePipeline) {
+        let p = *self.dev.0.pipelines.hot(pipeline.0);
+        if self.compute_pipeline != p {
+            // A lost set implies a forgotten pipeline, so the check lives in this branch.
+            if self.compute_set_lost {
+                bind_bindless(self.dev.0, self.cb, vk::PipelineBindPoint::COMPUTE);
+                self.compute_set_lost = false;
+            }
+            // SAFETY: `cb` is recording outside a pass.
+            unsafe {
+                (self.dev.0.fns.cmd_bind_pipeline)(self.cb, vk::PipelineBindPoint::COMPUTE, p)
+            };
+            self.compute_pipeline = p;
+        }
+    }
+
+    /// Writes `v` into the push constants at byte `offset` (a multiple of 4, `offset + size_of::<T>()` within
+    /// [`super::PUSH_BYTES`]) for the compute pipeline that dispatches next; the range is the same one
+    /// [`RenderPass::push`] writes.
+    pub fn push<T: bytemuck::Pod>(&mut self, offset: u32, v: &T) {
+        push_bytes(
+            &self.dev.0.fns,
+            self.dev.0.bindless.layout,
+            self.cb,
+            offset,
+            bytemuck::bytes_of(v),
+        );
+    }
+
+    /// Runs the bound compute pipeline over `x * y * z` workgroups.
+    pub fn dispatch(&mut self, x: u32, y: u32, z: u32) {
+        // SAFETY: `cb` is recording outside a pass with a compute pipeline bound.
+        unsafe { (self.dev.0.fns.cmd_dispatch)(self.cb, x, y, z) };
+    }
+
+    /// Runs the bound compute pipeline over the workgroup counts in the three `u32`s (`x`, `y`, `z`) at `args`, in
+    /// an `INDIRECT` buffer; `args.offset` is a multiple of 4.
+    pub fn dispatch_indirect(&mut self, args: BufferRange) {
+        let d = self.dev.0;
+        debug_assert!(
+            d.buffers
+                .cold(args.buffer.0)
+                .usage
+                .contains(super::BufferUsages::INDIRECT)
+        );
+        let raw = d.buffers.hot(args.buffer.0).raw;
+        // SAFETY: as `dispatch`; the buffer has `INDIRECT` usage and holds the arguments.
+        unsafe { (d.fns.cmd_dispatch_indirect)(self.cb, raw, args.offset) };
+    }
+
+    /// Fills `size` bytes of `range` with `value` (`range.offset` and `size` multiples of 4; the buffer has
+    /// `COPY_DST` usage). Order readers with [`Self::buffer_barrier`] from [`BufferUse::TRANSFER_WRITE`].
+    pub fn fill_buffer(&mut self, range: BufferRange, size: BufferAddress, value: u32) {
+        let d = self.dev.0;
+        debug_assert!(
+            d.buffers
+                .cold(range.buffer.0)
+                .usage
+                .contains(super::BufferUsages::COPY_DST)
+        );
+        let raw = d.buffers.hot(range.buffer.0).raw;
+        // SAFETY: `cb` is recording outside a pass; the buffer has `TRANSFER_DST` usage and the range is inside it.
+        unsafe { (d.fns.cmd_fill_buffer)(self.cb, raw, range.offset, size, value) };
+    }
+
+    /// Orders the buffer accesses in `to` of the commands that follow after the accesses in `from` of the commands
+    /// recorded so far (earlier frames' included), and makes `from`'s writes visible to `to`. One memory barrier
+    /// for every buffer; outside a pass.
+    pub fn buffer_barrier(&mut self, from: BufferUse, to: BufferUse) {
+        let (src_stage, src_access) = buffer_use_params(from);
+        let (dst_stage, dst_access) = buffer_use_params(to);
+        memory_barrier(
+            &self.dev.0.fns,
+            self.cb,
+            src_stage,
+            src_access,
+            dst_stage,
+            dst_access,
+        );
+    }
+
     /// Writes timestamp `index` (< 64) after everything recorded so far; read it with
     /// [`super::Frame::timestamps`] when the slot comes round again. A no-op unless timestamps are on
     /// ([`super::Surface::set_timestamps`]).
@@ -348,13 +551,167 @@ impl CommandEncoder {
 
 pub struct RenderPass<'a> {
     enc: &'a mut CommandEncoder,
+    /// Records a [`Secondary`]: the pass is the primary's, nothing to close.
+    secondary: bool,
+}
+
+impl RenderPass<'_> {
+    /// [`CommandEncoder::write_timestamp`] between two draws of the pass. Never in a [`Secondary`]'s pass: its
+    /// encoder has no query pool, so the index would never be written.
+    #[cfg(feature = "gputime")]
+    pub fn write_timestamp(&mut self, index: u32) {
+        debug_assert!(!self.secondary, "a timestamp in a secondary's pass");
+        self.enc.write_timestamp(index);
+    }
 }
 
 impl Drop for RenderPass<'_> {
     fn drop(&mut self) {
-        // SAFETY: closes the pass begun by `begin_rendering`.
-        unsafe { (self.enc.dev.0.fns.cmd_end_rendering)(self.enc.cb) };
+        if !self.secondary {
+            // SAFETY: closes the pass begun by `begin_rendering`.
+            unsafe { (self.enc.dev.0.fns.cmd_end_rendering)(self.enc.cb) };
+        }
     }
+}
+
+/// A secondary command buffer for one pass's draws ([`CommandEncoder::secondary`]).
+pub struct Secondary {
+    enc: CommandEncoder,
+}
+
+// SAFETY: the command buffer comes from its own pool, so one thread at a time records it; recording reads the
+// device's tables, and no resource is created or destroyed (arena overflow included) on any thread while a
+// `Secondary` records on another.
+unsafe impl Send for Secondary {}
+
+impl Secondary {
+    /// The draws, recorded into the secondary (as many passes as wanted, in order).
+    pub fn pass(&mut self) -> RenderPass<'_> {
+        RenderPass {
+            enc: &mut self.enc,
+            secondary: true,
+        }
+    }
+}
+
+/// A pass begun for [`Secondary`]s ([`CommandEncoder::begin_rendering_secondaries`]); ends on drop.
+pub struct SecondaryPass<'a> {
+    enc: &'a mut CommandEncoder,
+}
+
+impl SecondaryPass<'_> {
+    /// Ends `secondaries` and runs them, in order.
+    pub fn execute(&mut self, secondaries: &[Secondary]) {
+        let d = self.enc.dev.0;
+        let mut cbs = [vk::CommandBuffer::NULL; 32];
+        for chunk in secondaries.chunks(cbs.len()) {
+            for (cb, s) in cbs.iter_mut().zip(chunk) {
+                // SAFETY: `s.enc.cb` is a recording secondary, outside any pass of its own.
+                super::device::check(
+                    unsafe { (d.fns.end_command_buffer)(s.enc.cb) },
+                    "vkEndCommandBuffer",
+                );
+                *cb = s.enc.cb;
+            }
+            // SAFETY: the primary is inside a pass begun for secondaries with their formats; they are ended.
+            unsafe { (d.fns.cmd_execute_commands)(self.enc.cb, chunk.len() as u32, cbs.as_ptr()) };
+        }
+    }
+}
+
+impl Drop for SecondaryPass<'_> {
+    fn drop(&mut self) {
+        let d = self.enc.dev.0;
+        // SAFETY: closes the pass begun by `begin_rendering_secondaries`.
+        unsafe { (d.fns.cmd_end_rendering)(self.enc.cb) };
+        // The secondaries left the primary's state undefined: the next pass or compute pipeline rebinds the set.
+        self.enc.graphics_set_lost = true;
+        self.enc.compute_set_lost = true;
+        self.enc.forget_binds();
+    }
+}
+
+/// The slot's secondary command buffers, each with its own pool so any thread records one. Grown on demand, kept
+/// across frames, reset with the slot.
+#[derive(Default)]
+pub(super) struct SecondaryPools {
+    pools: alloc::vec::Vec<(vk::CommandPool, vk::CommandBuffer)>,
+    used: usize,
+}
+
+impl SecondaryPools {
+    /// Resets the pools the slot's last frame used. The slot's fence was waited.
+    pub(super) fn reset(&mut self, d: &DeviceInner) {
+        for &(pool, _) in &self.pools[..self.used] {
+            // SAFETY: the pool's command buffer is done (the slot's fence).
+            super::device::check(
+                unsafe {
+                    (d.fns.reset_command_pool)(d.handle, pool, vk::CommandPoolResetFlags::empty())
+                },
+                "vkResetCommandPool",
+            );
+        }
+        self.used = 0;
+    }
+
+    /// The device is idle.
+    pub(super) fn destroy(&mut self, d: &DeviceInner) {
+        for &(pool, _) in &self.pools {
+            // SAFETY: the device is idle; each pool is destroyed once.
+            unsafe { (d.fns.destroy_command_pool)(d.handle, pool, core::ptr::null()) };
+        }
+        self.pools.clear();
+        self.used = 0;
+    }
+
+    fn next(&mut self, d: &DeviceInner) -> vk::CommandBuffer {
+        if self.used == self.pools.len() {
+            self.grow(d);
+        }
+        self.used += 1;
+        self.pools[self.used - 1].1
+    }
+
+    #[cold]
+    fn grow(&mut self, d: &DeviceInner) {
+        let mut info = vk::CommandPoolCreateInfo::default();
+        info.flags = vk::CommandPoolCreateFlags::TRANSIENT;
+        info.queue_family_index = d.queue_family;
+        let mut pool = vk::CommandPool::NULL;
+        // SAFETY: valid create info and out pointer.
+        super::device::check(
+            unsafe { (d.fns.create_command_pool)(d.handle, &info, core::ptr::null(), &mut pool) },
+            "vkCreateCommandPool",
+        );
+        let mut alloc = vk::CommandBufferAllocateInfo::default();
+        alloc.command_pool = pool;
+        alloc.level = vk::CommandBufferLevel::SECONDARY;
+        alloc.command_buffer_count = 1;
+        let mut cb = vk::CommandBuffer::NULL;
+        // SAFETY: valid allocate info and out pointer (one buffer).
+        super::device::check(
+            unsafe { (d.fns.allocate_command_buffers)(d.handle, &alloc, &mut cb) },
+            "vkAllocateCommandBuffers",
+        );
+        self.pools.push((pool, cb));
+    }
+}
+
+/// Binds the bindless set (set 0 of the global layout) on `cb` for `point`.
+pub(super) fn bind_bindless(d: &DeviceInner, cb: vk::CommandBuffer, point: vk::PipelineBindPoint) {
+    // SAFETY: `cb` is recording; the set was allocated from the layout of the global pipeline layout.
+    unsafe {
+        (d.fns.cmd_bind_descriptor_sets)(
+            cb,
+            point,
+            d.bindless.layout,
+            0,
+            1,
+            &d.bindless.set,
+            0,
+            core::ptr::null(),
+        )
+    };
 }
 
 impl RenderPass<'_> {
@@ -374,24 +731,14 @@ impl RenderPass<'_> {
     /// [`super::PUSH_BYTES`]). Values persist across pipelines, so push a drawer's whole struct after its first
     /// `set_pipeline` in a pass.
     fn push_constants(&mut self, offset: u32, data: &[u8]) {
-        debug_assert!(
-            offset % 4 == 0
-                && data.len() % 4 == 0
-                && offset as usize + data.len() <= super::PUSH_BYTES as usize
-        );
         let enc = &*self.enc;
-        // SAFETY: `cb` is recording inside the pass; the layout is the bindless one with its single push range for
-        // both stages.
-        unsafe {
-            (enc.dev.0.fns.cmd_push_constants)(
-                enc.cb,
-                enc.dev.0.bindless.layout,
-                vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
-                offset,
-                data.len() as u32,
-                data.as_ptr().cast(),
-            );
-        }
+        push_bytes(
+            &enc.dev.0.fns,
+            enc.dev.0.bindless.layout,
+            enc.cb,
+            offset,
+            data,
+        );
     }
 
     pub fn push<T: bytemuck::Pod>(&mut self, offset: u32, v: &T) {
@@ -449,6 +796,91 @@ impl RenderPass<'_> {
                 instances.start,
             );
         }
+    }
+
+    /// Draws `draw_count` indexed draws from the [`super::DrawIndexedIndirectCommand`]s `stride` bytes apart at
+    /// `commands`, in an `INDIRECT` buffer (`offset` a multiple of 4).
+    pub fn draw_indexed_indirect(&mut self, commands: BufferRange, draw_count: u32, stride: u32) {
+        let d = self.enc.dev.0;
+        debug_assert!(
+            d.buffers
+                .cold(commands.buffer.0)
+                .usage
+                .contains(super::BufferUsages::INDIRECT)
+        );
+        let raw = d.buffers.hot(commands.buffer.0).raw;
+        // SAFETY: as `draw_indexed`; the buffer has `INDIRECT` usage and holds the records.
+        unsafe {
+            (d.fns.cmd_draw_indexed_indirect)(self.enc.cb, raw, commands.offset, draw_count, stride)
+        };
+    }
+
+    /// Like [`Self::draw_indexed_indirect`], but the draw count is the `u32` at `count` (its own `INDIRECT`
+    /// buffer, `offset` a multiple of 4) clamped to `max_draw_count`: a compute shader decides how many records
+    /// are valid.
+    pub fn draw_indexed_indirect_count(
+        &mut self,
+        commands: BufferRange,
+        count: BufferRange,
+        max_draw_count: u32,
+        stride: u32,
+    ) {
+        let d = self.enc.dev.0;
+        debug_assert!(
+            d.buffers
+                .cold(commands.buffer.0)
+                .usage
+                .contains(super::BufferUsages::INDIRECT)
+        );
+        debug_assert!(
+            d.buffers
+                .cold(count.buffer.0)
+                .usage
+                .contains(super::BufferUsages::INDIRECT)
+        );
+        let (commands_raw, count_raw) = (
+            d.buffers.hot(commands.buffer.0).raw,
+            d.buffers.hot(count.buffer.0).raw,
+        );
+        // SAFETY: as `draw_indexed_indirect`; `drawIndirectCount` is enabled.
+        unsafe {
+            (d.fns.cmd_draw_indexed_indirect_count)(
+                self.enc.cb,
+                commands_raw,
+                commands.offset,
+                count_raw,
+                count.offset,
+                max_draw_count,
+                stride,
+            )
+        };
+    }
+}
+
+/// Writes `data` into the push constants at byte `offset` (both a multiple of 4, within [`super::PUSH_BYTES`]).
+/// Every push names all of the range's stages ([`STAGES`]): the range is one, shared by graphics and compute.
+fn push_bytes(
+    fns: &vk::DeviceFns,
+    layout: vk::PipelineLayout,
+    cb: vk::CommandBuffer,
+    offset: u32,
+    data: &[u8],
+) {
+    debug_assert!(
+        offset % 4 == 0
+            && data.len() % 4 == 0
+            && offset as usize + data.len() <= super::PUSH_BYTES as usize
+    );
+    // SAFETY: `cb` is recording; the layout is the bindless one with its single push range.
+    unsafe {
+        (fns.cmd_push_constants)(
+            cb,
+            layout,
+            STAGES,
+            offset,
+            data.len() as u32,
+            data.as_ptr().cast(),
+        );
     }
 }
 

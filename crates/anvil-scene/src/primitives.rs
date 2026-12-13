@@ -121,6 +121,27 @@ impl core::ops::DerefMut for Frustum {
 }
 
 impl Frustum {
+    /// Where the oriented box `aabb` placed by `world_from_local` lies, `margin` deciding contained
+    /// ([`ViewFrustum::classify_obb`]).
+    #[inline]
+    pub fn classify_obb(
+        &self,
+        aabb: &Aabb,
+        world_from_local: &Affine3A,
+        margin: f32,
+        intersect_near: bool,
+        intersect_far: bool,
+    ) -> crate::math::ObbClass {
+        self.0.classify_obb(
+            world_from_local,
+            aabb.center,
+            aabb.half_extents,
+            margin,
+            intersect_near,
+            intersect_far,
+        )
+    }
+
     /// Whether the oriented box `aabb` placed by `world_from_local` is inside or touches the planes;
     /// the near and far planes only count when asked for.
     #[inline]

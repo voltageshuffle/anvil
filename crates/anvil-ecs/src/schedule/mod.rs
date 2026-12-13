@@ -8,6 +8,8 @@ mod executor;
 mod node;
 mod schedule;
 mod set;
+#[cfg(feature = "systime")]
+pub mod systime;
 
 pub use self::{condition::*, config::*, error::*, executor::*, node::*, schedule::*, set::*};
 

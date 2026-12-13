@@ -4,8 +4,12 @@
 //! A crate's `build.rs` calls [`build`] with its shader directory and its [`Entry`] list. Shaders are Slang
 //! (`*.slang`), compiled by `slangc` (`$SLANGC`, else `slangc` on `PATH`; version 2026.18 or newer) once per entry
 //! module and flag combination the renderer can ask for, into one SPIR-V 1.6 module per variant that holds all of
-//! the module's entry points. Flags are `-D<FLAG>=0|1`; library modules are only imported. The code carries no
-//! bounds clamps: the host guarantees its indices, and shaders clamp only indices that come from file data.
+//! the module's entry points: vertex, fragment and compute (`[shader("compute")]` with `[numthreads]`; the
+//! workgroup size is part of the module) alike. Flags are `-D<FLAG>=0|1`; library modules are only imported.
+//! Build-wide `defines` (`-D<NAME>=1` on every variant) carry the crate's compile-time algorithm choices, usually from its Cargo features,
+//! so a choice costs no variant and no run-time branch. The code carries no bounds clamps: the host guarantees its
+//! indices, and shaders clamp only indices that come from file data. slangc runs on as many threads as Cargo's job
+//! count (`NUM_JOBS`).
 //!
 //! Identical modules are stored once, LZ4-compressed at the highest HC level (lz4-sys at build time; the game decodes
 //! with lz4_flex); release-profile builds drop the SPIR-V debug names first. `$OUT_DIR/shaders.lz4` holds the
@@ -91,6 +95,7 @@ fn run_job(
     slangc: &Path,
     dir: &Path,
     include_dirs: &[PathBuf],
+    defines: &[&str],
     spv_dir: &Path,
     job: &Job,
 ) -> Built {
@@ -124,6 +129,9 @@ fn run_job(
         ]);
     for (flag, on) in job.entry.flags.iter().zip(&job.on) {
         cmd.arg(format!("-D{flag}={}", u8::from(*on)));
+    }
+    for name in defines {
+        cmd.arg(format!("-D{name}=1"));
     }
     cmd.arg("-o").arg(&spv).arg("-reflection-json").arg(&json);
     let out = cmd
@@ -292,12 +300,13 @@ fn write_layouts(built: &[(String, &Built)], layouts: &[(&str, &str)], out: &Pat
 /// import from) and writes `shaders.lz4`, `shaders.rs` and `shader_layouts.rs` into `$OUT_DIR`. `layouts` maps the
 /// shader-visible structs to their Rust mirrors, `(Slang struct name, Rust path)`: each must appear in some
 /// module's reflection, and its size and field offsets must match (the assertions live where `shader_layouts.rs`
-/// is included, so the Rust fields need that module's visibility at least).
+/// is included, so the Rust fields need that module's visibility at least). `defines` are set to 1 in every variant.
 pub fn build(
     shader_dir: &Path,
     include_dirs: &[PathBuf],
     entries: &'static [Entry],
     layouts: &[(&str, &str)],
+    defines: &[&str],
 ) {
     println!("cargo:rerun-if-changed={}", shader_dir.display());
     for dir in include_dirs {
@@ -333,16 +342,19 @@ pub fn build(
     fs::create_dir_all(&spv_dir).expect("create spv dir");
     let next = AtomicUsize::new(0);
     let results: Mutex<Vec<Option<Built>>> = Mutex::new((0..jobs.len()).map(|_| None).collect());
-    let workers = thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .min(jobs.len());
+    // Cargo's `-j` reaches build scripts as `NUM_JOBS`.
+    let workers = env::var("NUM_JOBS")
+        .ok()
+        .and_then(|n| n.parse::<usize>().ok())
+        .unwrap_or_else(|| thread::available_parallelism().map_or(1, |n| n.get()))
+        .clamp(1, jobs.len().max(1));
     thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| {
                 loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(job) = jobs.get(i) else { break };
-                    let built = run_job(&slangc, shader_dir, include_dirs, &spv_dir, job);
+                    let built = run_job(&slangc, shader_dir, include_dirs, defines, &spv_dir, job);
                     results.lock().expect("results lock")[i] = Some(built);
                 }
             });

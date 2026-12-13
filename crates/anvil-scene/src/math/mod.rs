@@ -205,6 +205,17 @@ pub struct ViewFrustum {
     d: [f32; 8],
 }
 
+/// Where an oriented box lies against a frustum ([`ViewFrustum::classify_obb`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObbClass {
+    /// Fails [`ViewFrustum::intersects_obb`].
+    Outside,
+    /// Passes [`ViewFrustum::intersects_obb`] without lying inside every active plane by the margin.
+    Straddling,
+    /// Inside every active plane by the margin (so every box inside it is not `Outside`).
+    Contained,
+}
+
 impl ViewFrustum {
     const NEAR_PLANE_IDX: usize = 4;
     const FAR_PLANE_IDX: usize = 5;
@@ -320,6 +331,64 @@ impl ViewFrustum {
         intersect_far: bool,
     ) -> bool {
         use core::arch::x86_64::*;
+        let (dist, reach) = self.obb_lanes(world_from_local, center, half_extents);
+        // SAFETY: AVX2 is the baseline (x86-64-v3).
+        let outside = unsafe {
+            _mm256_movemask_ps(_mm256_cmp_ps::<_CMP_LT_OQ>(
+                _mm256_add_ps(dist, reach),
+                _mm256_setzero_ps(),
+            ))
+        };
+        outside as u32 & Self::active_planes(intersect_near, intersect_far) == 0
+    }
+
+    /// [`Self::intersects_obb`] and containment from one evaluation of the box against the planes: contained when
+    /// the box lies inside every active plane by at least `margin` (then every box inside it passes
+    /// [`Self::intersects_obb`] despite rounding).
+    #[inline]
+    pub fn classify_obb(
+        &self,
+        world_from_local: &Affine3A,
+        center: Vec3A,
+        half_extents: Vec3A,
+        margin: f32,
+        intersect_near: bool,
+        intersect_far: bool,
+    ) -> ObbClass {
+        use core::arch::x86_64::*;
+        let (dist, reach) = self.obb_lanes(world_from_local, center, half_extents);
+        let active = Self::active_planes(intersect_near, intersect_far);
+        // SAFETY: AVX2 is the baseline (x86-64-v3). Not `>=` (NaN included) fails the plane.
+        let (outside, short) = unsafe {
+            (
+                _mm256_movemask_ps(_mm256_cmp_ps::<_CMP_LT_OQ>(
+                    _mm256_add_ps(dist, reach),
+                    _mm256_setzero_ps(),
+                )),
+                _mm256_movemask_ps(_mm256_cmp_ps::<_CMP_NGE_UQ>(
+                    _mm256_sub_ps(dist, reach),
+                    _mm256_set1_ps(margin),
+                )),
+            )
+        };
+        if outside as u32 & active != 0 {
+            ObbClass::Outside
+        } else if short as u32 & active != 0 {
+            ObbClass::Straddling
+        } else {
+            ObbClass::Contained
+        }
+    }
+
+    /// Per plane lane, the box centre's signed distance and the box's projected radius (`Σ |n · axis_j| · half_j`).
+    #[inline(always)]
+    fn obb_lanes(
+        &self,
+        world_from_local: &Affine3A,
+        center: Vec3A,
+        half_extents: Vec3A,
+    ) -> (core::arch::x86_64::__m256, core::arch::x86_64::__m256) {
+        use core::arch::x86_64::*;
         let c = world_from_local.transform_point3a(center);
         let m = &world_from_local.matrix3;
         // SAFETY: AVX2 + FMA are the baseline (x86-64-v3); `self` is 32-byte aligned with 8-lane arrays.
@@ -362,10 +431,7 @@ impl ViewFrustum {
                     _mm256_mul_ps(a2, _mm256_set1_ps(half_extents.z)),
                 ),
             );
-            let outside =
-                _mm256_cmp_ps::<_CMP_LT_OQ>(_mm256_add_ps(dist, reach), _mm256_setzero_ps());
-            _mm256_movemask_ps(outside) as u32 & Self::active_planes(intersect_near, intersect_far)
-                == 0
+            (dist, reach)
         }
     }
 

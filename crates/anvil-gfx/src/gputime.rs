@@ -3,7 +3,8 @@
 //! [`GpuTimes::mark`] writes a timestamp between two stages of the frame encoder; a stage's time is
 //! the gap since the previous mark, so a stage that recorded nothing reads ~0. The gpu layer keeps
 //! the ticks per frame slot: [`GpuTimes::collect`] reads those of the frame that last used the slot
-//! (labels kept per slot alike) at the start of a frame, never stalling it.
+//! (labels kept per slot alike) at the start of a frame, never stalling it. A mark belongs to the frame's primary
+//! encoder or a pass on it, never to a pass recorded into a [`gpu::Secondary`] (its timestamps would not be written).
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -17,7 +18,7 @@ use super::gpu;
 const SLOTS: usize = 64;
 
 pub struct GpuTimes {
-    labels: [Vec<&'static str>; 2],
+    labels: [Vec<&'static str>; gpu::FRAMES],
     slot: usize,
     period_ns: f32,
     sums: Vec<(&'static str, f64)>,
@@ -36,7 +37,7 @@ impl GpuTimes {
         }
         surface.set_timestamps(true);
         Some(Self {
-            labels: [Vec::new(), Vec::new()],
+            labels: core::array::from_fn(|_| Vec::new()),
             slot: 0,
             period_ns: gfx.timestamp_period(),
             sums: Vec::new(),
@@ -95,6 +96,15 @@ impl GpuTimes {
         let labels = &mut self.labels[self.slot];
         if labels.len() < SLOTS {
             encoder.write_timestamp(labels.len() as u32);
+            labels.push(label);
+        }
+    }
+
+    /// [`Self::mark`] between two draws of a render pass on the primary encoder (never a [`gpu::Secondary`]'s).
+    pub fn mark_pass(&mut self, pass: &mut gpu::RenderPass<'_>, label: &'static str) {
+        let labels = &mut self.labels[self.slot];
+        if labels.len() < SLOTS {
+            pass.write_timestamp(labels.len() as u32);
             labels.push(label);
         }
     }

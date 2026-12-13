@@ -10,6 +10,11 @@
 //! `max(2 x the last chunk, request)`; the next frame's [`FrameArena::reset`] (after the slot's fence) replaces
 //! several chunks with one of their summed size, so a steady scene settles on one chunk. The offset restarts at 0
 //! each frame: nothing the arena returned outlives its frame.
+//!
+//! A [`StreamBuffer`] is the same memory kept across frames: data that rarely changes is written into one buffer per
+//! frame slot ([`FrameArena::slot`]) and only rewritten when it changes, instead of being copied into the arena
+//! every frame. A slot's buffer is written only while that slot's frame records (the slot's fence was waited, so no
+//! frame still reads it).
 
 use alloc::vec::Vec;
 
@@ -38,19 +43,81 @@ struct Chunk {
 
 pub struct FrameArena {
     dev: Device,
+    /// The frame slot this arena belongs to.
+    slot: usize,
     chunks: Vec<Chunk>,
     offset: u64,
 }
 
+/// A persistent buffer in the arena's memory ([`Place::Stream`]) with `VERTEX | INDEX` usage, persistently mapped.
+pub struct StreamBuffer {
+    buffer: Buffer,
+    mapped: MappedPtr,
+    size: u64,
+}
+
+impl StreamBuffer {
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    /// The whole buffer. Write it only while recording the frame of the slot it belongs to (see the module docs).
+    pub fn bytes_mut(&mut self) -> &mut [u8] {
+        // SAFETY: the buffer is persistently mapped for `size` bytes and only this owner writes it.
+        unsafe { core::slice::from_raw_parts_mut(self.mapped.0, self.size as usize) }
+    }
+
+    pub fn range(&self) -> BufferRange {
+        self.buffer.range(0)
+    }
+}
+
+impl Device {
+    /// A [`StreamBuffer`] of `size` bytes.
+    pub fn create_stream_buffer(&self, size: u64, label: &str) -> StreamBuffer {
+        let usage = vk::BufferUsageFlags::VERTEX_BUFFER | vk::BufferUsageFlags::INDEX_BUFFER;
+        let buffer = self.0.new_buffer(
+            size,
+            usage,
+            BufferUsages::empty(),
+            Place::Stream,
+            false,
+            Some(label),
+        );
+        StreamBuffer {
+            buffer,
+            mapped: self.0.buffers.cold(buffer.0).alloc.mapped,
+            size,
+        }
+    }
+
+    /// Queues the buffer's destroy like [`Device::destroy_buffer`].
+    pub fn destroy_stream_buffer(&self, buffer: StreamBuffer) {
+        self.destroy_buffer(buffer.buffer);
+    }
+}
+
 impl FrameArena {
-    pub(super) fn new(dev: Device) -> Self {
+    pub(super) fn new(dev: Device, slot: usize) -> Self {
         let mut a = Self {
             dev,
+            slot,
             chunks: Vec::new(),
             offset: 0,
         };
         a.push_chunk(FIRST_CHUNK);
         a
+    }
+
+    /// The device, for creating the [`StreamBuffer`]s of data kept across frames.
+    pub fn device(&self) -> Device {
+        self.dev
+    }
+
+    /// The frame slot (`0..FRAMES`) this arena's frame records in: a [`StreamBuffer`] kept per slot is free to write
+    /// while it records.
+    pub fn slot(&self) -> usize {
+        self.slot
     }
 
     fn push_chunk(&mut self, size: u64) {

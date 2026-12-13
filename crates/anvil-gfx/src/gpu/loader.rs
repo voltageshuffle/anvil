@@ -322,10 +322,13 @@ impl Instance {
             || f.sampler_anisotropy == 0
             || f.texture_compression_bc == 0
             || f.shader_sampled_image_array_dynamic_indexing == 0
+            || f.multi_draw_indirect == 0
+            || f.draw_indirect_first_instance == 0
         {
             return None;
         }
         if f12.descriptor_indexing == 0
+            || f12.draw_indirect_count == 0
             || f12.runtime_descriptor_array == 0
             || f12.descriptor_binding_partially_bound == 0
             || f12.descriptor_binding_sampled_image_update_after_bind == 0

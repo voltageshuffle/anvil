@@ -28,6 +28,7 @@ pub fn f16x4(v: [f32; 4]) -> [u16; 4] {
 /// `[f32; 4]` clamped to `[-1, 1]` as `R16G16B16A16_SNORM` (`round(x * 32767)`); NaN packs as 1.0. Absolute error at
 /// most 1/65534.
 #[inline(always)]
+#[cfg(not(feature = "packed-vertex"))]
 pub fn snorm16x4(v: [f32; 4]) -> [i16; 4] {
     // SAFETY: baseline SSE4.1; array-sized unaligned load/store.
     unsafe {
@@ -49,6 +50,7 @@ pub fn snorm16x4(v: [f32; 4]) -> [i16; 4] {
 /// a sum of 1; absent, all-zero and otherwise non-normalized weights are left as plain rounding packs them. Branch-free
 /// (a branch on the residual mispredicts about half the time), all in vector registers.
 #[inline(always)]
+#[cfg(not(feature = "packed-vertex"))]
 pub fn weights16x4(v: [f32; 4]) -> [u16; 4] {
     // SAFETY: baseline SSE4.1 / AVX2; array-sized unaligned load/store.
     unsafe {
@@ -83,6 +85,52 @@ pub fn unorm8x4(v: [f32; 4]) -> u32 {
         let x = max_ps(min_ps(x, _mm_set1_ps(1.0)), _mm_setzero_ps());
         let i = _mm_cvtps_epi32(_mm_mul_ps(x, _mm_set1_ps(255.0)));
         let w = _mm_packs_epi32(i, i);
+        _mm_cvtsi128_si32(_mm_packus_epi16(w, w)) as u32
+    }
+}
+
+/// `xyz` clamped to `[-1, 1]` as the low three fields of `A2B10G10R10_SNORM_PACK32` (`round(x * 511)` in 10-bit two's
+/// complement, x in the low bits), `w2` the raw 2-bit alpha field (`0` = 0, `1` = +1, `3` = -1). Absolute error at most
+/// 1/1022 per component; NaN packs as 1.0.
+#[cfg(feature = "packed-vertex")]
+#[inline(always)]
+pub fn snorm10x3_2(xyz: [f32; 3], w2: u32) -> u32 {
+    // SAFETY: baseline SSE4.1 / AVX2; array-sized unaligned load.
+    unsafe {
+        let v = [xyz[0], xyz[1], xyz[2], 0.0];
+        let x = _mm_loadu_ps(v.as_ptr());
+        let x = max_ps(min_ps(x, _mm_set1_ps(1.0)), _mm_set1_ps(-1.0));
+        let i = _mm_cvtps_epi32(_mm_mul_ps(x, _mm_set1_ps(511.0)));
+        let i = _mm_and_si128(i, _mm_setr_epi32(0x3FF, 0x3FF, 0x3FF, 0));
+        let a = _mm_sllv_epi32(i, _mm_setr_epi32(0, 10, 20, 0));
+        let t = _mm_or_si128(a, _mm_srli_si128::<8>(a));
+        let t = _mm_or_si128(t, _mm_srli_si128::<4>(t));
+        (_mm_cvtsi128_si32(t) as u32) | (w2 << 30)
+    }
+}
+
+/// [`weights16x4`] at 8 bits: skin weights clamped to `[0, 1]` as `R8G8B8A8_UNORM` (`round(x * 255)`, abs error at most
+/// 1/510 per lane, x in the low byte), the packed sum of a normalized tuple held at exactly 255 by the same
+/// residual rule (within +-2, to the largest lane, the first on ties).
+#[cfg(feature = "packed-vertex")]
+#[inline(always)]
+pub fn weights8x4(v: [f32; 4]) -> u32 {
+    // SAFETY: baseline SSE4.1 / AVX2; array-sized unaligned load.
+    unsafe {
+        let x = _mm_loadu_ps(v.as_ptr());
+        let x = max_ps(min_ps(x, _mm_set1_ps(1.0)), _mm_setzero_ps());
+        let i = _mm_cvtps_epi32(_mm_mul_ps(x, _mm_set1_ps(255.0)));
+        let s = _mm_add_epi32(i, _mm_shuffle_epi32::<0b01_00_11_10>(i));
+        let s = _mm_add_epi32(s, _mm_shuffle_epi32::<0b10_11_00_01>(s));
+        let r = _mm_sub_epi32(_mm_set1_epi32(255), s);
+        let r = _mm_and_si128(r, _mm_cmpgt_epi32(_mm_set1_epi32(3), _mm_abs_epi32(r)));
+        // key = lane value << 2 | (3 - lane): unique, and the largest is the largest lane, the first on ties
+        let key = _mm_or_si128(_mm_slli_epi32::<2>(i), _mm_set_epi32(0, 1, 2, 3));
+        let m = _mm_max_epi32(key, _mm_shuffle_epi32::<0b01_00_11_10>(key));
+        let m = _mm_max_epi32(m, _mm_shuffle_epi32::<0b10_11_00_01>(m));
+        // a nonzero residual needs a largest lane of at least 63, so the sum stays within a byte
+        let i = _mm_add_epi32(i, _mm_and_si128(_mm_cmpeq_epi32(key, m), r));
+        let w = _mm_packus_epi32(i, i);
         _mm_cvtsi128_si32(_mm_packus_epi16(w, w)) as u32
     }
 }

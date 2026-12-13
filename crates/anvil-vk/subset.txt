@@ -66,9 +66,13 @@ command vkDestroySampler
 # Device: shaders and pipelines
 command vkCreateShaderModule
 command vkDestroyShaderModule
+command vkCreatePipelineCache
+command vkDestroyPipelineCache
+command vkGetPipelineCacheData
 command vkCreatePipelineLayout
 command vkDestroyPipelineLayout
 command vkCreateGraphicsPipelines
+command vkCreateComputePipelines
 command vkDestroyPipeline
 
 # Device: descriptors
@@ -92,6 +96,8 @@ command vkCreateFence
 command vkDestroyFence
 command vkWaitForFences
 command vkResetFences
+command vkWaitSemaphores
+command vkGetSemaphoreCounterValue
 command vkCreateSemaphore
 command vkDestroySemaphore
 command vkCreateQueryPool
@@ -103,6 +109,7 @@ command vkCmdResetQueryPool
 command vkCmdWriteTimestamp2
 command vkCmdBeginRendering
 command vkCmdEndRendering
+command vkCmdExecuteCommands
 command vkCmdPipelineBarrier2
 command vkCmdBindPipeline
 command vkCmdBindDescriptorSets
@@ -112,7 +119,12 @@ command vkCmdSetViewport
 command vkCmdSetScissor
 command vkCmdDraw
 command vkCmdDrawIndexed
+command vkCmdDrawIndexedIndirect
+command vkCmdDrawIndexedIndirectCount
+command vkCmdDispatch
+command vkCmdDispatchIndirect
 command vkCmdPushConstants
+command vkCmdFillBuffer
 command vkCmdCopyBuffer2
 command vkCmdCopyBufferToImage2
 command vkCmdCopyImage2

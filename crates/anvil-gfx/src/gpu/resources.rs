@@ -9,7 +9,9 @@
 //! destroy was queued, except by the frame being recorded.
 //!
 //! The tables are not synchronised: resources are created, read and destroyed on the thread that records frames
-//! (a row read through `&` is copied out before the next creation can move the column).
+//! (a row read through `&` is copied out before the next creation can move the column). A [`super::Secondary`]
+//! reads them on another thread: no resource is created or destroyed (arena overflow included) on any thread while
+//! a `Secondary` records on another.
 
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
@@ -36,6 +38,10 @@ pub struct TextureView(pub(super) u32);
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RenderPipeline(pub(super) u32);
 
+/// A compute pipeline; a row of the same table as [`RenderPipeline`]s.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ComputePipeline(pub(super) u32);
+
 /// "No view" in a texture's view list.
 pub(super) const NO_VIEW: u32 = u32::MAX;
 
@@ -47,7 +53,8 @@ pub(super) struct Table<H, C = ()> {
     free: UnsafeCell<Vec<u32>>,
 }
 
-// SAFETY: see the module docs: a table is used from the recording thread only.
+// SAFETY: see the module docs: a table is written on the recording thread only, and never while a `Secondary`
+// reads it on another.
 unsafe impl<H: Send, C: Send> Sync for Table<H, C> {}
 
 impl<H, C> Table<H, C> {
@@ -238,6 +245,10 @@ impl Device {
 
     pub fn destroy_pipeline(&self, pipeline: RenderPipeline) {
         self.0.bury(Dead::Pipeline(pipeline));
+    }
+
+    pub fn destroy_compute_pipeline(&self, pipeline: ComputePipeline) {
+        self.0.bury(Dead::Pipeline(RenderPipeline(pipeline.0)));
     }
 
     pub fn buffer_size(&self, buffer: Buffer) -> BufferAddress {

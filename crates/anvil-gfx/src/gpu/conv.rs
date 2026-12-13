@@ -12,6 +12,7 @@ pub(super) fn format(f: TextureFormat) -> vk::Format {
         TextureFormat::Bgra8Unorm => vk::Format::B8G8R8A8_UNORM,
         TextureFormat::Rg16Float => vk::Format::R16G16_SFLOAT,
         TextureFormat::Rgba16Float => vk::Format::R16G16B16A16_SFLOAT,
+        TextureFormat::Rg11b10Float => vk::Format::B10G11R11_UFLOAT_PACK32,
         TextureFormat::Depth16Unorm => vk::Format::D16_UNORM,
         TextureFormat::Depth32Float => vk::Format::D32_SFLOAT,
         TextureFormat::Bc1RgbaUnorm => vk::Format::BC1_RGBA_UNORM_BLOCK,
@@ -43,6 +44,11 @@ pub(super) fn buffer_usage(u: BufferUsages) -> vk::BufferUsageFlags {
         (BufferUsages::COPY_DST, vk::BufferUsageFlags::TRANSFER_DST),
         (BufferUsages::VERTEX, vk::BufferUsageFlags::VERTEX_BUFFER),
         (BufferUsages::INDEX, vk::BufferUsageFlags::INDEX_BUFFER),
+        (BufferUsages::STORAGE, vk::BufferUsageFlags::STORAGE_BUFFER),
+        (
+            BufferUsages::INDIRECT,
+            vk::BufferUsageFlags::INDIRECT_BUFFER,
+        ),
     ] {
         if u.contains(ours) {
             r |= theirs;

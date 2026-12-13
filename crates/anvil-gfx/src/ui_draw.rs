@@ -1,8 +1,10 @@
 //! The UI pass on the gfx layer: the engine's quad batch drawn through its own pipelines over a
 //! target the caller hands in.
 //!
-//! The CPU side (layout + extract → `ExtractedUi`, in `ui::pass`) is CPU-only; this module copies the extracted quads' vertices
-//! and indices into the frame arena (built in place, one allocation) and records the batches into a caller-provided encoder + target view. Textures
+//! The CPU side (layout + extract → `ExtractedUi`, in `ui::pass`) is CPU-only; this module keeps the extracted quads' vertices
+//! and indices in one persistent [`gpu::StreamBuffer`] per frame slot (rewritten into a slot's buffer only when the
+//! stream changed since that slot last drew it, never copied while the UI is still) and records the batches into a
+//! caller-provided encoder + target view. Textures
 //! are read through their bindless indices (`UiPush`), re-pushed per batch; the render targets the batches
 //! sample are moved to the sampled layout in the pass's own barrier (`begin_rendering_with_reads`).
 //!
@@ -152,8 +154,17 @@ impl UiPipelines {
     }
 }
 
+/// A frame slot's copy of the stream.
+#[derive(Default)]
+struct UiSlot {
+    buffer: Option<gpu::StreamBuffer>,
+    /// The `built` key of the stream the buffer holds.
+    held: Option<(u64, u64)>,
+}
+
 #[derive(Default)]
 pub struct UiFrame {
+    slots: [UiSlot; gpu::FRAMES],
     vertex_range: Option<gpu::BufferRange>,
     index_range: Option<gpu::BufferRange>,
     /// The built stream: `vertex_bytes` of vertices, then the indices (room for every quad of `draw`), kept
@@ -192,7 +203,7 @@ fn lookup(
 }
 
 impl UiFrame {
-    /// Copies the UI stream of `quads` into the frame arena. The stream, batches and tracked reads are rebuilt
+    /// Makes the UI stream of `quads` ready in the frame slot's buffer. The stream, batches and tracked reads are rebuilt
     /// only when the collection (`ExtractedUi::revision`) or a texture they read (`GpuTextures::generation`)
     /// changed. `textures` must be the cache passed to [`Self::draw`], with no update in between: `draw` looks
     /// up the render targets recorded here.
@@ -214,11 +225,28 @@ impl UiFrame {
             return;
         }
         let bytes: &[u8] = bytemuck::cast_slice(&self.stream);
-        let (dst, range) = arena.alloc(bytes.len());
-        // `alloc` rounds the span up to its alignment.
-        dst[..bytes.len()].copy_from_slice(bytes);
-        self.vertex_range = Some(range.range);
-        self.index_range = Some(range.range.at(self.vertex_bytes as u64));
+        let slot = &mut self.slots[arena.slot()];
+        if slot
+            .buffer
+            .as_ref()
+            .is_none_or(|b| b.size() < bytes.len() as u64)
+        {
+            let dev = arena.device();
+            if let Some(old) = slot.buffer.take() {
+                dev.destroy_stream_buffer(old);
+            }
+            let size = (bytes.len() as u64).next_power_of_two();
+            slot.buffer = Some(dev.create_stream_buffer(size, "anvil_gfx_ui_stream"));
+            slot.held = None;
+        }
+        let buffer = slot.buffer.as_mut().expect("the slot's buffer");
+        if slot.held != Some(key) {
+            buffer.bytes_mut()[..bytes.len()].copy_from_slice(bytes);
+            slot.held = Some(key);
+        }
+        let range = buffer.range();
+        self.vertex_range = Some(range);
+        self.index_range = Some(range.at(self.vertex_bytes as u64));
     }
 
     fn rebuild(&mut self, quads: &ExtractedUi, textures: &GpuTextures) {

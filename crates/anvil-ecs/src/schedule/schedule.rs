@@ -138,6 +138,10 @@ impl Schedule {
         });
 
         let arena = self.graph.systems.arena_base();
+        #[cfg(feature = "systime")]
+        {
+            self.executor.times.label = self.label;
+        }
         self.executor.run(&self.executable, arena, world);
     }
 

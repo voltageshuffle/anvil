@@ -18,6 +18,8 @@ license = "MIT OR Apache-2.0"
 
 [features]
 debug = ["anvil-utils/debug"]
+# Per-system CPU times (`schedule::systime`); system names need `anvil-utils/debug`.
+systime = ["anvil-utils/debug"]
 
 [lib]
 name = "anvil_ecs"

@@ -4,8 +4,16 @@
 //! chunk twice the last; a full chunk is retired, never copied, and released once the GPU read it) and notes a
 //! copy. [`super::Surface::end_frame`] swaps the queue into the frame slot and records the copies at the start of
 //! the frame's command buffer, in call order. Copies into buffers that existed before they were queued come behind
-//! one global barrier that orders them after everything the earlier frames did to the same memory; a fresh
-//! `create_buffer_init` buffer and image-only work skip it.
+//! one barrier that orders them after every earlier access to a buffer: copies and fills
+//! ([`super::CommandEncoder::fill_buffer`]), compute writes, and the vertex-input, indirect-argument and vertex /
+//! fragment / compute shader reads; a fresh `create_buffer_init` buffer and image-only work skip it. After the
+//! buffer copies one barrier makes them visible to all of those.
+//!
+//! With `upload-rebar`, `create_buffer_init` writes the contents straight into the new buffer when the device has
+//! host-visible device-local memory on a heap past the 256 MiB window of a non-resizable BAR (`Place::Static`):
+//! no staging copy, no copy command and no barrier, since nothing used a new buffer before. Without such memory
+//! (decided once, when the allocator is made) or when it is full the buffer takes the staged path above. Later
+//! `write_buffer` calls on such a buffer are staged copies as usual; image data is always staged.
 //!
 //! Textures made by `create_texture_with_data` are *uploaded* textures: written only here, resting in
 //! `SHADER_READ_ONLY_OPTIMAL` (`READ_ONLY_OPTIMAL` for depth) and untracked (the tracker holds them as sampled for
@@ -257,11 +265,19 @@ impl Uploads {
         // write-after-write). Only copies into buffers that existed before need it: a fresh buffer's first write
         // has no earlier use, and images are ordered by their own barriers (the tracker's, the upload barriers).
         if self.orders_buffers {
+            // Earlier frames' reads need only an execution dependency (write-after-read); their copies', fills'
+            // (`CLEAR` stage) and compute shaders' writes also need the write made available (write-after-write).
             memory_barrier(
                 fns,
                 cb,
-                S::ALL_COMMANDS,
-                A::MEMORY_WRITE,
+                S::COPY
+                    | S::CLEAR
+                    | S::VERTEX_INPUT
+                    | S::VERTEX_SHADER
+                    | S::FRAGMENT_SHADER
+                    | S::COMPUTE_SHADER
+                    | S::DRAW_INDIRECT,
+                A::TRANSFER_WRITE | A::SHADER_STORAGE_WRITE,
                 S::COPY,
                 A::TRANSFER_WRITE,
             );
@@ -551,7 +567,6 @@ fn upload_barrier(
     new: vk::ImageLayout,
 ) -> vk::ImageMemoryBarrier2 {
     use vk::{AccessFlags2 as A, PipelineStageFlags2 as S};
-    let shaders = S::VERTEX_SHADER | S::FRAGMENT_SHADER;
     let mut b = vk::ImageMemoryBarrier2::default();
     if new == vk::ImageLayout::TRANSFER_DST_OPTIMAL {
         b.src_stage_mask = if old == vk::ImageLayout::UNDEFINED {
@@ -565,7 +580,8 @@ fn upload_barrier(
     } else {
         b.src_stage_mask = S::COPY;
         b.src_access_mask = A::TRANSFER_WRITE;
-        b.dst_stage_mask = shaders;
+        // The bindless set is visible to compute too.
+        b.dst_stage_mask = S::VERTEX_SHADER | S::FRAGMENT_SHADER | S::COMPUTE_SHADER;
         b.dst_access_mask = A::SHADER_SAMPLED_READ;
     }
     b.old_layout = old;
@@ -590,17 +606,25 @@ pub(super) fn buffer_writes_barrier(fns: &vk::DeviceFns, cb: vk::CommandBuffer) 
         cb,
         S::COPY,
         A::TRANSFER_WRITE,
-        S::VERTEX_INPUT | S::VERTEX_SHADER | S::FRAGMENT_SHADER | S::COPY,
+        S::VERTEX_INPUT
+            | S::VERTEX_SHADER
+            | S::FRAGMENT_SHADER
+            | S::COMPUTE_SHADER
+            | S::DRAW_INDIRECT
+            | S::COPY
+            | S::CLEAR,
         A::VERTEX_ATTRIBUTE_READ
             | A::INDEX_READ
             | A::UNIFORM_READ
             | A::SHADER_READ
+            | A::INDIRECT_COMMAND_READ
             | A::TRANSFER_READ
-            | A::TRANSFER_WRITE,
+            | A::TRANSFER_WRITE
+            | A::SHADER_STORAGE_WRITE,
     );
 }
 
-fn memory_barrier(
+pub(super) fn memory_barrier(
     fns: &vk::DeviceFns,
     cb: vk::CommandBuffer,
     src_stage: vk::PipelineStageFlags2,
@@ -761,6 +785,10 @@ impl Device {
     /// is added to the usage.
     pub fn create_buffer_init(&self, desc: &BufferInitDescriptor<'_>) -> Buffer {
         let size = (desc.contents.len() as u64).next_multiple_of(4);
+        #[cfg(feature = "upload-rebar")]
+        if let Some(buffer) = self.create_buffer_written(desc, size) {
+            return buffer;
+        }
         let buffer = self.create_buffer(&BufferDescriptor {
             label: desc.label,
             size,
@@ -774,6 +802,37 @@ impl Device {
                 .push_buffer(self.0, buffer, 0, desc.contents, size, true);
         }
         buffer
+    }
+
+    /// `create_buffer_init` with the contents written by the CPU into host-visible device-local memory: `None` when
+    /// the device has no such memory, there is none left for a buffer of `size` bytes, or the buffer is a readback
+    /// one.
+    #[cfg(feature = "upload-rebar")]
+    fn create_buffer_written(&self, desc: &BufferInitDescriptor<'_>, size: u64) -> Option<Buffer> {
+        let usage = desc.usage | BufferUsages::COPY_DST;
+        let d = self.0;
+        if size == 0 || usage.contains(BufferUsages::MAP_READ) || !d.allocator.lock().has_static {
+            return None;
+        }
+        let buffer = d
+            .try_new_buffer(
+                size,
+                super::conv::buffer_usage(usage),
+                usage,
+                Place::Static,
+                false,
+                desc.label,
+            )
+            .ok()?;
+        let p = d.buffers.cold(buffer.0).alloc.mapped.0;
+        let n = desc.contents.len();
+        // SAFETY: `Place::Static` memory is host-visible and persistently mapped, holding `size >= n` bytes at `p`;
+        // the contents (host memory) do not overlap it, and no GPU work has used the new buffer.
+        unsafe {
+            core::ptr::copy_nonoverlapping(desc.contents.as_ptr(), p, n);
+            core::ptr::write_bytes(p.add(n), 0, size as usize - n);
+        }
+        Some(buffer)
     }
 
     /// A texture with `data` queued as its contents: layer-major, each layer's mip chain largest first, rows

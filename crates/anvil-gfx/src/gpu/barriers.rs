@@ -9,16 +9,62 @@
 //!
 //! A barrier is emitted when the use changes or the old use wrote (write-after-write and write-after-read need an
 //! execution dependency; read-after-read needs nothing).
+//!
+//! Buffers are not tracked: [`buffer_use_params`] gives the stages and accesses of a [`BufferUse`], and
+//! [`super::CommandEncoder::buffer_barrier`] emits one memory barrier between two of them.
 
 use alloc::vec::Vec;
 
 use anvil_vk as vk;
 
+use super::types::BufferUse;
+
+/// The stages and accesses of the uses in `u` (their union).
+pub(super) fn buffer_use_params(u: BufferUse) -> (vk::PipelineStageFlags2, vk::AccessFlags2) {
+    use vk::{AccessFlags2 as A, PipelineStageFlags2 as S};
+    let mut stage = S::NONE;
+    let mut access = A::NONE;
+    for (bit, s, a) in [
+        (
+            BufferUse::TRANSFER_WRITE,
+            S::ALL_TRANSFER,
+            A::TRANSFER_WRITE,
+        ),
+        (
+            BufferUse::COMPUTE_WRITE,
+            S::COMPUTE_SHADER,
+            A::SHADER_STORAGE_WRITE,
+        ),
+        (
+            BufferUse::COMPUTE_READ,
+            S::COMPUTE_SHADER,
+            A::SHADER_STORAGE_READ,
+        ),
+        (
+            BufferUse::INDIRECT_READ,
+            S::DRAW_INDIRECT,
+            A::INDIRECT_COMMAND_READ,
+        ),
+        (
+            BufferUse::SHADER_READ,
+            S::VERTEX_SHADER | S::FRAGMENT_SHADER,
+            A::SHADER_STORAGE_READ,
+        ),
+        (BufferUse::HOST_READ, S::HOST, A::HOST_READ),
+    ] {
+        if u.intersects(bit) {
+            stage |= s;
+            access |= a;
+        }
+    }
+    (stage, access)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Use {
     Undefined,
     Acquired,
-    /// Sampled by shaders (a depth texture: `READ_ONLY_OPTIMAL`, also a read-only depth attachment).
+    /// Sampled by shaders, compute included (a depth texture: `READ_ONLY_OPTIMAL`, also a read-only depth attachment).
     Sampled,
     ColorWrite,
     DepthWrite,
@@ -44,13 +90,14 @@ impl Use {
                 L::READ_ONLY_OPTIMAL,
                 S::VERTEX_SHADER
                     | S::FRAGMENT_SHADER
+                    | S::COMPUTE_SHADER
                     | S::EARLY_FRAGMENT_TESTS
                     | S::LATE_FRAGMENT_TESTS,
                 A::SHADER_SAMPLED_READ | A::DEPTH_STENCIL_ATTACHMENT_READ,
             ),
             Self::Sampled => (
                 L::SHADER_READ_ONLY_OPTIMAL,
-                S::VERTEX_SHADER | S::FRAGMENT_SHADER,
+                S::VERTEX_SHADER | S::FRAGMENT_SHADER | S::COMPUTE_SHADER,
                 A::SHADER_SAMPLED_READ,
             ),
             Self::ColorWrite => (
