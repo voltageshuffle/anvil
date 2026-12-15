@@ -1,4 +1,4 @@
-use crate::component::{DeriveComponent, StorageTy};
+use crate::component::DeriveComponent;
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{DeriveInput, Path};
@@ -12,7 +12,7 @@ pub fn derive_resource(ast: &mut DeriveInput) -> TokenStream {
 
     // A resource is registered as a component only for its id, layout and drop; its value lives in the world's
     // dense resource storage.
-    let component_impl = match derive_component.impl_component(ast, &anvil_ecs, StorageTy::Table) {
+    let component_impl = match derive_component.impl_component(ast, &anvil_ecs) {
         Ok(value) => value,
         Err(err) => return err.into_compile_error(),
     };

@@ -2,8 +2,8 @@ use crate::fq_std::{FQDefault, FQOption, FQSend, FQSync};
 use proc_macro2::{Span, TokenStream};
 use quote::{ToTokens, quote};
 use syn::{
-    Data, DataStruct, DeriveInput, Expr, ExprPath, Field, Fields, Ident, Member, Path, Result,
-    Token, Type, parse::Parse, parse_quote, punctuated::Punctuated, spanned::Spanned, token::Comma,
+    Data, DataStruct, DeriveInput, Expr, ExprPath, Field, Fields, Member, Path, Result, Token,
+    Type, parse::Parse, parse_quote, punctuated::Punctuated, spanned::Spanned, token::Comma,
 };
 
 pub(crate) struct DeriveComponent {
@@ -12,9 +12,9 @@ pub(crate) struct DeriveComponent {
     on_discard: Option<ExprPath>,
     on_remove: Option<ExprPath>,
     on_despawn: Option<ExprPath>,
+    summary_tick: bool,
     relationship: Option<Relationship>,
     relationship_target: Option<RelationshipTarget>,
-    pub(crate) additional_requires: Vec<TokenStream>,
 }
 
 impl DeriveComponent {
@@ -24,10 +24,10 @@ impl DeriveComponent {
             on_discard: None,
             on_remove: None,
             on_despawn: None,
+            summary_tick: false,
             requires: None,
             relationship: None,
             relationship_target: None,
-            additional_requires: Vec::new(),
         };
 
         let mut require_paths = Vec::new();
@@ -53,6 +53,9 @@ impl DeriveComponent {
                         attrs.on_despawn = Some(parse_hook(nested.input, || {
                             parse_quote! { Self::on_despawn }
                         })?);
+                        Ok(())
+                    } else if nested.path.is_ident(SUMMARY_TICK) {
+                        attrs.summary_tick = true;
                         Ok(())
                     } else {
                         Err(nested.error("Unsupported attribute"))
@@ -92,7 +95,6 @@ impl DeriveComponent {
         self,
         ast: &mut DeriveInput,
         anvil_ecs: &Path,
-        default_storage: StorageTy,
     ) -> Result<TokenStream> {
         let non_static_lifetime_error = ast
             .generics
@@ -116,7 +118,7 @@ impl DeriveComponent {
             Err(err) => Some(err.into_compile_error()),
         };
 
-        let storage = storage_path(anvil_ecs, default_storage);
+        let summary_tick = self.summary_tick;
 
         let on_remove_path = Vec::from_iter(self.on_remove.map(ToTokens::into_token_stream));
 
@@ -163,7 +165,6 @@ impl DeriveComponent {
                 });
             }
         }
-        let additional_requires = &self.additional_requires;
         let struct_name = &ast.ident;
         ast.generics
             .make_where_clause()
@@ -191,14 +192,14 @@ impl DeriveComponent {
         Ok(quote! {
             #required_component_docs
             impl #impl_generics #anvil_ecs::component::Component for #struct_name #type_generics #where_clause {
-                const STORAGE_TYPE: #anvil_ecs::component::StorageType = #storage;
+                const STORAGE_TYPE: #anvil_ecs::component::StorageType = #anvil_ecs::component::StorageType::Table;
+                const HAS_SUMMARY_TICK: bool = #summary_tick;
                 type Mutability = #mutable_type;
                 fn register_required_components(
                     _requiree: #anvil_ecs::component::ComponentId,
                     required_components: &mut #anvil_ecs::component::RequiredComponentsRegistrator,
                 ) {
                     #(#register_required)*
-                    #(#additional_requires)*
                 }
 
                 #on_insert
@@ -322,6 +323,7 @@ const ON_INSERT: &str = "on_insert";
 const ON_DISCARD: &str = "on_discard";
 const ON_REMOVE: &str = "on_remove";
 const ON_DESPAWN: &str = "on_despawn";
+const SUMMARY_TICK: &str = "summary_tick";
 
 fn parse_hook(
     input: syn::parse::ParseStream,
@@ -333,11 +335,6 @@ fn parse_hook(
     } else {
         Ok(default_hook_path())
     }
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum StorageTy {
-    Table,
 }
 
 struct Require {
@@ -366,14 +363,6 @@ impl Parse for Require {
         };
         Ok(Require { path, func })
     }
-}
-
-fn storage_path(ecs_path: &Path, ty: StorageTy) -> TokenStream {
-    let storage_type = match ty {
-        StorageTy::Table => Ident::new("Table", Span::call_site()),
-    };
-
-    quote! { #ecs_path::component::StorageType::#storage_type }
 }
 
 fn hook_register_function_call(

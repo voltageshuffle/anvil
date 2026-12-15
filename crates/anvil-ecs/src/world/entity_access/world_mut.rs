@@ -273,11 +273,10 @@ impl<'w> EntityWorldMut<'w> {
     pub fn take<T: Bundle + BundleFromComponents>(&mut self) -> Option<T> {
         let location = self.location();
         let entity = self.entity;
-        let change_tick = self.world.change_tick();
 
         let mut remover =
             // SAFETY: The archetype id must be valid since this entity is in it.
-            unsafe { BundleRemover::new::<T>(self.world, location.archetype_id, change_tick, true) }?;
+            unsafe { BundleRemover::new::<T>(self.world, location.archetype_id, true) }?;
         // SAFETY: The passed location has the same archetype as the remover, since they came from the same location.
         let (new_location, result) = unsafe {
             remover.remove(
@@ -321,11 +320,10 @@ impl<'w> EntityWorldMut<'w> {
     #[inline]
     pub fn remove<T: Bundle>(&mut self) -> &mut Self {
         let location = self.location();
-        let change_tick = self.world.change_tick();
 
         let Some(mut remover) =
             // SAFETY: The archetype id must be valid since this entity is in it.
-            (unsafe { BundleRemover::new::<T>(self.world, location.archetype_id, change_tick, false) })
+            (unsafe { BundleRemover::new::<T>(self.world, location.archetype_id, false) })
         else {
             return self;
         };
@@ -351,17 +349,10 @@ impl<'w> EntityWorldMut<'w> {
 
     fn remove_bundle_id(&mut self, bundle_id: BundleId) -> &mut Self {
         let location = self.location();
-        let change_tick = self.world.change_tick();
 
         // SAFETY: The bundle is registered, and the archetype is valid, since we are in it.
         let Some(mut remover) = (unsafe {
-            BundleRemover::new_with_id(
-                self.world,
-                location.archetype_id,
-                bundle_id,
-                change_tick,
-                false,
-            )
+            BundleRemover::new_with_id(self.world, location.archetype_id, bundle_id, false)
         }) else {
             return self;
         };

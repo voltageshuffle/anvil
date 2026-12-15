@@ -44,4 +44,5 @@ impl Default for DirectionalLight {
 
 /// The mesh is left out of the shadow maps.
 #[derive(Component, Clone, Copy, Debug, Default)]
+#[component(summary_tick)]
 pub struct NotShadowCaster;

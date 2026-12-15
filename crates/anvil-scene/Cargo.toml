@@ -16,3 +16,4 @@ anvil-appcore = { path = "../anvil-appcore" }
 anvil-ecs = { path = "../anvil-ecs" }
 anvil-platform = { path = "../anvil-platform" }
 bytemuck = { workspace = true, optional = true }
+foldhash.workspace = true

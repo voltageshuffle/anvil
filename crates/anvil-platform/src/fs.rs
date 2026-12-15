@@ -25,10 +25,6 @@ impl Error {
     pub const INVALID_UTF8: Error = Error(-2);
     pub const WRITE_ZERO: Error = Error(-3);
 
-    pub fn code(&self) -> i32 {
-        self.0
-    }
-
     pub fn kind(&self) -> ErrorKind {
         sys::kind(self.0)
     }
@@ -247,9 +243,14 @@ mod sys {
             return Err(Error(libc::EINVAL));
         }
         if b.len() < 512 {
-            let mut buf = [0u8; 512];
-            buf[..b.len()].copy_from_slice(b);
-            Ok(f(buf.as_ptr().cast()))
+            let mut buf = core::mem::MaybeUninit::<[u8; 512]>::uninit();
+            let p = buf.as_mut_ptr().cast::<u8>();
+            // SAFETY: `b.len() + 1 <= 512` bytes are written; `f` reads only up to the NUL.
+            unsafe {
+                core::ptr::copy_nonoverlapping(b.as_ptr(), p, b.len());
+                p.add(b.len()).write(0);
+            }
+            Ok(f(p.cast_const().cast()))
         } else {
             let mut v = Vec::with_capacity(b.len() + 1);
             v.extend_from_slice(b);
@@ -893,10 +894,10 @@ mod sys {
                 .iter()
                 .position(|&c| c == 0)
                 .unwrap_or(d.file_name.len());
-            let name = String::from_utf16_lossy(&d.file_name[..len]);
-            if name != "." && name != ".." {
+            let name = &d.file_name[..len];
+            if !matches!(name, [46] | [46, 46]) {
                 out.push(DirEntry {
-                    name,
+                    name: String::from_utf16_lossy(name),
                     is_dir: d.attributes & FILE_ATTRIBUTE_DIRECTORY != 0,
                     is_link: d.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0,
                 });

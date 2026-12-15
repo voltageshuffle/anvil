@@ -81,7 +81,7 @@ macro_rules! change_detection_mut_impl {
             fn set_changed(&mut self) {
                 *self.ticks.changed = self.ticks.this_run;
                 if let Some(summary_tick) = self.ticks.summary_tick {
-                    summary_tick.set(self.ticks.this_run);
+                    summary_tick.raise(self.ticks.this_run);
                 }
             }
 
@@ -119,7 +119,6 @@ macro_rules! impl_methods {
                 self.value
             }
 
-            #[doc = stringify!($name)]
             pub fn reborrow(&mut self) -> Mut<'_, $target> {
                 Mut {
                     value: self.value,

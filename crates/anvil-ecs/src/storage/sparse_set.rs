@@ -1,5 +1,5 @@
 use crate::{
-    change_detection::{CheckChangeTicks, ComponentTickCells, ComponentTicks, Tick},
+    change_detection::{AtomicTick, CheckChangeTicks, ComponentTickCells, ComponentTicks, Tick},
     component::{ComponentId, ComponentInfo},
     entity::{Entity, EntityIndex},
     query::DebugCheckedUnwrap,
@@ -197,7 +197,7 @@ impl ComponentSparseSet {
                 ComponentTickCells {
                     added: self.dense.get_added_tick_unchecked(dense_index),
                     changed: self.dense.get_changed_tick_unchecked(dense_index),
-                    summary_tick: self.dense.get_summary_tick(),
+                    summary_tick: Some(self.dense.get_summary_tick()),
                 },
             ))
         }
@@ -233,6 +233,12 @@ impl ComponentSparseSet {
     #[inline]
     pub fn get_drop(&self) -> Option<unsafe fn(OwningPtr<'_>)> {
         self.dense.get_drop()
+    }
+
+    /// No entity's added or changed tick for this component is newer (see [`Column::get_summary_tick`]).
+    #[inline]
+    pub fn get_summary_tick(&self) -> &AtomicTick {
+        self.dense.get_summary_tick()
     }
 
     #[must_use = "The returned pointer must be used to drop the removed component."]
@@ -531,12 +537,8 @@ impl SparseSets {
         id: ComponentId,
         component_info: &ComponentInfo,
     ) -> &mut ComponentSparseSet {
-        if !self.sets.contains(id) {
-            self.sets
-                .insert(id, ComponentSparseSet::new(component_info, 64));
-        }
-
-        self.sets.get_mut(id).unwrap()
+        self.sets
+            .get_or_insert_with(id, || ComponentSparseSet::new(component_info, 64))
     }
 
     pub(crate) fn get_mut(&mut self, component_id: ComponentId) -> Option<&mut ComponentSparseSet> {

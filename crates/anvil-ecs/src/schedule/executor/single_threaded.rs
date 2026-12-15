@@ -13,12 +13,6 @@ pub struct Executor {
     pub(crate) times: crate::schedule::systime::SysTimes,
 }
 
-impl Default for Executor {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Executor {
     pub const fn new() -> Self {
         Self {

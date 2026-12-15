@@ -8,13 +8,9 @@ pub use info::*;
 pub use register::*;
 pub use required::*;
 
-use crate::{
-    lifecycle::ComponentHook,
-    system::{Local, SystemParam},
-    world::{FromWorld, World},
-};
+use crate::lifecycle::ComponentHook;
 pub use anvil_ecs_macros::Component;
-use core::{fmt::Debug, marker::PhantomData, ops::Deref};
+use core::fmt::Debug;
 
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a `Component`",
@@ -52,6 +48,11 @@ pub trait Component: Send + Sync + 'static {
     ) {
     }
 
+    /// Whether writes through a query's `Mut<Self>` keep the column's summary tick, which lets
+    /// [`Added<Self>`](crate::query::Added) and [`Changed<Self>`](crate::query::Changed) skip unchanged tables
+    /// (see [`change_detection`](crate::change_detection)). Costs one load and compare per write, so it is off
+    /// unless a change filter over many unchanged rows pays for it; without it those filters test every row.
+    /// Derive: `#[component(summary_tick)]`.
     const HAS_SUMMARY_TICK: bool = false;
 }
 
@@ -88,43 +89,4 @@ pub enum StorageType {
     #[default]
     Table,
     SparseSet,
-}
-
-/// A [`SystemParam`] that provides access to the [`ComponentId`] for a specific component type.
-#[derive(SystemParam)]
-pub struct ComponentIdFor<'s, T: Component>(Local<'s, InitComponentId<T>>);
-
-impl<T: Component> ComponentIdFor<'_, T> {
-    #[inline]
-    pub fn get(&self) -> ComponentId {
-        **self
-    }
-}
-
-impl<T: Component> Deref for ComponentIdFor<'_, T> {
-    type Target = ComponentId;
-    fn deref(&self) -> &Self::Target {
-        &self.0.component_id
-    }
-}
-
-impl<T: Component> From<ComponentIdFor<'_, T>> for ComponentId {
-    #[inline]
-    fn from(to_component_id: ComponentIdFor<T>) -> ComponentId {
-        *to_component_id
-    }
-}
-
-struct InitComponentId<T: Component> {
-    component_id: ComponentId,
-    marker: PhantomData<T>,
-}
-
-impl<T: Component> FromWorld for InitComponentId<T> {
-    fn from_world(world: &mut World) -> Self {
-        Self {
-            component_id: world.register_component::<T>(),
-            marker: PhantomData,
-        }
-    }
 }

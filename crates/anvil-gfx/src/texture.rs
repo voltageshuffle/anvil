@@ -49,8 +49,6 @@ pub struct GpuTextures {
 struct Entry {
     gpu: GpuTexture,
     shape: Shape,
-    /// Length of the validated CPU payload (0 without CPU data).
-    byte_len: usize,
     /// The plain 2D view of layer 0 of an array image, made by [`GpuTextures::first_layer_view`]; it dies with
     /// the texture.
     layer0: Option<gpu::TextureView>,
@@ -146,13 +144,9 @@ impl GpuTextures {
         let shape = Shape::of(img);
         if let Some(entry) = self.entries.get_mut(id) {
             if entry.shape == shape {
-                // Same texture: re-upload CPU data if present (the per-frame mutable images).
+                // Same texture: re-upload CPU data if present (the per-frame mutable images);
+                // `write_texture_data` checks the payload against the layout.
                 if let Some(data) = &img.data {
-                    assert_eq!(
-                        data.len(),
-                        entry.byte_len,
-                        "image payload length differs from its layout"
-                    );
                     gfx.write_texture_data(entry.gpu.texture, data);
                 }
                 return;
@@ -163,7 +157,6 @@ impl GpuTextures {
             entry.shape = shape;
             entry.layer0 = None;
             self.generation += 1;
-            entry.byte_len = img.data.as_ref().map_or(0, |d| d.len());
             self.target_ids.retain(|t| *t != id);
             if img.data.is_none() {
                 self.target_ids.push(id);
@@ -172,13 +165,11 @@ impl GpuTextures {
         }
         self.generation += 1;
         let gpu = create_texture(gfx, img);
-        let byte_len = img.data.as_ref().map_or(0, |d| d.len());
         self.entries.insert(
             id,
             Entry {
                 gpu,
                 shape,
-                byte_len,
                 layer0: None,
             },
         );

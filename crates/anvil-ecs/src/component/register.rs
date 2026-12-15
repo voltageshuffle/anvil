@@ -1,7 +1,6 @@
 use alloc::vec::Vec;
-use anvil_utils::TypeIdHashMap;
 use core::any::Any;
-use core::{any::TypeId, fmt::Debug, ops::Deref};
+use core::{any::TypeId, ops::Deref};
 
 use crate::component::{RequiredComponentsRegistrator, enforce_no_required_components_recursion};
 use crate::lifecycle::ComponentHooks;
@@ -15,14 +14,13 @@ use crate::{
 /// Generates [`ComponentId`]s.
 #[derive(Debug, Default)]
 pub struct ComponentIds {
-    next: anvil_base::sync::atomic::AtomicUsize,
+    next: usize,
 }
 
 impl ComponentIds {
     pub fn next_mut(&mut self) -> ComponentId {
-        let id = self.next.get_mut();
-        let result = ComponentId::new(*id);
-        *id += 1;
+        let result = ComponentId::new(self.next);
+        self.next += 1;
         result
     }
 }
@@ -56,29 +54,6 @@ impl<'w> ComponentsRegistrator<'w> {
         }
     }
 
-    pub fn apply_queued_registrations(&mut self) {
-        if !self.any_queued_mut() {
-            return;
-        }
-
-        while let Some(registrator) = {
-            let queued = self.components.queued.get_mut();
-            queued.components.keys().next().copied().map(|type_id| {
-                // SAFETY: the id just came from a valid iterator.
-                unsafe { queued.components.remove(&type_id).debug_checked_unwrap() }
-            })
-        } {
-            registrator.register(self);
-        }
-
-        let queued = &mut self.components.queued.get_mut();
-        if !queued.dynamic_registrations.is_empty() {
-            for registrator in core::mem::take(&mut queued.dynamic_registrations) {
-                registrator.register(self);
-            }
-        }
-    }
-
     #[inline]
     pub fn register_component<T: Component>(&mut self) -> ComponentId {
         self.register_component_checked(
@@ -101,10 +76,6 @@ impl<'w> ComponentsRegistrator<'w> {
             return id;
         }
 
-        if let Some(registrator) = self.components.queued.get_mut().components.remove(&type_id) {
-            return registrator.register(self);
-        }
-
         let id = self.ids.next_mut();
         // SAFETY: The component is not currently registered, and the id is fresh.
         unsafe {
@@ -121,7 +92,7 @@ impl<'w> ComponentsRegistrator<'w> {
 
     /// # Safety
     ///
-    /// Neither this component, nor its id may be registered or queued. This must be a new registration.
+    /// Neither this component, nor its id may be registered. This must be a new registration.
     unsafe fn register_component_unchecked(
         &mut self,
         type_id: TypeId,
@@ -190,10 +161,6 @@ impl<'w> ComponentsRegistrator<'w> {
             return *id;
         }
 
-        if let Some(registrator) = self.components.queued.get_mut().components.remove(&type_id) {
-            return registrator.register(self);
-        }
-
         let id = self.ids.next_mut();
         // SAFETY: The resource is not currently registered, the id is fresh, and the [`ComponentDescriptor`] matches the [`TypeId`]
         unsafe {
@@ -201,48 +168,5 @@ impl<'w> ComponentsRegistrator<'w> {
                 .register_non_send_unchecked(type_id, id, descriptor());
         }
         id
-    }
-
-    pub fn any_queued_mut(&mut self) -> bool {
-        self.components.any_queued_mut()
-    }
-}
-
-pub(super) struct QueuedRegistration {
-    pub(super) registrator: fn(&mut ComponentsRegistrator, ComponentId, ComponentDescriptor),
-    pub(super) id: ComponentId,
-    pub(super) descriptor: ComponentDescriptor,
-}
-
-impl QueuedRegistration {
-    pub(super) fn register(self, registrator: &mut ComponentsRegistrator) -> ComponentId {
-        (self.registrator)(registrator, self.id, self.descriptor);
-        self.id
-    }
-}
-
-/// Allows queuing components to be registered.
-#[derive(Default)]
-pub struct QueuedComponents {
-    pub(super) components: TypeIdHashMap<QueuedRegistration>,
-    pub(super) dynamic_registrations: Vec<QueuedRegistration>,
-}
-
-impl Debug for QueuedComponents {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        let components = self
-            .components
-            .iter()
-            .map(|(type_id, queued)| (type_id, queued.id))
-            .collect::<Vec<_>>();
-        let dynamic_registrations = self
-            .dynamic_registrations
-            .iter()
-            .map(|queued| queued.id)
-            .collect::<Vec<_>>();
-        write!(
-            f,
-            "components: {components:?}, dynamic_registrations: {dynamic_registrations:?}"
-        )
     }
 }

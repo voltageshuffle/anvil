@@ -1,4 +1,5 @@
 //! Observers: systems whose first parameter is [`On`], run when a component of a watched bundle is inserted into or
+//! removed from an entity.
 
 use alloc::vec::Vec;
 use core::marker::PhantomData;

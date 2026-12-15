@@ -2,8 +2,6 @@
 
 use core::hash::{BuildHasher, Hasher};
 
-pub use foldhash::fast::FoldHasher as DefaultHasher;
-
 /// The deterministic hasher state of every engine map (the same seed as `anvil_platform::collections`).
 pub type FixedHasher = foldhash::fast::FixedState;
 

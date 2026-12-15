@@ -1,5 +1,5 @@
 use crate::{
-    change_detection::{AtomicTick, CheckChangeTicks, ComponentTicks, Tick},
+    change_detection::{AtomicTick, CHECK_TICK_THRESHOLD, CheckChangeTicks, ComponentTicks, Tick},
     component::ComponentInfo,
     storage::{TableRow, blob_array::BlobArray, thin_array_ptr::ThinArrayPtr},
 };
@@ -7,12 +7,15 @@ use anvil_ptr::{OwningPtr, Ptr, UnsafeCellDeref};
 use core::{cell::UnsafeCell, mem::needs_drop, num::NonZeroUsize};
 
 /// A type-erased contiguous container for data of a homogeneous type.
+///
+/// `summary_tick` bounds every row's added and changed tick from above; the rules that keep it so are in
+/// [`change_detection`](crate::change_detection).
 #[derive(Debug)]
 pub struct Column {
     data: BlobArray,
     added_ticks: ThinArrayPtr<UnsafeCell<Tick>>,
     changed_ticks: ThinArrayPtr<UnsafeCell<Tick>>,
-    summary_tick: Option<AtomicTick>,
+    summary_tick: AtomicTick,
 }
 
 impl Column {
@@ -24,11 +27,7 @@ impl Column {
             },
             added_ticks: ThinArrayPtr::with_capacity(capacity),
             changed_ticks: ThinArrayPtr::with_capacity(capacity),
-            summary_tick: if component_info.summary_tick() {
-                Some(AtomicTick::default())
-            } else {
-                None
-            },
+            summary_tick: AtomicTick::default(),
         }
     }
 
@@ -119,6 +118,7 @@ impl Column {
     /// Writes component data to the column at the given row.
     /// # Safety
     /// - `row.as_usize()` must be in bounds.
+    /// - `row` is the column's new last row: rows are only ever appended (row 0 means the column was empty).
     /// - `data` holds a component that matches the `component_id`
     #[inline]
     pub(crate) unsafe fn initialize(&mut self, row: TableRow, data: OwningPtr<'_>, tick: Tick) {
@@ -127,9 +127,7 @@ impl Column {
             .initialize_unchecked(row.index(), UnsafeCell::new(tick));
         self.changed_ticks
             .initialize_unchecked(row.index(), UnsafeCell::new(tick));
-        if let Some(summary_tick) = &self.summary_tick {
-            Self::update_summary_tick(summary_tick, tick);
-        }
+        self.raise_summary_tick(row, tick);
     }
 
     /// Overwrites component data to the column at given row. The previous value is dropped.
@@ -141,9 +139,7 @@ impl Column {
     pub(crate) unsafe fn replace(&mut self, row: TableRow, data: OwningPtr<'_>, change_tick: Tick) {
         self.data.replace_unchecked(row.index(), data);
         *self.changed_ticks.get_unchecked_mut(row.index()).get_mut() = change_tick;
-        if let Some(summary_tick) = &self.summary_tick {
-            Self::update_summary_tick(summary_tick, change_tick);
-        }
+        self.summary_tick.raise(change_tick);
     }
 
     /// Removes the element from `src` at `src_row` and inserts it
@@ -152,8 +148,9 @@ impl Column {
     ///  - `src_row` must be in bounds for `src`
     ///  - `dst_row` must be in bounds for `self`
     ///  - `src[src_row]` must be initialized to a valid value.
-    ///  - `self[dst_row]` must not be initialized yet.
+    ///  - `self[dst_row]` must not be initialized yet, and `dst_row` is the column's new last row.
     ///  - `src_last_element_index` must be the last element in `src`
+    ///  - `present` is the world's change tick read at the move: no row tick or summary is newer.
     #[inline]
     pub(crate) unsafe fn initialize_from_unchecked(
         &mut self,
@@ -161,23 +158,9 @@ impl Column {
         src_last_element_index: usize,
         src_row: TableRow,
         dst_row: TableRow,
-        this_run: Tick,
+        present: Tick,
     ) {
         debug_assert!(self.data.layout() == src.data.layout());
-
-        #[cold]
-        fn update_summary_tick_from_row(
-            changed_ticks: &ThinArrayPtr<UnsafeCell<Tick>>,
-            summary_tick: &AtomicTick,
-            dst_row: TableRow,
-            this_run: Tick,
-        ) {
-            // SAFETY: Changed tick just got initialized at dst_row; There are no mutable references to the changed tick.
-            let row_change_tick = unsafe { changed_ticks.get_unchecked(dst_row.index()).read() };
-            if row_change_tick.is_newer_than(summary_tick.get(), this_run) {
-                summary_tick.set(row_change_tick);
-            }
-        }
 
         // SAFETY: In bounds, same layout & correct last element index as per preconditions
         unsafe {
@@ -201,8 +184,18 @@ impl Column {
             );
         }
 
-        if let Some(summary_tick) = &self.summary_tick {
-            update_summary_tick_from_row(&self.changed_ticks, summary_tick, dst_row, this_run);
+        // The moved row keeps its ticks, which may be newer than this column's summary. A moved tick may be up
+        // to `MAX_CHANGE_AGE` old, too old for `raise`'s signed compare, so it is compared by age from
+        // `present`, which is exact because neither tick is newer than `present`. The first row of an empty
+        // column takes `present` itself: an upper bound that is never too old.
+        if dst_row.index() == 0 {
+            self.summary_tick.set(present);
+        } else {
+            // SAFETY: The changed tick at `dst_row` was just initialized and nothing else borrows it.
+            let changed = unsafe { self.changed_ticks.get_unchecked(dst_row.index()).read() };
+            if changed.is_newer_than(self.summary_tick.get(), present) {
+                self.summary_tick.set(changed);
+            }
         }
     }
 
@@ -222,11 +215,11 @@ impl Column {
                 .check_tick(check);
         }
 
-        if let Some(summary_tick) = &self.summary_tick {
-            let mut summary_tick_value = summary_tick.get();
-            if summary_tick_value.check_tick(check) {
-                summary_tick.set(summary_tick_value);
-            }
+        // Keeps the summary within `CHECK_TICK_THRESHOLD` of the present, so `raise`'s signed compare stays exact
+        // until the next check. Moving it forward only costs a per-row pass, never a missed row.
+        let present = check.present_tick();
+        if present.relative_to(self.summary_tick.get()).get() > CHECK_TICK_THRESHOLD {
+            self.summary_tick.set(present);
         }
     }
 
@@ -330,13 +323,21 @@ impl Column {
         self.data.get_drop()
     }
 
+    /// The column's summary tick: no row's added or changed tick is newer. Code writing a row tick through
+    /// the raw tick cells or slices must [`raise`](AtomicTick::raise) it to the written tick.
     #[inline]
-    pub fn get_summary_tick(&self) -> Option<&AtomicTick> {
-        self.summary_tick.as_ref()
+    pub fn get_summary_tick(&self) -> &AtomicTick {
+        &self.summary_tick
     }
 
-    #[cold]
-    fn update_summary_tick(summary_tick: &AtomicTick, tick: Tick) {
-        summary_tick.set(tick);
+    /// Covers a freshly appended row's `tick`. The first row of an empty column sets it: a new column holds
+    /// tick 0, which can be `2^31` or more ticks from the present, beyond [`AtomicTick::raise`]'s compare.
+    #[inline]
+    fn raise_summary_tick(&self, row: TableRow, tick: Tick) {
+        if row.index() == 0 {
+            self.summary_tick.set(tick);
+        } else {
+            self.summary_tick.raise(tick);
+        }
     }
 }

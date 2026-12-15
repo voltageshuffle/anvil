@@ -24,30 +24,7 @@ pub struct Unaligned;
 /// Trait that is only implemented for [`Aligned`] and [`Unaligned`] to work around the lack of ability
 /// to have const generics of an enum.
 pub trait IsAligned: sealed::Sealed {
-    /// Reads the value pointed to by `ptr`.
-    ///
-    /// # Safety
-    ///  - `ptr` must be valid for reads.
-    ///  - `ptr` must point to a valid instance of type `T`
-    ///  - If this type is [`Aligned`], then `ptr` must be properly aligned for type `T`.
-    #[doc(hidden)]
-    unsafe fn read_ptr<T>(ptr: *const T) -> T;
-
-    /// Copies `count * size_of::<T>()` bytes from `src` to `dst`. The source
-    /// and destination must *not* overlap.
-    ///
-    /// # Safety
-    ///  - `src` must be valid for reads of `count * size_of::<T>()` bytes.
-    ///  - `dst` must be valid for writes of `count * size_of::<T>()` bytes.
-    ///  - The region of memory beginning at `src` with a size of `count *
-    ///    size_of::<T>()` bytes must *not* overlap with the region of memory
-    ///    beginning at `dst` with the same size.
-    ///  - If this type is [`Aligned`], then both `src` and `dst` must properly
-    ///    be aligned for values of type `T`.
-    #[doc(hidden)]
-    unsafe fn copy_nonoverlapping<T>(src: *const T, dst: *mut T, count: usize);
-
-    /// Reads the value pointed to by `ptr`.
+    /// Drops the value pointed to by `ptr`.
     ///
     /// # Safety
     ///  - `ptr` must be valid for reads and writes.
@@ -62,20 +39,6 @@ pub trait IsAligned: sealed::Sealed {
 
 impl IsAligned for Aligned {
     #[inline]
-    unsafe fn read_ptr<T>(ptr: *const T) -> T {
-        // SAFETY: caller guarantees `ptr` is a valid, aligned `T`.
-        unsafe { ptr.read() }
-    }
-
-    #[inline]
-    unsafe fn copy_nonoverlapping<T>(src: *const T, dst: *mut T, count: usize) {
-        // SAFETY: caller guarantees `src`/`dst` are valid, aligned and non-overlapping for `count` elements.
-        unsafe {
-            ptr::copy_nonoverlapping(src, dst, count);
-        }
-    }
-
-    #[inline]
     unsafe fn drop_in_place<T>(ptr: *mut T) {
         // SAFETY: caller guarantees `ptr` is a valid, aligned `T` that may be dropped and is not used again.
         unsafe {
@@ -85,24 +48,6 @@ impl IsAligned for Aligned {
 }
 
 impl IsAligned for Unaligned {
-    #[inline]
-    unsafe fn read_ptr<T>(ptr: *const T) -> T {
-        // SAFETY: caller guarantees `ptr` is a valid `T`.
-        unsafe { ptr.read_unaligned() }
-    }
-
-    #[inline]
-    unsafe fn copy_nonoverlapping<T>(src: *const T, dst: *mut T, count: usize) {
-        // SAFETY: byte-wise copy, so alignment is moot; caller guarantees `src`/`dst` are valid and non-overlapping for `count` elements.
-        unsafe {
-            ptr::copy_nonoverlapping::<u8>(
-                src.cast::<u8>(),
-                dst.cast::<u8>(),
-                count * size_of::<T>(),
-            );
-        }
-    }
-
     #[inline]
     unsafe fn drop_in_place<T>(ptr: *mut T) {
         // SAFETY: caller guarantees `ptr` is a valid `T` that may be dropped and is not used again (alignment not required).

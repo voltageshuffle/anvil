@@ -266,7 +266,6 @@ pub struct RefFetch<'w, T: Component> {
             ThinSlicePtr<'w, UnsafeCell<T>>,
             ThinSlicePtr<'w, UnsafeCell<Tick>>,
             ThinSlicePtr<'w, UnsafeCell<Tick>>,
-            Option<&'w AtomicTick>,
         )>,
         Option<&'w ComponentSparseSet>,
     >,
@@ -344,7 +343,6 @@ unsafe impl<'__w, T: Component> WorldQuery for Ref<'__w, T> {
             column
                 .get_changed_ticks_slice(table.entity_count() as usize)
                 .into(),
-            column.get_summary_tick(),
         ));
         // SAFETY: set_table is only called when T::STORAGE_TYPE = StorageType::Table
         unsafe { fetch.components.set_table(table_data) };
@@ -390,7 +388,7 @@ unsafe impl<'__w, T: Component> QueryData for Ref<'__w, T> {
         Some(fetch.components.extract(
             |table| {
                 // SAFETY: set_table was previously called
-                let (table_components, added_ticks, changed_ticks, _summary_tick) =
+                let (table_components, added_ticks, changed_ticks) =
                     unsafe { table.debug_checked_unwrap() };
 
                 // SAFETY: The caller ensures `table_row` is in range.
@@ -443,7 +441,7 @@ pub struct WriteFetch<'w, T: Component> {
             ThinSlicePtr<'w, UnsafeCell<T>>,
             ThinSlicePtr<'w, UnsafeCell<Tick>>,
             ThinSlicePtr<'w, UnsafeCell<Tick>>,
-            Option<&'w AtomicTick>,
+            &'w AtomicTick,
         )>,
         Option<&'w ComponentSparseSet>,
     >,
@@ -576,13 +574,6 @@ unsafe impl<'__w, T: Component<Mutability = Mutable>> QueryData for &'__w mut T 
                 let added = unsafe { added_ticks.get_unchecked(table_row.index()) };
                 // SAFETY: The caller ensures `table_row` is in range.
                 let changed = unsafe { changed_ticks.get_unchecked(table_row.index()) };
-                let summary_tick = if T::HAS_SUMMARY_TICK {
-                    // SAFETY: Summary tick presence always matches `T::HAS_SUMMARY_TICK`.
-                    Some(unsafe { summary_tick.debug_checked_unwrap() })
-                } else {
-                    None
-                };
-
                 Mut {
                     value: component.deref_mut(),
                     ticks: ComponentTicksMut {
@@ -590,18 +581,27 @@ unsafe impl<'__w, T: Component<Mutability = Mutable>> QueryData for &'__w mut T 
                         changed: changed.deref_mut(),
                         this_run: fetch.this_run,
                         last_run: fetch.last_run,
-                        summary_tick,
+                        // A constant per `T`: without the summary a write loop keeps no load or branch for it.
+                        summary_tick: if T::HAS_SUMMARY_TICK {
+                            Some(summary_tick)
+                        } else {
+                            None
+                        },
                     },
                 }
             },
             |sparse_set| {
                 // SAFETY: The caller ensures `entity` is in range and has the component.
-                let (component, ticks) = unsafe {
+                let (component, mut ticks) = unsafe {
                     sparse_set
                         .debug_checked_unwrap()
                         .get_with_ticks(entity)
                         .debug_checked_unwrap()
                 };
+                // As the table branch: without the flag no filter reads the summary, so a write skips it.
+                if !T::HAS_SUMMARY_TICK {
+                    ticks.summary_tick = None;
+                }
 
                 Mut {
                     value: component.assert_unique().deref_mut(),
@@ -616,7 +616,6 @@ unsafe impl<'__w, T: Component<Mutability = Mutable>> QueryData for &'__w mut T 
     }
 }
 
-//
 // SAFETY: forwards to `&mut T`, which accesses a single component mutably and registers that access.
 unsafe impl<'__w, T: Component> WorldQuery for Mut<'__w, T> {
     type Fetch<'w> = WriteFetch<'w, T>;
@@ -971,12 +970,7 @@ impl<C: Component, T: Copy, S: Copy> StorageSwitch<C, T, S> {
     pub unsafe fn set_table(&mut self, table: T) {
         match C::STORAGE_TYPE {
             StorageType::Table => self.table = table,
-            _ => {
-                #[cfg(debug_assertions)]
-                unreachable!();
-                #[cfg(not(debug_assertions))]
-                core::hint::unreachable_unchecked()
-            }
+            StorageType::SparseSet => core::hint::unreachable_unchecked(),
         }
     }
 

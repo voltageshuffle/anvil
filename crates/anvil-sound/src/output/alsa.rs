@@ -7,7 +7,6 @@
 
 use super::{Fill, OUT_HZ};
 use alloc::boxed::Box;
-use alloc::vec;
 use anvil_platform::dylib::Library;
 use anvil_platform::sync::Mutex;
 use anvil_platform::thread::{self, JoinHandle};
@@ -141,7 +140,7 @@ pub fn open(fill: Fill) -> Option<Stream> {
 /// followed by a check of `stop`. Returns when stopped or when the device is unrecoverable.
 fn write_loop(api: &Api, pcm: Pcm, mut fill: Fill, stop: &AtomicBool) {
     let pcm = pcm.0;
-    let mut block = vec![0.0f32; BLOCK * 2];
+    let mut block = [0.0f32; BLOCK * 2];
     while !stop.load(Relaxed) {
         fill.fill(&mut block);
         let mut done = 0;

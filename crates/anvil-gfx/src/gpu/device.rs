@@ -1,8 +1,9 @@
 //! Adapter pick, the logical device, the graveyard and resource creation.
 //!
 //! Pick: devices with API >= 1.3, the features `dynamicRendering`, `synchronization2`,
-//! `shaderDemoteToHelperInvocation`, `samplerAnisotropy`, `textureCompressionBC`, the indirect-draw features
-//! `multiDrawIndirect`, `drawIndirectFirstInstance` and `drawIndirectCount`, and the Vulkan 1.2 features the
+//! `shaderDemoteToHelperInvocation`, `samplerAnisotropy`, `textureCompressionBC`,
+//! `shaderSampledImageArrayDynamicIndexing`, the indirect-draw features
+//! `multiDrawIndirect` and `drawIndirectFirstInstance`, and the Vulkan 1.2 features the
 //! bindless set and device-address shaders need (`descriptorIndexing`, `runtimeDescriptorArray`,
 //! `descriptorBindingPartiallyBound`, `descriptorBindingSampledImageUpdateAfterBind`,
 //! `descriptorBindingUpdateUnusedWhilePending`, `bufferDeviceAddress`, `scalarBlockLayout`) with at least
@@ -226,7 +227,6 @@ fn open_device(
         exts.push(vk::EXT_MEMORY_PRIORITY_NAME.as_ptr());
         f13.p_next = (&raw mut f_priority).cast();
     }
-    f12.draw_indirect_count = vk::TRUE;
     let mut f2 = vk::PhysicalDeviceFeatures2::default();
     f2.features.multi_draw_indirect = vk::TRUE;
     f2.features.draw_indirect_first_instance = vk::TRUE;

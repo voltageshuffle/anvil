@@ -33,6 +33,7 @@ pub enum VisibilitySystems {
 
 #[derive(Component, Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[require(InheritedVisibility)]
+#[component(summary_tick)]
 pub enum Visibility {
     /// Visible when the parent is (a root is visible).
     #[default]
@@ -43,6 +44,7 @@ pub enum Visibility {
 
 /// [`Visibility`] resolved through the hierarchy; read it, never write it.
 #[derive(Component, Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[component(summary_tick)]
 pub struct InheritedVisibility(bool);
 
 impl InheritedVisibility {
@@ -64,6 +66,7 @@ impl ViewVisibility {
 
 /// The entity is never culled and gets no automatic [`Aabb`].
 #[derive(Component, Clone, Copy, Debug, Default)]
+#[component(summary_tick)]
 pub struct NoFrustumCulling;
 
 /// The entity's [`Aabb`] is the game's own: `calculate_bounds` neither adds nor refreshes it.
@@ -72,6 +75,7 @@ pub struct NoAutoAabb;
 
 /// A 32-bit layer mask (module doc).
 #[derive(Component, Clone, Copy, Debug, Eq, PartialEq)]
+#[component(summary_tick)]
 pub struct RenderLayers(u32);
 
 impl Default for RenderLayers {

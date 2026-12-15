@@ -5,10 +5,10 @@ use core::ptr::NonNull;
 use crate::{
     archetype::{Archetype, ArchetypeId, Archetypes},
     bundle::{Bundle, BundleId, BundleInfo},
-    change_detection::Tick,
     component::{ComponentId, Components, StorageType},
     entity::{Entity, EntityLocation},
     observer::{Observers, REMOVE},
+    query::DebugCheckedUnwrap as _,
     storage::{SparseSets, Storages, Table, TableId},
     world::{World, unsafe_world_cell::UnsafeWorldCell},
 };
@@ -20,7 +20,6 @@ pub(crate) struct BundleRemover<'w> {
     old_and_new_table: Option<(TableId, TableId)>,
     old_archetype: NonNull<Archetype>,
     new_archetype: NonNull<Archetype>,
-    change_tick: Tick,
 }
 
 impl<'w> BundleRemover<'w> {
@@ -31,13 +30,12 @@ impl<'w> BundleRemover<'w> {
     pub(crate) unsafe fn new<T: Bundle>(
         world: &'w mut World,
         archetype_id: ArchetypeId,
-        change_tick: Tick,
         require_all: bool,
     ) -> Option<Self> {
         let bundle_id = world.register_bundle_info::<T>();
 
         // SAFETY: we initialized this bundle_id in `init_info`, and caller ensures archetype is valid.
-        unsafe { Self::new_with_id(world, archetype_id, bundle_id, change_tick, require_all) }
+        unsafe { Self::new_with_id(world, archetype_id, bundle_id, require_all) }
     }
 
     /// Creates a new [`BundleRemover`], if such a remover would do anything.
@@ -50,7 +48,6 @@ impl<'w> BundleRemover<'w> {
         world: &'w mut World,
         archetype_id: ArchetypeId,
         bundle_id: BundleId,
-        change_tick: Tick,
         require_all: bool,
     ) -> Option<Self> {
         // SAFETY: Bundle exists per precondition
@@ -85,7 +82,6 @@ impl<'w> BundleRemover<'w> {
             old_archetype: old_archetype.into(),
             old_and_new_table: tables,
             world: world.as_unsafe_world_cell(),
-            change_tick,
         };
         Some(remover)
     }
@@ -141,6 +137,8 @@ impl<'w> BundleRemover<'w> {
             );
         }
 
+        // Read after the observers above, which may have advanced it.
+        let present = self.world.change_tick();
         // SAFETY: We still have the cell, so this is unique, it doesn't conflict with other references, and we drop it shortly.
         // We will not use it to invalidate the bundle_info or archetype pointers.
         let world = unsafe { self.world.world_mut() };
@@ -161,16 +159,19 @@ impl<'w> BundleRemover<'w> {
         for component_id in unsafe { self.bundle_info.as_ref() }.iter_explicit_components() {
             // SAFETY: old_archetype valid for 'w, returned reference is only live for the loop
             let old_archetype = unsafe { self.old_archetype.as_ref() };
-            if old_archetype.contains(component_id) {
+            if let Some(storage_type) = old_archetype.get_storage_type(component_id) {
                 world.removed_components.write(component_id, entity);
 
-                if let Some(StorageType::SparseSet) = old_archetype.get_storage_type(component_id) {
-                    world
-                        .storages
-                        .sparse_sets
-                        .get_mut(component_id)
-                        .unwrap()
-                        .remove(entity);
+                if storage_type == StorageType::SparseSet {
+                    // SAFETY: the archetype holds this sparse-set component, so its set exists.
+                    let sparse_set = unsafe {
+                        world
+                            .storages
+                            .sparse_sets
+                            .get_mut(component_id)
+                            .debug_checked_unwrap()
+                    };
+                    sparse_set.remove(entity);
                 }
             }
         }
@@ -179,7 +180,13 @@ impl<'w> BundleRemover<'w> {
             // SAFETY: Pointer valid for 'w; we have no life references into world.archetypes
             unsafe { self.old_archetype.as_mut() }.swap_remove(location.archetype_row);
         if let Some(swapped_entity) = remove_result.swapped_entity {
-            let swapped_location = world.entities.get_spawned(swapped_entity).unwrap();
+            // SAFETY: the swapped entity was in this archetype, so it is spawned.
+            let swapped_location = unsafe {
+                world
+                    .entities
+                    .get_spawned(swapped_entity)
+                    .debug_checked_unwrap()
+            };
 
             // SAFETY: entity already existed, it's archetype_row just changed
             unsafe {
@@ -203,7 +210,7 @@ impl<'w> BundleRemover<'w> {
                         old_table_id,
                         new_table_id,
                         location.table_row,
-                        self.change_tick,
+                        present,
                     )
                 }
             } else {
@@ -213,7 +220,7 @@ impl<'w> BundleRemover<'w> {
                         old_table_id,
                         new_table_id,
                         location.table_row,
-                        self.change_tick,
+                        present,
                     )
                 }
             };
@@ -226,7 +233,13 @@ impl<'w> BundleRemover<'w> {
             };
 
             if let Some(swapped_entity) = move_result.swapped_entity {
-                let swapped_location = world.entities.get_spawned(swapped_entity).unwrap();
+                // SAFETY: the swapped entity was in the old table, so it is spawned.
+                let swapped_location = unsafe {
+                    world
+                        .entities
+                        .get_spawned(swapped_entity)
+                        .debug_checked_unwrap()
+                };
 
                 // SAFETY: Entity existed but is now at new table row
                 unsafe {

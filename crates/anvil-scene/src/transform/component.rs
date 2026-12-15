@@ -194,6 +194,7 @@ pub struct StaticTransform;
 /// [`TransformPlugin`](super::TransformPlugin), or written directly by systems that pose an entity themselves
 /// (skeleton joints carry only this).
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
+#[component(summary_tick)]
 pub struct GlobalTransform(Affine3A);
 
 impl GlobalTransform {

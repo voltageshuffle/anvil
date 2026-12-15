@@ -1,4 +1,4 @@
-use core::{cell::UnsafeCell, ptr};
+use core::cell::UnsafeCell;
 
 /// An [`UnsafeCell`] that is [`Sync`] when `T` is (`std::cell::SyncUnsafeCell`); synchronization is the user's job.
 #[repr(transparent)]
@@ -29,19 +29,5 @@ impl<T: ?Sized> SyncUnsafeCell<T> {
     #[inline]
     pub fn get_mut(&mut self) -> &mut T {
         self.value.get_mut()
-    }
-
-    /// Views a mutable reference as a cell.
-    #[inline]
-    pub fn from_mut(t: &mut T) -> &mut SyncUnsafeCell<T> {
-        let ptr = ptr::from_mut(t) as *mut SyncUnsafeCell<T>;
-        // SAFETY: `SyncUnsafeCell<T>` has the same memory layout as `T` due to #[repr(transparent)].
-        unsafe { &mut *ptr }
-    }
-}
-
-impl<T: Default> Default for SyncUnsafeCell<T> {
-    fn default() -> Self {
-        Self::new(Default::default())
     }
 }

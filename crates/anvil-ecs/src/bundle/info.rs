@@ -229,7 +229,7 @@ impl BundleInfo {
                             column.replace(table_row, component_ptr, change_tick);
                         },
                         (ComponentStatus::Existing, InsertMode::Keep) => {
-                            if let Some(drop_fn) = table.get_drop_for(component_id) {
+                            if let Some(drop_fn) = column.get_drop() {
                                 // SAFETY: component_ptr valid per unsafe bundle impl
                                 unsafe { drop_fn(component_ptr) };
                             }
@@ -323,14 +323,6 @@ pub struct Bundles {
 }
 
 impl Bundles {
-    pub fn len(&self) -> usize {
-        self.bundle_infos.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
     #[inline]
     pub fn get_id(&self, type_id: TypeId) -> Option<BundleId> {
         self.bundle_ids.get(&type_id).copied()
@@ -376,40 +368,24 @@ impl Bundles {
         if let Some(Some(entry)) = self.dynamic.get(index) {
             return *entry;
         }
-        let (id, storage_type) = initialize_dynamic_bundle(
-            &mut self.bundle_infos,
-            storages,
-            components,
-            vec![component_id],
-        );
+        let storage_type = components
+            .get_info(component_id)
+            .unwrap_or_else(|| {
+                panic!(
+                    "init_component_info called with component id {component_id:?} which doesn't exist in this world"
+                )
+            })
+            .storage_type();
+        let id = BundleId(self.bundle_infos.len());
+        let bundle_info =
+            // SAFETY: `component_id` is valid as it was just checked
+            unsafe { BundleInfo::new("<dynamic bundle>", storages, components, vec![component_id], id) };
+        self.bundle_infos.push(bundle_info);
         if self.dynamic.len() <= index {
             self.dynamic.resize(index + 1, None);
         }
-        let entry = (id, storage_type[0]);
+        let entry = (id, storage_type);
         self.dynamic[index] = Some(entry);
         entry
     }
-}
-
-fn initialize_dynamic_bundle(
-    bundle_infos: &mut Vec<BundleInfo>,
-    storages: &mut Storages,
-    components: &Components,
-    component_ids: Vec<ComponentId>,
-) -> (BundleId, Vec<StorageType>) {
-    let storage_types = component_ids.iter().map(|&id| {
-        components.get_info(id).unwrap_or_else(|| {
-            panic!(
-                "init_component_info called with component id {id:?} which doesn't exist in this world"
-            )
-        }).storage_type()
-    }).collect();
-
-    let id = BundleId(bundle_infos.len());
-    let bundle_info =
-        // SAFETY: `component_ids` are valid as they were just checked
-        unsafe { BundleInfo::new("<dynamic bundle>", storages, components, component_ids, id) };
-    bundle_infos.push(bundle_info);
-
-    (id, storage_types)
 }

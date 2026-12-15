@@ -33,8 +33,12 @@ impl<T: Send> PerThread<T> {
     /// Runs `f` on the calling thread's value, created with `init` the first time. `f` must not call
     /// `scope` / `scope_or` on the same `PerThread` (two live `&mut` to one slot).
     pub fn scope_or<R>(&self, init: impl FnOnce() -> T, f: impl FnOnce(&mut T) -> R) -> R {
-        // SAFETY: only the owning thread reaches its slot, and `f` does not reenter.
-        f(unsafe { &mut *self.slots[thread::index()].0.get() }.get_or_insert_with(init))
+        // SAFETY: `thread::index() < MAX_THREADS == slots.len()`; only the owning thread reaches its slot, and `f`
+        // does not reenter.
+        f(
+            unsafe { &mut *self.slots.get_unchecked(thread::index()).0.get() }
+                .get_or_insert_with(init),
+        )
     }
 
     /// The calling thread's value, created with `init` the first time, as a raw pointer.
@@ -44,8 +48,8 @@ impl<T: Send> PerThread<T> {
     /// outlive `&self`.
     #[inline]
     pub unsafe fn get_or_init_ptr(&self, init: impl FnOnce() -> T) -> *mut T {
-        // SAFETY: only the owning thread reaches its slot.
-        unsafe { (*self.slots[thread::index()].0.get()).get_or_insert_with(init) }
+        // SAFETY: `thread::index() < MAX_THREADS == slots.len()`; only the owning thread reaches its slot.
+        unsafe { (*self.slots.get_unchecked(thread::index()).0.get()).get_or_insert_with(init) }
     }
 
     /// [`scope_or`](Self::scope_or) creating the value with `T::default()`.

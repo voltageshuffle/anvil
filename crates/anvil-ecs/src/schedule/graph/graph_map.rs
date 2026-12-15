@@ -2,7 +2,6 @@
 
 use alloc::{vec, vec::Vec};
 use core::{fmt::Debug, hash::Hash};
-use thiserror::Error;
 
 use anvil_base::{
     collections::{HashMap, HashSet},
@@ -312,12 +311,10 @@ impl<N: GraphNodeId> DiGraph<N> {
     }
 }
 
-/// Error returned when topologically sorting a directed graph fails.
-#[derive(Error, Debug)]
+/// Error returned when topologically sorting a directed graph fails: a self-loop node, or the simple cycles.
+#[derive(Debug)]
 pub enum DiGraphToposortError<N: GraphNodeId> {
-    #[error("self-loop detected at node `{0:?}`")]
     Loop(N),
-    #[error("cycles detected: {0:?}")]
     Cycle(Vec<Vec<N>>),
 }
 

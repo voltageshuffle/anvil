@@ -27,10 +27,9 @@
 //! [`CommandEncoder::buffer_barrier`], one memory barrier between two [`BufferUse`]s.
 //!
 //! Compute: outside a pass the encoder binds a [`ComputePipeline`] ([`CommandEncoder::set_compute_pipeline`]), pushes
-//! constants ([`CommandEncoder::push`]) and dispatches (directly or from an `INDIRECT` buffer). The bindless set is
-//! bound for the compute bind point too, once per command buffer. A pass draws from `INDIRECT` buffers
-//! ([`RenderPass::draw_indexed_indirect`], [`RenderPass::draw_indexed_indirect_count`]). A depth texture a compute
-//! shader samples is moved by [`CommandEncoder::read_barrier`] like any sampled texture.
+//! constants ([`CommandEncoder::push`]) and dispatches. The bindless set is bound for the compute bind point too, once
+//! per command buffer. A pass draws from `INDIRECT` buffers ([`RenderPass::draw_indexed_indirect`]). A depth texture
+//! a compute shader samples is moved by [`CommandEncoder::read_barrier`] like any sampled texture.
 
 use core::ops::Range;
 
@@ -483,21 +482,6 @@ impl CommandEncoder {
         unsafe { (self.dev.0.fns.cmd_dispatch)(self.cb, x, y, z) };
     }
 
-    /// Runs the bound compute pipeline over the workgroup counts in the three `u32`s (`x`, `y`, `z`) at `args`, in
-    /// an `INDIRECT` buffer; `args.offset` is a multiple of 4.
-    pub fn dispatch_indirect(&mut self, args: BufferRange) {
-        let d = self.dev.0;
-        debug_assert!(
-            d.buffers
-                .cold(args.buffer.0)
-                .usage
-                .contains(super::BufferUsages::INDIRECT)
-        );
-        let raw = d.buffers.hot(args.buffer.0).raw;
-        // SAFETY: as `dispatch`; the buffer has `INDIRECT` usage and holds the arguments.
-        unsafe { (d.fns.cmd_dispatch_indirect)(self.cb, raw, args.offset) };
-    }
-
     /// Fills `size` bytes of `range` with `value` (`range.offset` and `size` multiples of 4; the buffer has
     /// `COPY_DST` usage). Order readers with [`Self::buffer_barrier`] from [`BufferUse::TRANSFER_WRITE`].
     pub fn fill_buffer(&mut self, range: BufferRange, size: BufferAddress, value: u32) {
@@ -812,47 +796,6 @@ impl RenderPass<'_> {
         // SAFETY: as `draw_indexed`; the buffer has `INDIRECT` usage and holds the records.
         unsafe {
             (d.fns.cmd_draw_indexed_indirect)(self.enc.cb, raw, commands.offset, draw_count, stride)
-        };
-    }
-
-    /// Like [`Self::draw_indexed_indirect`], but the draw count is the `u32` at `count` (its own `INDIRECT`
-    /// buffer, `offset` a multiple of 4) clamped to `max_draw_count`: a compute shader decides how many records
-    /// are valid.
-    pub fn draw_indexed_indirect_count(
-        &mut self,
-        commands: BufferRange,
-        count: BufferRange,
-        max_draw_count: u32,
-        stride: u32,
-    ) {
-        let d = self.enc.dev.0;
-        debug_assert!(
-            d.buffers
-                .cold(commands.buffer.0)
-                .usage
-                .contains(super::BufferUsages::INDIRECT)
-        );
-        debug_assert!(
-            d.buffers
-                .cold(count.buffer.0)
-                .usage
-                .contains(super::BufferUsages::INDIRECT)
-        );
-        let (commands_raw, count_raw) = (
-            d.buffers.hot(commands.buffer.0).raw,
-            d.buffers.hot(count.buffer.0).raw,
-        );
-        // SAFETY: as `draw_indexed_indirect`; `drawIndirectCount` is enabled.
-        unsafe {
-            (d.fns.cmd_draw_indexed_indirect_count)(
-                self.enc.cb,
-                commands_raw,
-                commands.offset,
-                count_raw,
-                count.offset,
-                max_draw_count,
-                stride,
-            )
         };
     }
 }

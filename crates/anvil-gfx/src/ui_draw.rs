@@ -259,8 +259,9 @@ impl UiFrame {
         }
         self.vertex_bytes = n * 4 * size_of::<UiVertex>();
         let index_bytes = n * 6 * size_of::<u32>();
+        // Not cleared: words `build` leaves unwritten (skipped quads, the tail) are never drawn, since the batches
+        // name only written indices and those only written vertices.
         let mut stream = core::mem::take(&mut self.stream);
-        stream.clear();
         stream.resize((self.vertex_bytes + index_bytes) / size_of::<u32>(), 0);
         let (vertices, indices) =
             bytemuck::cast_slice_mut::<u32, u8>(&mut stream).split_at_mut(self.vertex_bytes);

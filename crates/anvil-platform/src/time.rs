@@ -74,21 +74,13 @@ fn now_ns() -> u64 {
 #[inline]
 fn clock_time(clock: libc::clockid_t) -> libc::timespec {
     let mut ts = core::mem::MaybeUninit::<libc::timespec>::uninit();
-    // SAFETY: ts is writable, and clock_gettime initializes it on success.
+    // SAFETY: ts is writable; clock_gettime cannot fail for the monotonic / realtime clock and a valid pointer,
+    // so it initializes ts.
     unsafe {
-        if libc::clock_gettime(clock, ts.as_mut_ptr()) != 0 {
-            clock_failed(clock);
-        }
+        let r = libc::clock_gettime(clock, ts.as_mut_ptr());
+        debug_assert_eq!(r, 0);
         ts.assume_init()
     }
-}
-
-#[cfg(target_os = "linux")]
-#[cold]
-fn clock_failed(clock: libc::clockid_t) -> ! {
-    // SAFETY: errno is thread-local and the failed call just set it.
-    let errno = unsafe { *libc::__errno_location() };
-    panic!("clock_gettime({clock}) failed (errno {errno})");
 }
 
 /// Sleeps at least `d`, resuming after signals.

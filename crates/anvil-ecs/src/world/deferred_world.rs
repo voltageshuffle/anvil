@@ -4,7 +4,7 @@ use anvil_utils::prelude::DebugName;
 
 use crate::{
     archetype::Archetype,
-    change_detection::{MutUntyped, Tick},
+    change_detection::Tick,
     component::{ComponentId, Mutable},
     entity::{Entity, EntityNotSpawnedError},
     lifecycle::HookContext,
@@ -133,12 +133,6 @@ impl<'w> DeferredWorld<'w> {
             return;
         };
         messages.write(message);
-    }
-
-    #[inline]
-    pub fn get_resource_mut_by_id(&mut self, component_id: ComponentId) -> Option<MutUntyped<'_>> {
-        // SAFETY: &mut self ensure that there are no outstanding accesses to the resource
-        unsafe { self.world.get_resource_mut_by_id(component_id) }
     }
 
     /// Triggers all `on_insert` hooks for [`ComponentId`] in target.

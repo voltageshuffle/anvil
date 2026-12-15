@@ -250,18 +250,21 @@ impl Xkb {
         if let Some(named) = named_key(sym) {
             return Logical::Named(named);
         }
-        let mut buf = [0 as c_char; 16];
+        let mut buf = [0u8; 16];
         // SAFETY: `buf` has room for the 16 bytes passed; the call NUL-terminates.
         let n = unsafe {
-            (self.fns.state_key_get_utf8)(state.ptr.as_ptr(), key, buf.as_mut_ptr(), buf.len())
+            (self.fns.state_key_get_utf8)(
+                state.ptr.as_ptr(),
+                key,
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+            )
         };
         if n <= 0 {
             return Logical::None;
         }
-        // SAFETY: the call wrote a NUL-terminated string into `buf`.
-        let text = unsafe { CStr::from_ptr(buf.as_ptr()) }
-            .to_str()
-            .unwrap_or("");
+        // `n` is the full length; a longer string was cut to the 15 bytes before the NUL.
+        let text = core::str::from_utf8(&buf[..(n as usize).min(15)]).unwrap_or("");
         // Control characters (Ctrl+letter, Return as "\r", ...) are not text.
         if text.chars().all(|c| !c.is_control()) && !text.is_empty() {
             Logical::Text(TextBuf::new(text))

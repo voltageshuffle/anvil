@@ -473,7 +473,7 @@ impl<'w> UnsafeEntityCell<'w> {
         }
     }
 
-    /// Retrieves the change ticks for the given component. This can be useful for implementing change
+    /// Retrieves the change ticks for the given component.
     /// # Safety
     /// It is the caller's responsibility to ensure that
     /// - the [`UnsafeEntityCell`] has permission to access the component
@@ -627,7 +627,7 @@ unsafe fn get_component_and_ticks(
                     ComponentTickCells {
                         added: col.get_added_tick_unchecked(row),
                         changed: col.get_changed_tick_unchecked(row),
-                        summary_tick: col.get_summary_tick(),
+                        summary_tick: Some(col.get_summary_tick()),
                     },
                 )
             })

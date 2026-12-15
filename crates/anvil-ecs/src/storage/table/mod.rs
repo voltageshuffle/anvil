@@ -154,24 +154,6 @@ impl Table {
             .map(|col| col.get_data_slice(self.entity_count() as usize))
     }
 
-    pub fn get_added_ticks_slice_for(
-        &self,
-        component_id: ComponentId,
-    ) -> Option<&[UnsafeCell<Tick>]> {
-        self.get_column(component_id)
-            // SAFETY: `self.len()` is guaranteed to be the len of the ticks array
-            .map(|col| unsafe { col.get_added_ticks_slice(self.entity_count() as usize) })
-    }
-
-    pub fn get_changed_ticks_slice_for(
-        &self,
-        component_id: ComponentId,
-    ) -> Option<&[UnsafeCell<Tick>]> {
-        self.get_column(component_id)
-            // SAFETY: `self.len()` is guaranteed to be the len of the ticks array
-            .map(|col| unsafe { col.get_changed_ticks_slice(self.entity_count() as usize) })
-    }
-
     /// Get the [`ComponentTicks`] of the component matching `component_id` in `row`.
     /// # Safety
     /// - `row.as_usize()` < `self.len()`
@@ -274,11 +256,6 @@ impl Table {
     }
 
     #[inline]
-    pub fn get_drop_for(&self, component_id: ComponentId) -> Option<unsafe fn(OwningPtr<'_>)> {
-        self.get_column(component_id)?.get_drop()
-    }
-
-    #[inline]
     pub fn is_empty(&self) -> bool {
         self.entities.is_empty()
     }
@@ -295,8 +272,7 @@ impl Table {
         let len = self.entity_count() as usize;
         self.entities.clear();
         for column in self.columns.values_mut() {
-            // SAFETY: we defer `self.entities.clear()` until after clearing the columns,
-            // so `self.len()` should match the columns' len
+            // SAFETY: `len` was read before `entities` was cleared, so it is the columns' length.
             unsafe { column.clear(len) };
         }
     }
@@ -354,11 +330,6 @@ pub(crate) struct TableMoveResult<'a> {
 }
 
 impl Tables {
-    #[inline]
-    pub fn is_empty(&self) -> bool {
-        self.tables.is_empty()
-    }
-
     #[inline]
     pub fn get(&self, id: TableId) -> Option<&Table> {
         self.tables.get(id.as_usize())
@@ -427,14 +398,15 @@ impl Tables {
     /// - If any components were added,
     ///   the returned row will be uninitialized in the corresponding columns
     ///   and must have valid values written to those columns immediately.
+    /// - `present` must be the world's change tick read at the call (not a tick cached before observers ran),
+    ///   so no row tick or column summary is newer.
     pub(crate) unsafe fn move_row<const DROP: bool>(
         &mut self,
         old_table_id: TableId,
         new_table_id: TableId,
         row: TableRow,
-        change_tick: Tick,
+        present: Tick,
     ) -> TableMoveResult<'_> {
-        #[cfg(debug_assertions)]
         debug_assert!(old_table_id != new_table_id);
         // SAFETY: The caller ensures `old_table_id` and `new_table_id` do not overlap.
         let [src_table, dst_table] = unsafe {
@@ -442,7 +414,6 @@ impl Tables {
                 .get_disjoint_unchecked_mut([old_table_id.as_usize(), new_table_id.as_usize()])
         };
         let last_index = (src_table.entity_count() - 1) as usize;
-        #[cfg(debug_assertions)]
         debug_assert!(row.index() <= last_index);
         // SAFETY: All pre-existing columns will be written to immediately.
         let dst_row = unsafe { dst_table.allocate(src_table.entities.swap_remove(row.index())) };
@@ -460,13 +431,8 @@ impl Tables {
             {
                 // SAFETY: `src_column` and `dst_column` correspond to the same `ComponentId`.
                 unsafe {
-                    dst_column.initialize_from_unchecked(
-                        src_column,
-                        last_index,
-                        row,
-                        dst_row,
-                        change_tick,
-                    );
+                    dst_column
+                        .initialize_from_unchecked(src_column, last_index, row, dst_row, present);
                 }
             } else {
                 // SAFETY: `last_index` is the index of the last element; The caller ensures `row` <= `last_index`.

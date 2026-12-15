@@ -44,17 +44,8 @@ impl Drop for JoinHandle {
 
 /// Starts a thread named `name` (truncated to what the OS keeps) running `f`, with a [`STACK_SIZE`] stack.
 pub fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> Result<JoinHandle, SpawnError> {
-    spawn_sized(name, STACK_SIZE, f)
-}
-
-/// [`spawn`] with an explicit stack size in bytes.
-pub fn spawn_sized<F: FnOnce() + Send + 'static>(
-    name: &str,
-    stack_size: usize,
-    f: F,
-) -> Result<JoinHandle, SpawnError> {
-    // SAFETY: `F: 'static`, so nothing it holds can be gone while the thread runs.
-    unsafe { spawn_unbound(name, stack_size, f) }
+    // SAFETY: `f` is `'static`, so nothing it holds can be gone while the thread runs.
+    unsafe { spawn_unbound(name, STACK_SIZE, f) }
 }
 
 /// A thread's start record: the monomorphized entry first, so the OS entry point can call it from the bare
@@ -86,7 +77,7 @@ unsafe fn run_start(arg: *mut c_void) {
     unsafe { run(arg) };
 }
 
-/// [`spawn_sized`] without the `'static` bound.
+/// [`spawn`] with an explicit stack size in bytes and without the `'static` bound.
 ///
 /// # Safety
 /// Everything `f` borrows outlives the thread: the caller joins the returned handle before any of it ends.

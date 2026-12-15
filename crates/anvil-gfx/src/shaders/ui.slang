@@ -56,8 +56,7 @@ float4 frag_over(VertexOutput i) : SV_Target0
 [shader("fragment")]
 float4 frag_gradient(VertexOutput i) : SV_Target0
 {
-    float4 c = lerp(i.color, i.bottom, i.uv.y);
-    return float4(c.rgb, c.a);
+    return lerp(i.color, i.bottom, i.uv.y);
 }
 
 [shader("fragment")]

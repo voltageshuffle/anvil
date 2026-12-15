@@ -1073,7 +1073,7 @@ macro_rules! int_vec {
 
             #[inline]
             pub const fn to_array(self) -> [$S; $n] {
-                // SAFETY: as in `from_array`.
+                // SAFETY: `repr(C)` of `$n` `$S`s.
                 unsafe { core::mem::transmute(self) }
             }
 

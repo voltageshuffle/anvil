@@ -66,21 +66,51 @@ impl<'w, 's, D: QueryData, F: QueryFilter> QueryParIter<'w, 's, D, F> {
         }
     }
 
+    /// Counts only storages the filter may match ([`QueryFilter::may_match`]), so a change-filtered query
+    /// over unchanged tables sizes to zero and runs inline, where iteration skips them again per table.
     fn get_batch_size(&self, thread_count: usize) -> (u32, usize, usize) {
         let id_iter = self.state.matched_storage_ids.iter();
+        // SAFETY: `QueryParIter` holds the world access its state registered, which covers the filter's reads.
+        let mut filter = unsafe {
+            F::init_fetch(
+                self.world,
+                &self.state.filter_state,
+                self.last_run,
+                self.this_run,
+            )
+        };
+        // SAFETY: We only read table lengths and, through the filter, data the query may read.
+        let tables = unsafe { &self.world.storages().tables };
         let (max_items, total, nonempty) = if self.state.is_dense {
-            // SAFETY: We only access table metadata.
-            let tables = unsafe { &self.world.world_metadata().storages().tables };
             id_iter.fold((0usize, 0usize, 0usize), |(max, sum, nonempty), id| {
                 // SAFETY: The if check ensures that matched_storage_ids stores TableIds
-                let n = unsafe { tables[id.table_id].entity_count() } as usize;
+                let table = unsafe { &tables[id.table_id] };
+                let mut n = table.entity_count() as usize;
+                if !F::IS_ARCHETYPAL && n != 0 {
+                    // SAFETY: `table` is from the world `filter` was created for, with its state.
+                    unsafe { F::set_table(&mut filter, &self.state.filter_state, table) };
+                    if !F::may_match(&filter) {
+                        n = 0;
+                    }
+                }
                 (max.max(n), sum + n, nonempty + usize::from(n != 0))
             })
         } else {
             let archetypes = &self.world.archetypes();
             id_iter.fold((0usize, 0usize, 0usize), |(max, sum, nonempty), id| {
                 // SAFETY: The if check ensures that matched_storage_ids stores ArchetypeIds
-                let n = unsafe { archetypes[id.archetype_id].len() } as usize;
+                let archetype = unsafe { &archetypes[id.archetype_id] };
+                let mut n = archetype.len() as usize;
+                if !F::IS_ARCHETYPAL && n != 0 {
+                    let table = &tables[archetype.table_id()];
+                    // SAFETY: `archetype` and `table` are from the world `filter` was created for, with its state.
+                    unsafe {
+                        F::set_archetype(&mut filter, &self.state.filter_state, archetype, table);
+                    }
+                    if !F::may_match(&filter) {
+                        n = 0;
+                    }
+                }
                 (max.max(n), sum + n, nonempty + usize::from(n != 0))
             })
         };

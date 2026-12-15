@@ -1,4 +1,5 @@
 //! Component lifecycle: hooks (`on_insert`, `on_discard`, `on_remove`, `on_despawn`; fixed per component type) and the
+//! removal queues read by [`RemovedComponents`].
 use crate::{
     change_detection::Tick,
     component::{Component, ComponentId},
@@ -139,7 +140,7 @@ impl RemovedComponentMessages {
     }
 }
 
-/// A [`SystemParam`] that yields entities that had their `T` [`Component`]
+/// A [`SystemParam`] that yields entities that had their `T` [`Component`] removed.
 #[derive(SystemParam)]
 pub struct RemovedComponents<'w, 's, T: Component> {
     component_id: Local<'s, WatchedId<T>>,

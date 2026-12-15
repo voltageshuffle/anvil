@@ -328,7 +328,6 @@ impl Instance {
             return None;
         }
         if f12.descriptor_indexing == 0
-            || f12.draw_indirect_count == 0
             || f12.runtime_descriptor_array == 0
             || f12.descriptor_binding_partially_bound == 0
             || f12.descriptor_binding_sampled_image_update_after_bind == 0

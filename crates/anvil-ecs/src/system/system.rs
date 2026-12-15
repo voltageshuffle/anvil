@@ -29,7 +29,7 @@ pub trait System: Send + Sync + 'static {
 
     fn flags(&self) -> SystemStateFlags;
 
-    /// Runs the system with the given input in the world; unlike [`System::run`] it may run in parallel with other
+    /// Runs the system with the given input in the world; unlike [`System::run`] it does not apply deferred buffers.
     /// # Safety
     ///
     /// - [`world`](UnsafeWorldCell) must have permission to access the data registered in the access returned from
@@ -79,7 +79,7 @@ pub unsafe trait ReadOnlySystem: System {}
 pub(crate) fn check_system_change_tick(
     last_run: &mut Tick,
     check: CheckChangeTicks,
-    system_name: DebugName,
+    system_name: &DebugName,
 ) {
     if last_run.check_tick(check) {
         let age = check.present_tick().relative_to(*last_run).get();

@@ -1,11 +1,6 @@
-//! The canonical "parent-child" [`Relationship`] for entities, driven by
+//! The canonical "parent-child" [`Relationship`](crate::relationship::Relationship) for entities.
 
-use crate::{
-    component::Component,
-    entity::Entity,
-    system::EntityCommands,
-    world::{EntityWorldMut, FromWorld, World},
-};
+use crate::{component::Component, entity::Entity, system::EntityCommands, world::EntityWorldMut};
 use alloc::vec::Vec;
 use core::ops::Deref;
 use core::slice;
@@ -13,19 +8,13 @@ use core::slice;
 /// Stores the parent entity of this child entity with this component.
 #[derive(Component, Clone, PartialEq, Eq, Debug)]
 #[relationship(relationship_target = Children)]
+#[component(summary_tick)]
 pub struct ChildOf(pub Entity);
 
 impl ChildOf {
     #[inline]
     pub fn parent(&self) -> Entity {
         self.0
-    }
-}
-
-impl FromWorld for ChildOf {
-    #[inline(always)]
-    fn from_world(_world: &mut World) -> Self {
-        ChildOf(Entity::PLACEHOLDER)
     }
 }
 

@@ -321,6 +321,18 @@ fn enumerator() -> Option<Enumerator> {
     if hr < 0 { None } else { Enumerator::new(raw) }
 }
 
+/// The MMCSS task the render thread joins, NUL-terminated UTF-16.
+const PRO_AUDIO: [u16; 10] = {
+    let s = b"Pro Audio\0";
+    let mut w = [0u16; 10];
+    let mut i = 0;
+    while i < s.len() {
+        w[i] = s[i] as u16;
+        i += 1;
+    }
+    w
+};
+
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(core::iter::once(0)).collect()
 }
@@ -590,8 +602,7 @@ fn render(device: Option<&str>, mut fill: Fill, stop: &AtomicBool, startup: &Sta
     };
     let mut task_index = 0u32;
     // SAFETY: valid NUL-terminated name and out pointer.
-    let mmcss =
-        unsafe { AvSetMmThreadCharacteristicsW(wide("Pro Audio").as_ptr(), &mut task_index) };
+    let mmcss = unsafe { AvSetMmThreadCharacteristicsW(PRO_AUDIO.as_ptr(), &mut task_index) };
     // Prefill the whole buffer so the engine starts with data.
     // SAFETY: the client is initialised.
     let started = write_frames(&s.render, s.frames, &mut fill)

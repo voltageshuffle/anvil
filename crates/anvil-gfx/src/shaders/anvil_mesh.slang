@@ -1,6 +1,7 @@
 // The engine's mesh vertex contract (vertex in/out, per-draw record, skinning). The interleaved vertex layout matches
-// gfx::mesh::vertex_layout (stride 68; normal and tangent are
-// snorm16, color half, weights unorm16, which the vertex fetch widens to the float inputs below).
+// gfx::mesh::vertex_layout (stride 68; normal and tangent are snorm16, color half, weights unorm16; with
+// `packed-vertex` stride 56, normal and tangent 10-bit snorm, weights unorm8), which the vertex fetch widens to the
+// float inputs below.
 //
 // Every draw has one `DrawData` record in the frame arena (gfx::view::DrawData); its index is the draw's
 // `firstInstance`, which the vertex shader reads as `SV_VulkanInstanceID`: `pc.draws[instance]`.

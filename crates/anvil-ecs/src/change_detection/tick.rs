@@ -58,14 +58,29 @@ pub struct AtomicTick {
 }
 
 impl AtomicTick {
+    #[inline]
     pub fn get(&self) -> Tick {
         Tick {
             tick: self.tick.load(Ordering::Relaxed),
         }
     }
+
+    #[inline]
     pub fn set(&self, new_tick: Tick) {
         if self.tick.load(Ordering::Relaxed) != new_tick.get() {
             self.tick.store(new_tick.get(), Ordering::Relaxed);
+        }
+    }
+
+    /// Stores `tick` if it is ahead of the held tick in wrapping order (signed difference), so a write at an
+    /// older tick never lowers a column summary. Exact while the held tick is less than `2^31` ticks behind
+    /// `tick` (see [`change_detection`](crate::change_detection)). Load-then-store: racing writers all write the
+    /// same tick (the running system's), so no update is lost.
+    #[inline]
+    pub fn raise(&self, tick: Tick) {
+        let held = self.tick.load(Ordering::Relaxed);
+        if (tick.get().wrapping_sub(held) as i32) > 0 {
+            self.tick.store(tick.get(), Ordering::Relaxed);
         }
     }
 }

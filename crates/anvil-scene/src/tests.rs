@@ -282,7 +282,7 @@ fn camera_frustum_viewport_and_look_at_match_plain_geometry() {
             }
         }
         let got = frustum.intersects_obb(&aabb, &world_from_local, true, true);
-        // The near plane is left out of the "must be culled" side (see the ignored test below).
+        // The near plane is left out of the "must be culled" side (the next test covers it).
         let some_plane_excludes_all = [0, 1, 2, 3, 5].iter().any(|&k| best[k] < -1e-2);
         if some_plane_excludes_all {
             outside += 1;
@@ -302,12 +302,13 @@ fn camera_frustum_viewport_and_look_at_match_plain_geometry() {
 
     let mut camera = Camera::default();
     assert_eq!(
-        camera.world_to_viewport(&cam, Vec3::ZERO),
+        camera.screen_projection(&cam).world_to_viewport(Vec3::ZERO),
         Err(ViewportConversionError::NoTargetSize)
     );
     camera.target_size = UVec2::new(1280, 720);
     camera.target_scale = 2.0;
     camera.clip_from_view = proj.get_clip_from_view();
+    let screen = camera.screen_projection(&cam);
     let logical = Vec2::new(640.0, 360.0);
     for _ in 0..200 {
         let depth = 1.0 + (rng.unit() + 1.0) * 20.0;
@@ -316,7 +317,7 @@ fn camera_frustum_viewport_and_look_at_match_plain_geometry() {
             rng.unit() * 0.95 * depth * ty,
         );
         let world = cam.affine().transform_point3(Vec3::new(x, y, -depth));
-        let at = camera.world_to_viewport(&cam, world).unwrap();
+        let at = screen.world_to_viewport(world).unwrap();
         let want = Vec2::new(
             (x / (depth * tx) + 1.0) * 0.5 * logical.x,
             (1.0 - y / (depth * ty)) * 0.5 * logical.y,
@@ -326,7 +327,7 @@ fn camera_frustum_viewport_and_look_at_match_plain_geometry() {
             "viewport position {at:?} instead of {want:?}"
         );
 
-        let ray = camera.viewport_to_world(&cam, at).unwrap();
+        let ray = screen.viewport_to_world(at).unwrap();
         let to_point = world - ray.origin;
         assert!(
             to_point.dot(*ray.direction) > 0.0,
@@ -345,11 +346,11 @@ fn camera_frustum_viewport_and_look_at_match_plain_geometry() {
         .affine()
         .transform_point3(Vec3::new(0.0, 0.0, -proj.near * 0.5));
     assert_eq!(
-        camera.world_to_viewport(&cam, behind),
+        screen.world_to_viewport(behind),
         Err(ViewportConversionError::OutOfView)
     );
     assert_eq!(
-        camera.world_to_viewport(&cam, too_close),
+        screen.world_to_viewport(too_close),
         Err(ViewportConversionError::OutOfView)
     );
 
@@ -402,7 +403,7 @@ fn camera_frustum_viewport_and_look_at_match_plain_geometry() {
 }
 
 /// A box that lies between the camera and the near plane is outside the near plane. The extracted near plane is
-/// `row3 + row2` of the clip matrix, which for the reverse-Z infinite projection is `z_view <= -near`.
+/// `row3 - row2` of the clip matrix, which for the reverse-Z infinite projection is `z_view <= -near`.
 #[test]
 fn frustum_near_plane_culls_what_is_closer_than_near() {
     let proj = Projection {

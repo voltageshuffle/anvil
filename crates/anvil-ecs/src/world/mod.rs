@@ -22,7 +22,7 @@ use self::entity_fetch::fetch_ref;
 use crate::{
     archetype::Archetypes,
     bundle::{Bundle, BundleId, BundleSpawner, Bundles},
-    change_detection::{CheckChangeTicks, ComponentTicksMut, MutUntyped, Tick},
+    change_detection::{CheckChangeTicks, ComponentTicksMut, Tick},
     component::{
         Component, ComponentId, ComponentIds, Components, ComponentsRegistrator, Mutable,
         RequiredComponentsError,
@@ -33,7 +33,7 @@ use crate::{
     observer::Observers,
     query::{QueryData, QueryFilter, QueryState},
     resource::Resource,
-    schedule::{Schedule, ScheduleLabel, Schedules},
+    schedule::{ScheduleLabel, Schedules},
     storage::Storages,
     system::Commands,
     world::{
@@ -708,21 +708,22 @@ impl World {
         messages.write(message);
     }
 
-    /// Untyped [`World::insert_resource`].
+    /// Untyped [`World::insert_resource`]; returns the resource's dense slot index.
     /// # Safety
     /// The value referenced by `value` must be valid for the given [`ComponentId`] of this world.
     #[inline]
-    pub unsafe fn insert_resource_by_id(
+    pub(crate) unsafe fn insert_resource_by_id(
         &mut self,
         component_id: ComponentId,
         value: OwningPtr<'_>,
-    ) {
+    ) -> u32 {
         let index = self
             .storages
             .resources
             .register(component_id, &self.components);
         // SAFETY: the pointer is valid for this component id per the precondition.
         unsafe { self.insert_resource_at(index, value) };
+        index
     }
 
     /// Untyped [`World::insert_non_send`].
@@ -732,7 +733,6 @@ impl World {
     unsafe fn insert_non_send_by_id(&mut self, component_id: ComponentId, value: OwningPtr<'_>) {
         let change_tick = self.change_tick();
 
-        self.flush_components();
         let resource = self
             .storages
             .non_sends
@@ -779,13 +779,8 @@ impl World {
         self.command_queue_start >= self.command_queue.get_mut().len()
     }
 
-    pub(crate) fn flush_components(&mut self) {
-        self.components_registrator().apply_queued_registrations();
-    }
-
     #[inline]
     pub fn flush(&mut self) {
-        self.flush_components();
         self.flush_commands();
     }
 
@@ -874,22 +869,6 @@ impl World {
 }
 
 impl World {
-    #[inline]
-    pub fn get_resource_mut_by_id(&mut self, component_id: ComponentId) -> Option<MutUntyped<'_>> {
-        // SAFETY: `&mut self` ensures that all accessed data is unaliased.
-        unsafe {
-            self.as_unsafe_world_cell()
-                .get_resource_mut_by_id(component_id)
-        }
-    }
-}
-
-impl World {
-    pub fn add_schedule(&mut self, schedule: Schedule) {
-        let mut schedules = self.get_resource_or_init::<Schedules>();
-        schedules.insert(schedule);
-    }
-
     pub fn try_run_schedule(
         &mut self,
         label: impl ScheduleLabel,

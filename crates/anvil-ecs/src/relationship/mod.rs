@@ -1,4 +1,5 @@
 //! Links entities through a [`Relationship`] component (on the source, one target entity) mirrored by a
+//! [`RelationshipTarget`] component (on the target, listing its sources).
 
 mod relationship_query;
 
@@ -22,14 +23,16 @@ pub trait Relationship: Component + Sized {
     fn on_insert(mut world: DeferredWorld, HookContext { entity, .. }: HookContext) {
         let target_entity = world.entity(entity).get::<Self>().unwrap().get();
         if let Ok(mut entity_commands) = world.commands().get_entity(target_entity) {
-            entity_commands
-                .entry::<Self::RelationshipTarget>()
-                .and_modify(move |mut relationship_target| {
+            entity_commands.queue(move |mut target: EntityWorldMut| {
+                if let Some(mut relationship_target) = target.get_mut::<Self::RelationshipTarget>()
+                {
                     relationship_target.collection_mut_risky().push(entity);
-                })
-                .or_insert_with(move || {
-                    Self::RelationshipTarget::from_collection_risky(alloc::vec![entity])
-                });
+                } else {
+                    target.insert(Self::RelationshipTarget::from_collection_risky(
+                        alloc::vec![entity],
+                    ));
+                }
+            });
         } else {
             warn!(
                 "The {}({target_entity:?}) relationship on entity {entity:?} relates to an entity that does not exist. The invalid {} relationship has been removed.",

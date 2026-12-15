@@ -12,9 +12,7 @@ use indexmap::IndexSet;
 
 use crate::{
     archetype::ArchetypeFlags,
-    component::{
-        Component, ComponentMutability, QueuedComponents, RequiredComponents, StorageType,
-    },
+    component::{Component, ComponentMutability, RequiredComponents, StorageType},
     lifecycle::ComponentHooks,
     query::DebugCheckedUnwrap as _,
     storage::SparseSetIndex,
@@ -38,11 +36,6 @@ impl ComponentInfo {
     #[inline]
     pub fn mutable(&self) -> bool {
         self.descriptor.mutable
-    }
-
-    #[inline]
-    pub fn summary_tick(&self) -> bool {
-        self.descriptor.summary_tick
     }
 
     #[inline]
@@ -133,7 +126,6 @@ pub struct ComponentDescriptor {
     // SAFETY: this function must be safe to call with pointers pointing to items of the type.
     drop: Option<for<'a> unsafe fn(OwningPtr<'a>)>,
     mutable: bool,
-    summary_tick: bool,
 }
 
 impl Debug for ComponentDescriptor {
@@ -145,7 +137,6 @@ impl Debug for ComponentDescriptor {
             .field("type_id", &self.type_id)
             .field("layout", &self.layout)
             .field("mutable", &self.mutable)
-            .field("summary_tick", &self.summary_tick)
             .finish()
     }
 }
@@ -162,12 +153,6 @@ impl ComponentDescriptor {
     }
 
     pub fn new<T: Component>() -> Self {
-        let summary_tick = T::HAS_SUMMARY_TICK;
-        assert!(
-            !summary_tick || matches!(T::STORAGE_TYPE, StorageType::Table),
-            "Summary ticks are only supported for table components"
-        );
-
         Self {
             name: DebugName::type_name::<T>(),
             storage_type: T::STORAGE_TYPE,
@@ -176,7 +161,6 @@ impl ComponentDescriptor {
             layout: Layout::new::<T>(),
             drop: needs_drop::<T>().then_some(Self::drop_ptr::<T> as _),
             mutable: T::Mutability::MUTABLE,
-            summary_tick,
         }
     }
 
@@ -189,7 +173,6 @@ impl ComponentDescriptor {
             layout: Layout::new::<T>(),
             drop: needs_drop::<T>().then_some(Self::drop_ptr::<T> as _),
             mutable: true,
-            summary_tick: false,
         }
     }
 
@@ -204,7 +187,6 @@ impl ComponentDescriptor {
 pub struct Components {
     pub(super) components: Vec<Option<ComponentInfo>>,
     pub(super) indices: TypeIdHashMap<ComponentId>,
-    pub(super) queued: anvil_base::sync::RwLock<QueuedComponents>,
 }
 
 impl Components {
@@ -231,7 +213,7 @@ impl Components {
 
     #[inline]
     pub fn len(&self) -> usize {
-        self.num_queued() + self.num_registered()
+        self.components.len()
     }
 
     #[inline]
@@ -240,46 +222,15 @@ impl Components {
     }
 
     #[inline]
-    pub fn num_queued(&self) -> usize {
-        let queued = self.queued.read();
-        queued.components.len() + queued.dynamic_registrations.len()
-    }
-
-    #[inline]
-    pub fn num_queued_mut(&mut self) -> usize {
-        let queued = self.queued.get_mut();
-        queued.components.len() + queued.dynamic_registrations.len()
-    }
-
-    #[inline]
-    pub fn any_queued_mut(&mut self) -> bool {
-        self.num_queued_mut() > 0
-    }
-
-    #[inline]
-    pub fn num_registered(&self) -> usize {
-        self.components.len()
-    }
-
-    #[inline]
     pub fn get_info(&self, id: ComponentId) -> Option<&ComponentInfo> {
         self.components.get(id.0).and_then(|info| info.as_ref())
     }
 
     #[inline]
-    pub fn get_name<'a>(&'a self, id: ComponentId) -> Option<DebugName> {
+    pub fn get_name(&self, id: ComponentId) -> Option<DebugName> {
         self.components
             .get(id.0)
             .and_then(|info| info.as_ref().map(|info| info.descriptor.name()))
-            .or_else(|| {
-                let queued = self.queued.read();
-                queued
-                    .components
-                    .values()
-                    .chain(queued.dynamic_registrations.iter())
-                    .find(|queued| queued.id == id)
-                    .map(|queued| queued.descriptor.name.clone())
-            })
     }
 
     /// Gets the metadata associated with the given component.
@@ -347,13 +298,7 @@ impl Components {
 
     #[inline]
     pub fn get_id(&self, type_id: TypeId) -> Option<ComponentId> {
-        self.indices.get(&type_id).copied().or_else(|| {
-            self.queued
-                .read()
-                .components
-                .get(&type_id)
-                .map(|queued| queued.id)
-        })
+        self.indices.get(&type_id).copied()
     }
 
     #[inline]
@@ -365,7 +310,7 @@ impl Components {
     ///
     /// The [`ComponentDescriptor`] must match the [`TypeId`].
     /// The [`ComponentId`] must be unique.
-    /// The [`TypeId`] and [`ComponentId`] must not be registered or queued.
+    /// The [`TypeId`] and [`ComponentId`] must not be registered.
     #[inline]
     pub(super) unsafe fn register_non_send_unchecked(
         &mut self,

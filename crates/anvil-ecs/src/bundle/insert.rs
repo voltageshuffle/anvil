@@ -105,8 +105,6 @@ impl<'w> BundleInserter<'w> {
     }
 
     // A non-generic prelude to insert used to minimize duplicated monomorphized code.
-    // In combination with after_insert, this can reduce compile time of engine by 10%.
-    // We inline in release to avoid a minor perf loss.
     // ANVIL-PATCH: one shared copy instead of one per bundle type (binary size).
     #[inline(never)]
     unsafe fn before_insert<'a>(
@@ -117,7 +115,6 @@ impl<'w> BundleInserter<'w> {
         archetype_after_insert: &ArchetypeAfterBundleInsert,
         world: &'a UnsafeWorldCell<'w>,
         archetype_move_type: &'a mut ArchetypeMoveType,
-        change_tick: Tick,
     ) -> (
         &'a Archetype,
         EntityLocation,
@@ -198,6 +195,8 @@ impl<'w> BundleInserter<'w> {
             ArchetypeMoveType::NewArchetypeNewTable { new_archetype } => {
                 // SAFETY: Points to valid archetype, doesn't conflict with other references, will not outlive `BundleInserter::insert`
                 let new_archetype = unsafe { new_archetype.as_mut() };
+                // Read after the on_discard observers above, which may have advanced it.
+                let present = world.change_tick();
 
                 // SAFETY: Mutable references do not alias and will be dropped after this block
                 let (archetypes_ptr, tables, sparse_sets, entities) = {
@@ -236,7 +235,7 @@ impl<'w> BundleInserter<'w> {
                         location.table_id,
                         new_archetype.table_id(),
                         result.table_row,
-                        change_tick,
+                        present,
                     )
                 };
 
@@ -322,7 +321,6 @@ impl<'w> BundleInserter<'w> {
                     archetype_after_insert,
                     &self.world,
                     &mut self.archetype_move_type,
-                    self.change_tick,
                 )
             };
 
@@ -359,8 +357,6 @@ impl<'w> BundleInserter<'w> {
     }
 
     // A non-generic postlude to insert used to minimize duplicated monomorphized code.
-    // In combination with before_insert, this can reduce compile time of engine by 10%.
-    // We inline in release to avoid a minor perf loss.
     // ANVIL-PATCH: one shared copy instead of one per bundle type (binary size).
     #[inline(never)]
     fn after_insert(

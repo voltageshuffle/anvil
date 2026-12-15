@@ -38,10 +38,6 @@ impl Schedules {
         self.inner[id].replace(schedule)
     }
 
-    pub fn remove(&mut self, label: impl ScheduleLabel) -> Option<Schedule> {
-        self.take(label.schedule_id())
-    }
-
     pub(crate) fn take(&mut self, id: u32) -> Option<Schedule> {
         self.inner.get_mut(id as usize)?.take()
     }
@@ -52,10 +48,6 @@ impl Schedules {
 
     pub fn contains_id(&self, id: u32) -> bool {
         self.inner.get(id as usize).is_some_and(Option::is_some)
-    }
-
-    pub fn get_mut(&mut self, label: impl ScheduleLabel) -> Option<&mut Schedule> {
-        self.inner.get_mut(label.schedule_id() as usize)?.as_mut()
     }
 
     fn entry(&mut self, label: impl ScheduleLabel) -> &mut Schedule {
@@ -99,7 +91,6 @@ pub struct Schedule {
     graph: ScheduleGraph,
     executable: SystemSchedule,
     executor: Executor,
-    executor_initialized: bool,
 }
 
 impl Schedule {
@@ -109,7 +100,6 @@ impl Schedule {
             graph: ScheduleGraph::default(),
             executable: SystemSchedule::default(),
             executor: Executor::new(),
-            executor_initialized: false,
         }
     }
 
@@ -150,12 +140,7 @@ impl Schedule {
             self.graph.initialize(world);
             self.graph.update_schedule(world, &mut self.executable)?;
             self.graph.changed = false;
-            self.executor_initialized = false;
-        }
-
-        if !self.executor_initialized {
             self.executor.init(&self.executable);
-            self.executor_initialized = true;
         }
 
         Ok(())
@@ -379,9 +364,7 @@ impl ScheduleGraph {
             .hierarchy
             .group_by_key(self.system_sets.len())
             .map_err(ScheduleBuildError::HierarchySort)?;
-        let mut flat_dependency = self
-            .set_systems
-            .flatten(self.dependency.clone(), |_, _, _, _| {});
+        let mut flat_dependency = self.set_systems.flatten(self.dependency.clone());
 
         self.auto_insert_apply_deferred(&mut flat_dependency)?;
 

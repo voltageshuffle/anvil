@@ -5,6 +5,7 @@ use anvil_ecs::component::Component;
 use anvil_scene::assets::{Asset, Handle};
 
 #[derive(Component, Clone, Debug)]
+#[component(summary_tick)]
 pub struct MeshMaterial3d<M: Asset>(pub Handle<M>);
 
 impl<M: Asset> core::ops::Deref for MeshMaterial3d<M> {

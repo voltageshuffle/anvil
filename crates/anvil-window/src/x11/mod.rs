@@ -338,10 +338,8 @@ impl Inner {
     }
 
     fn intern_atoms(&mut self) -> Result<(), Error> {
-        let cookies: Vec<Cookie> = ATOM_NAMES
-            .iter()
-            .map(|n| xc!(self, xcb_intern_atom(0, n.len() as u16, n.as_ptr().cast())))
-            .collect();
+        let cookies: [Cookie; 8] =
+            ATOM_NAMES.map(|n| xc!(self, xcb_intern_atom(0, n.len() as u16, n.as_ptr().cast())));
         let mut ids = [0u32; 8];
         for (id, cookie) in ids.iter_mut().zip(cookies) {
             *id = reply(self.conn, self.core.xcb_intern_atom_reply, cookie).map_or(0, |r| r.u32(8));

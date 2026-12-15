@@ -165,8 +165,7 @@ impl FrameArena {
             .last()
             .is_some_and(|c| self.offset + size <= c.size);
         if !fits {
-            let last = self.chunks.last().map_or(FIRST_CHUNK, |c| c.size);
-            self.push_chunk((last * 2).max(size));
+            self.grow(size);
         }
         let at = self.offset;
         self.offset += size;
@@ -183,6 +182,13 @@ impl FrameArena {
         let bytes =
             unsafe { core::slice::from_raw_parts_mut(c.mapped.0.add(at as usize), size as usize) };
         (bytes, range)
+    }
+
+    /// A chunk of `max(2 x the last chunk, size)` bytes for an allocation that does not fit.
+    #[cold]
+    fn grow(&mut self, size: u64) {
+        let last = self.chunks.last().map_or(FIRST_CHUNK, |c| c.size);
+        self.push_chunk((last * 2).max(size));
     }
 
     pub fn push<T: bytemuck::Pod>(&mut self, v: &T) -> u64 {

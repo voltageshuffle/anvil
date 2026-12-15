@@ -4119,13 +4119,10 @@ pub type PFN_vkCmdCopyImage2 = unsafe extern "system" fn(CommandBuffer, *const C
 pub type PFN_vkCmdCopyImageToBuffer2 =
     unsafe extern "system" fn(CommandBuffer, *const CopyImageToBufferInfo2);
 pub type PFN_vkCmdDispatch = unsafe extern "system" fn(CommandBuffer, u32, u32, u32);
-pub type PFN_vkCmdDispatchIndirect = unsafe extern "system" fn(CommandBuffer, Buffer, DeviceSize);
 pub type PFN_vkCmdDraw = unsafe extern "system" fn(CommandBuffer, u32, u32, u32, u32);
 pub type PFN_vkCmdDrawIndexed = unsafe extern "system" fn(CommandBuffer, u32, u32, u32, i32, u32);
 pub type PFN_vkCmdDrawIndexedIndirect =
     unsafe extern "system" fn(CommandBuffer, Buffer, DeviceSize, u32, u32);
-pub type PFN_vkCmdDrawIndexedIndirectCount =
-    unsafe extern "system" fn(CommandBuffer, Buffer, DeviceSize, Buffer, DeviceSize, u32, u32);
 pub type PFN_vkCmdEndRendering = unsafe extern "system" fn(CommandBuffer);
 pub type PFN_vkCmdExecuteCommands =
     unsafe extern "system" fn(CommandBuffer, u32, *const CommandBuffer);
@@ -4669,11 +4666,9 @@ pub struct DeviceFns {
     pub cmd_copy_image2: PFN_vkCmdCopyImage2,
     pub cmd_copy_image_to_buffer2: PFN_vkCmdCopyImageToBuffer2,
     pub cmd_dispatch: PFN_vkCmdDispatch,
-    pub cmd_dispatch_indirect: PFN_vkCmdDispatchIndirect,
     pub cmd_draw: PFN_vkCmdDraw,
     pub cmd_draw_indexed: PFN_vkCmdDrawIndexed,
     pub cmd_draw_indexed_indirect: PFN_vkCmdDrawIndexedIndirect,
-    pub cmd_draw_indexed_indirect_count: PFN_vkCmdDrawIndexedIndirectCount,
     pub cmd_end_rendering: PFN_vkCmdEndRendering,
     pub cmd_execute_commands: PFN_vkCmdExecuteCommands,
     pub cmd_fill_buffer: PFN_vkCmdFillBuffer,
@@ -4874,14 +4869,6 @@ impl DeviceFns {
                 },
                 None => return Err(c"vkCmdDispatch"),
             },
-            cmd_dispatch_indirect: match get(c"vkCmdDispatchIndirect") {
-                Some(f) => unsafe {
-                    core::mem::transmute::<unsafe extern "system" fn(), PFN_vkCmdDispatchIndirect>(
-                        f,
-                    )
-                },
-                None => return Err(c"vkCmdDispatchIndirect"),
-            },
             cmd_draw: match get(c"vkCmdDraw") {
                 Some(f) => unsafe {
                     core::mem::transmute::<unsafe extern "system" fn(), PFN_vkCmdDraw>(f)
@@ -4901,15 +4888,6 @@ impl DeviceFns {
                     )
                 },
                 None => return Err(c"vkCmdDrawIndexedIndirect"),
-            },
-            cmd_draw_indexed_indirect_count: match get(c"vkCmdDrawIndexedIndirectCount") {
-                Some(f) => unsafe {
-                    core::mem::transmute::<
-                        unsafe extern "system" fn(),
-                        PFN_vkCmdDrawIndexedIndirectCount,
-                    >(f)
-                },
-                None => return Err(c"vkCmdDrawIndexedIndirectCount"),
             },
             cmd_end_rendering: match get(c"vkCmdEndRendering") {
                 Some(f) => unsafe {

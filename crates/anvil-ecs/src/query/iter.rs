@@ -105,12 +105,15 @@ impl<'w, 's, D: QueryData, F: QueryFilter> QueryIter<'w, 's, D, F> {
             return accum;
         }
 
-        D::set_table(&mut self.cursor.fetch, &self.query_state.fetch_state, table);
         F::set_table(
             &mut self.cursor.filter,
             &self.query_state.filter_state,
             table,
         );
+        if !F::may_match(&self.cursor.filter) {
+            return accum;
+        }
+        D::set_table(&mut self.cursor.fetch, &self.query_state.fetch_state, table);
 
         let entities = table.entities();
         for row in rows {
@@ -166,15 +169,18 @@ impl<'w, 's, D: QueryData, F: QueryFilter> QueryIter<'w, 's, D, F> {
             return accum;
         }
         let table = self.tables.get(archetype.table_id()).debug_checked_unwrap();
-        D::set_archetype(
-            &mut self.cursor.fetch,
-            &self.query_state.fetch_state,
-            archetype,
-            table,
-        );
         F::set_archetype(
             &mut self.cursor.filter,
             &self.query_state.filter_state,
+            archetype,
+            table,
+        );
+        if !F::may_match(&self.cursor.filter) {
+            return accum;
+        }
+        D::set_archetype(
+            &mut self.cursor.fetch,
+            &self.query_state.fetch_state,
             archetype,
             table,
         );
@@ -239,15 +245,18 @@ impl<'w, 's, D: QueryData, F: QueryFilter> QueryIter<'w, 's, D, F> {
             "archetype and its table must have the same length. "
         );
 
-        D::set_archetype(
-            &mut self.cursor.fetch,
-            &self.query_state.fetch_state,
-            archetype,
-            table,
-        );
         F::set_archetype(
             &mut self.cursor.filter,
             &self.query_state.filter_state,
+            archetype,
+            table,
+        );
+        if !F::may_match(&self.cursor.filter) {
+            return accum;
+        }
+        D::set_archetype(
+            &mut self.cursor.fetch,
+            &self.query_state.fetch_state,
             archetype,
             table,
         );
@@ -401,10 +410,12 @@ impl<'w, 's, D: QueryData, F: QueryFilter> QueryIterationCursor<'w, 's, D, F> {
                     }
                     // SAFETY: `table` is from the world that `fetch/filter` were created for,
                     // `fetch_state`/`filter_state` are the states that `fetch/filter` were initialized with
-                    unsafe {
-                        D::set_table(&mut self.fetch, &query_state.fetch_state, table);
-                        F::set_table(&mut self.filter, &query_state.filter_state, table);
+                    unsafe { F::set_table(&mut self.filter, &query_state.filter_state, table) };
+                    if !F::may_match(&self.filter) {
+                        continue;
                     }
+                    // SAFETY: as above.
+                    unsafe { D::set_table(&mut self.fetch, &query_state.fetch_state, table) };
                     self.table_entities = table.entities();
                     self.current_len = table.entity_count();
                     self.current_row = 0;
@@ -441,15 +452,21 @@ impl<'w, 's, D: QueryData, F: QueryFilter> QueryIterationCursor<'w, 's, D, F> {
                     // SAFETY: `archetype` and `tables` are from the world that `fetch/filter` were created for,
                     // `fetch_state`/`filter_state` are the states that `fetch/filter` were initialized with
                     unsafe {
-                        D::set_archetype(
-                            &mut self.fetch,
-                            &query_state.fetch_state,
-                            archetype,
-                            table,
-                        );
                         F::set_archetype(
                             &mut self.filter,
                             &query_state.filter_state,
+                            archetype,
+                            table,
+                        );
+                    }
+                    if !F::may_match(&self.filter) {
+                        continue;
+                    }
+                    // SAFETY: as above.
+                    unsafe {
+                        D::set_archetype(
+                            &mut self.fetch,
+                            &query_state.fetch_state,
                             archetype,
                             table,
                         );

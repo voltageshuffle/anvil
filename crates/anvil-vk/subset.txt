@@ -120,9 +120,7 @@ command vkCmdSetScissor
 command vkCmdDraw
 command vkCmdDrawIndexed
 command vkCmdDrawIndexedIndirect
-command vkCmdDrawIndexedIndirectCount
 command vkCmdDispatch
-command vkCmdDispatchIndirect
 command vkCmdPushConstants
 command vkCmdFillBuffer
 command vkCmdCopyBuffer2

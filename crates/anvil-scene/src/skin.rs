@@ -25,21 +25,37 @@ pub struct SkinnedMesh {
     pub joints: Vec<Entity>,
 }
 
-/// The inverse bind pose of each joint: joint space ← bind (mesh) space.
+/// The inverse bind pose of each joint: joint space ← bind (mesh) space. Derefs to the matrices; the same poses
+/// as affines ([`Self::affines`]) are baked once for the dynamic bounds.
 #[derive(Debug)]
-pub struct SkinnedMeshInverseBindposes(Box<[Mat4]>);
+pub struct SkinnedMeshInverseBindposes {
+    matrices: Box<[Mat4]>,
+    affines: Box<[Affine3A]>,
+}
+
+impl SkinnedMeshInverseBindposes {
+    /// The inverse bind poses as affines (`Affine3A::from_mat4` of each matrix).
+    #[inline]
+    pub fn affines(&self) -> &[Affine3A] {
+        &self.affines
+    }
+}
 
 impl core::ops::Deref for SkinnedMeshInverseBindposes {
     type Target = [Mat4];
     #[inline]
     fn deref(&self) -> &[Mat4] {
-        &self.0
+        &self.matrices
     }
 }
 
 impl From<Vec<Mat4>> for SkinnedMeshInverseBindposes {
     fn from(value: Vec<Mat4>) -> Self {
-        Self(value.into_boxed_slice())
+        let affines = value.iter().map(|&m| Affine3A::from_mat4(m)).collect();
+        Self {
+            matrices: value.into_boxed_slice(),
+            affines,
+        }
     }
 }
 
@@ -94,7 +110,7 @@ pub(crate) fn update_skinned_bounds(
             |(entity, mut aabb, mesh3d, skin, dynamic, world_from_entity)| {
                 let (Some(mesh), Some(ibp)) = (
                     meshes.get(&mesh3d.0),
-                    bindposes.get(&skin.inverse_bindposes),
+                    bindposes.get(&skin.inverse_bindposes).map(|b| b.affines()),
                 ) else {
                     return;
                 };
@@ -127,8 +143,7 @@ pub(crate) fn update_skinned_bounds(
                     let Ok(joint) = joints.get(joint) else {
                         return;
                     };
-                    let world =
-                        transformed(&bounds.aabb, &(joint.affine() * Affine3A::from_mat4(*ib)));
+                    let world = transformed(&bounds.aabb, &(joint.affine() * *ib));
                     lo = lo.min(world.min());
                     hi = hi.max(world.max());
                 }

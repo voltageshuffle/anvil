@@ -1,24 +1,18 @@
 use alloc::{format, string::String, vec::Vec};
 use core::fmt::Write as _;
 
-use thiserror::Error;
-
 use crate::schedule::{
     NodeId, ScheduleGraph, SystemKey,
     graph::{DiGraphToposortError, GraphNodeId},
 };
 
-/// Why [`Schedule::initialize`](crate::schedule::Schedule::initialize) failed.
+/// Why [`Schedule::initialize`](crate::schedule::Schedule::initialize) failed; `describe` names the nodes.
 #[non_exhaustive]
-#[derive(Error, Debug)]
+#[derive(Debug)]
 pub enum ScheduleBuildError {
-    #[error("Failed to topologically sort the hierarchy of system sets: {0}")]
     HierarchySort(DiGraphToposortError<NodeId>),
-    #[error("Failed to topologically sort the dependency graph: {0}")]
     DependencySort(DiGraphToposortError<NodeId>),
-    #[error("Failed to topologically sort the flattened dependency graph: {0}")]
     FlatDependencySort(DiGraphToposortError<SystemKey>),
-    #[error("Tried to run a schedule before all of its systems have been initialized.")]
     Uninitialized,
 }
 

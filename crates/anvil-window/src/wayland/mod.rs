@@ -848,7 +848,8 @@ impl Window {
     }
 
     /// A Wayland client cannot force its size, but a floating window's size is the client's choice: record it,
-    /// resize the surface state and announce it. Returns `None` because the compositor decides when it shows.
+    /// resize the surface state and announce it. `None` while the compositor constrains the size (fullscreen,
+    /// maximized, tiled).
     pub fn request_size(&mut self, physical: (u32, u32)) -> Option<(u32, u32)> {
         let i = self.inner();
         if i.fullscreen || i.maximized || i.tiled {

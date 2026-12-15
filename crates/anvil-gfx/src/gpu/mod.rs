@@ -10,9 +10,9 @@
 //!   [`Device::create_texture_with_data`]. The writes of a frame land before any of its commands, in call order.
 //! - Resources ([`Buffer`], [`Texture`], [`TextureView`], [`RenderPipeline`], [`ComputePipeline`]) are `Copy` indices
 //!   into device-owned tables (see `resources`); a view belongs to its texture. [`Device::destroy_buffer`],
-//!   [`Device::destroy_texture`], [`Device::destroy_pipeline`] and [`Device::destroy_compute_pipeline`] defer the
-//!   Vulkan destroy until the frames that may use the resource completed
-//!   (the graveyard); the accessors (`Device::buffer_address`, `Device::view_index`, ...) read the tables.
+//!   [`Device::destroy_texture`] and [`Device::destroy_pipeline`] defer the Vulkan destroy until the frames that may
+//!   use the resource completed (the graveyard); compute pipelines live until the device is destroyed. The
+//!   accessors (`Device::buffer_address`, `Device::view_index`, ...) read the tables.
 //! - A frame: `let mut frame = surface.begin_frame()?;` record into `frame.encoder`
 //!   ([`CommandEncoder::begin_rendering`], copies, timestamps) with the frame's data in `frame.arena`
 //!   ([`FrameArena`]), then `surface.end_frame(frame)`. Readback: [`CommandEncoder::copy_texture_to_buffer`] into a
@@ -20,10 +20,9 @@
 //!   [`Surface::resize`] must be called once before the first frame on platforms where the surface does not fix
 //!   its own extent (Wayland).
 //! - Compute and indirect drawing: [`Device::create_compute_pipeline`], then on the encoder, outside a pass,
-//!   [`CommandEncoder::set_compute_pipeline`], [`CommandEncoder::push`], [`CommandEncoder::dispatch`] and
-//!   [`CommandEncoder::dispatch_indirect`]; inside a pass [`RenderPass::draw_indexed_indirect`] and
-//!   [`RenderPass::draw_indexed_indirect_count`] (the device has `multiDrawIndirect`, `drawIndirectFirstInstance`
-//!   and `drawIndirectCount`). Buffers a shader writes have `STORAGE` usage, argument buffers `INDIRECT`; the caller
+//!   [`CommandEncoder::set_compute_pipeline`], [`CommandEncoder::push`] and [`CommandEncoder::dispatch`]; inside a
+//!   pass [`RenderPass::draw_indexed_indirect`] (the device has `multiDrawIndirect` and `drawIndirectFirstInstance`).
+//!   Buffers a shader writes have `STORAGE` usage, argument buffers `INDIRECT`; the caller
 //!   orders them with [`CommandEncoder::fill_buffer`] and [`CommandEncoder::buffer_barrier`] ([`BufferUse`]; a
 //!   compute-written `MAP_READ` buffer needs a barrier to [`BufferUse::HOST_READ`] before the host reads it).
 //!

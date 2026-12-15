@@ -212,10 +212,6 @@ pub(crate) struct ArchetypeSwapRemoveResult {
     pub(crate) table_row: TableRow,
 }
 
-struct ArchetypeComponentInfo {
-    storage_type: StorageType,
-}
-
 bitflags::bitflags! {
     #[derive(Clone, Copy)]
     pub(crate) struct ArchetypeFlags: u32 {
@@ -234,7 +230,7 @@ pub struct Archetype {
     table_id: TableId,
     edges: Edges,
     entities: Vec<ArchetypeEntity>,
-    components: ImmutableSparseSet<ComponentId, ArchetypeComponentInfo>,
+    components: ImmutableSparseSet<ComponentId, StorageType>,
     pub(crate) flags: ArchetypeFlags,
 }
 
@@ -257,12 +253,7 @@ impl Archetype {
             let info = unsafe { components.get_info_unchecked(component_id) };
             info.update_archetype_flags(&mut flags);
             observers.update_archetype_flags(component_id, &mut flags);
-            archetype_components.insert(
-                component_id,
-                ArchetypeComponentInfo {
-                    storage_type: StorageType::Table,
-                },
-            );
+            archetype_components.insert(component_id, StorageType::Table);
             component_index.push(component_id, id);
         }
 
@@ -271,12 +262,7 @@ impl Archetype {
             let info = unsafe { components.get_info_unchecked(component_id) };
             info.update_archetype_flags(&mut flags);
             observers.update_archetype_flags(component_id, &mut flags);
-            archetype_components.insert(
-                component_id,
-                ArchetypeComponentInfo {
-                    storage_type: StorageType::SparseSet,
-                },
-            );
+            archetype_components.insert(component_id, StorageType::SparseSet);
             component_index.push(component_id, id);
         }
         Self {
@@ -313,7 +299,7 @@ impl Archetype {
     pub fn table_components(&self) -> impl Iterator<Item = ComponentId> + '_ {
         self.components
             .iter()
-            .filter(|(_, component)| component.storage_type == StorageType::Table)
+            .filter(|(_, storage_type)| **storage_type == StorageType::Table)
             .map(|(id, _)| *id)
     }
 
@@ -321,7 +307,7 @@ impl Archetype {
     pub fn sparse_set_components(&self) -> impl Iterator<Item = ComponentId> + '_ {
         self.components
             .iter()
-            .filter(|(_, component)| component.storage_type == StorageType::SparseSet)
+            .filter(|(_, storage_type)| **storage_type == StorageType::SparseSet)
             .map(|(id, _)| *id)
     }
 
@@ -403,9 +389,7 @@ impl Archetype {
 
     #[inline]
     pub fn get_storage_type(&self, component_id: ComponentId) -> Option<StorageType> {
-        self.components
-            .get(component_id)
-            .map(|info| info.storage_type)
+        self.components.get(component_id).copied()
     }
 
     pub(crate) fn clear_entities(&mut self) {

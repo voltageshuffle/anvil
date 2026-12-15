@@ -82,17 +82,6 @@ pub struct Res<'w, T: ?Sized + Resource> {
 }
 
 impl<'w, T: Resource> Res<'w, T> {
-    #[expect(
-        clippy::should_implement_trait,
-        reason = "As this struct derefs to the inner resource, a `Clone` trait implementation would interfere with the common case of cloning the inner content."
-    )]
-    pub fn clone(this: &Self) -> Self {
-        Self {
-            value: this.value,
-            ticks: this.ticks,
-        }
-    }
-
     pub fn into_inner(self) -> &'w T {
         self.value
     }
@@ -380,6 +369,9 @@ impl<'w> DetectChangesMut for MutUntyped<'w> {
     #[inline]
     fn set_changed(&mut self) {
         *self.ticks.changed = self.ticks.this_run;
+        if let Some(summary_tick) = self.ticks.summary_tick {
+            summary_tick.raise(self.ticks.this_run);
+        }
     }
 
     #[inline]

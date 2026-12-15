@@ -10,9 +10,10 @@ use alloc::vec::Vec;
 use core::any::TypeId;
 
 struct RegisteredMessage {
-    messages_component: ComponentId,
+    /// The dense resource slot of the `Messages<T>`.
+    slot: u32,
     previously_updated: bool,
-    // SAFETY: `update` and `messages_component` must belong to the same `Messages<T>`.
+    // SAFETY: `update` and `slot` must belong to the same `Messages<T>`.
     update: unsafe fn(MutUntyped),
 }
 
@@ -53,15 +54,15 @@ fn has_resource(world: &World, type_id: TypeId) -> bool {
         .is_some_and(|id| world.contains_resource_by_id(id))
 }
 
-/// `ptr` points at a value of the resource type `id` was registered for.
+/// `ptr` points at a value of the resource type `id` was registered for; returns the resource's slot.
 #[inline(never)]
-fn insert_resource_ptr(world: &mut World, id: ComponentId, ptr: OwningPtr<'_>) {
+fn insert_resource_ptr(world: &mut World, id: ComponentId, ptr: OwningPtr<'_>) -> u32 {
     // SAFETY: the caller hands over a value of the resource type `id` was registered for.
-    unsafe { world.insert_resource_by_id(id, ptr) };
+    unsafe { world.insert_resource_by_id(id, ptr) }
 }
 
 #[inline(never)]
-fn push(world: &mut World, id: ComponentId, update: unsafe fn(MutUntyped<'_>), frame: bool) {
+fn push(world: &mut World, slot: u32, update: unsafe fn(MutUntyped<'_>), frame: bool) {
     let mut registry = world.get_resource_or_init::<MessageRegistry>();
     let list = if frame {
         &mut registry.frame
@@ -69,7 +70,7 @@ fn push(world: &mut World, id: ComponentId, update: unsafe fn(MutUntyped<'_>), f
         &mut registry.simulation
     };
     list.push(RegisteredMessage {
-        messages_component: id,
+        slot,
         previously_updated: false,
         update,
     });
@@ -82,11 +83,11 @@ fn push(world: &mut World, id: ComponentId, update: unsafe fn(MutUntyped<'_>), f
 /// be live. The registry itself is not among them.
 unsafe fn step(list: &mut [RegisteredMessage], world: UnsafeWorldCell<'_>, last_change_tick: Tick) {
     for entry in list {
-        // SAFETY: the caller grants access to the message resources.
-        if let Some(queue) = unsafe { world.get_resource_mut_by_id(entry.messages_component) } {
+        // SAFETY: the caller grants access to the message resources; `slot` is a `Messages<T>` slot (`Mutable`).
+        if let Some(queue) = unsafe { world.get_resource_mut_at_mutable(entry.slot) } {
             let changed = queue.has_changed_since(last_change_tick);
             if entry.previously_updated || changed {
-                // SAFETY: `update` was registered for the queue stored under `messages_component`.
+                // SAFETY: `update` was registered for the queue stored in `slot`.
                 unsafe { (entry.update)(queue) };
                 entry.previously_updated = changed || !entry.previously_updated;
             }
@@ -101,10 +102,10 @@ impl MessageRegistry {
     pub fn register_message<T: Message>(world: &mut World, frame: bool) {
         if !has_resource(world, TypeId::of::<Messages<T>>()) {
             let id = world.register_component::<Messages<T>>();
-            OwningPtr::make(Messages::<T>::default(), |ptr| {
+            let slot = OwningPtr::make(Messages::<T>::default(), |ptr| {
                 insert_resource_ptr(world, id, ptr)
             });
-            push(world, id, swap_buffers::<T>, frame);
+            push(world, slot, swap_buffers::<T>, frame);
         }
     }
 

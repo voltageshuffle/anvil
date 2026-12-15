@@ -8,7 +8,7 @@ mod label;
 mod message;
 mod resource;
 
-use crate::component::{DeriveComponent, StorageTy};
+use crate::component::DeriveComponent;
 use crate::label::derive_label;
 use proc_macro::TokenStream;
 use quote::{ToTokens, format_ident, quote};
@@ -235,10 +235,9 @@ pub fn derive_component(input: TokenStream) -> TokenStream {
         Err(e) => return e.into_compile_error().into(),
     };
     let anvil_ecs = ecs_path();
-    let impl_component =
-        match derive_component.impl_component(&mut ast, &anvil_ecs, StorageTy::Table) {
-            Ok(value) => value,
-            Err(err) => return err.into_compile_error().into(),
-        };
+    let impl_component = match derive_component.impl_component(&mut ast, &anvil_ecs) {
+        Ok(value) => value,
+        Err(err) => return err.into_compile_error().into(),
+    };
     TokenStream::from(impl_component)
 }

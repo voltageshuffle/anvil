@@ -1,13 +1,15 @@
 //! Invariant tests for the parts of the trimmed fork that replaced or rewrote upstream code: the entity allocator,
+//! storage under structural changes, change detection across tick wraparound, query filters and schedule ordering.
 
 #![allow(
     clippy::needless_range_loop,
     reason = "the model tests index several parallel tables by system / entity number"
 )]
 
-use crate::change_detection::{CHECK_TICK_THRESHOLD, MAX_CHANGE_AGE, Tick};
+use crate::change_detection::{CHECK_TICK_THRESHOLD, MAX_CHANGE_AGE, MutUntyped, Tick};
 use crate::component::{Mutable, StorageType};
 use crate::prelude::*;
+use crate::query::QueryFilter;
 use crate::schedule::{ScheduleConfigs, ScheduleLabel, SystemSet};
 use crate::system::ErasedSystem;
 use alloc::{collections::BTreeMap, format, sync::Arc, vec, vec::Vec};
@@ -378,12 +380,14 @@ fn storage_matches_a_model_under_random_structural_changes() {
 }
 
 #[derive(Component)]
+#[component(summary_tick)]
 struct A(u32);
 
 struct S(#[expect(dead_code, reason = "only its presence and ticks matter")] u32);
 
 impl Component for S {
     const STORAGE_TYPE: StorageType = StorageType::SparseSet;
+    const HAS_SUMMARY_TICK: bool = true;
     type Mutability = Mutable;
 }
 
@@ -481,6 +485,191 @@ fn change_detection_survives_tick_wraparound_and_the_check_pass() {
     world.spawn((A(1), S(1)));
     assert_eq!(added_a.iter(&world).count(), 1);
     assert_eq!(added_s.iter(&world).count(), 1);
+}
+
+// Summary-tick table skips (`QueryFilter::may_match`): each case writes a row tick the summary must cover,
+// so a skip that wrongly fires drops the row from the results.
+
+#[derive(Component)]
+#[component(summary_tick)]
+struct Ta(u32);
+
+#[derive(Component)]
+#[component(summary_tick)]
+struct Tb(u32);
+
+#[derive(Resource, Default)]
+struct Hits([Vec<Entity>; 4]);
+
+/// Records the query's entities in slot `N`, through `next` (the cursor), `count` (fold) and `is_empty`.
+fn hits<const N: usize, F: QueryFilter + 'static>(q: Query<Entity, F>, mut hits: ResMut<Hits>) {
+    let mut v: Vec<Entity> = Vec::new();
+    for e in q.iter() {
+        v.push(e);
+    }
+    assert_eq!(q.iter().count(), v.len(), "fold disagrees with next");
+    assert_eq!(q.is_empty(), v.is_empty(), "is_empty disagrees with next");
+    v.sort_unstable();
+    hits.0[N] = v;
+}
+
+fn hits_world<M>(systems: impl IntoScheduleConfigs<ErasedSystem, M>) -> (World, Schedule) {
+    let mut world = World::new();
+    world.init_resource::<Hits>();
+    let mut schedule = Schedule::new(Sched);
+    schedule.add_systems(systems);
+    (world, schedule)
+}
+
+fn run_hits(world: &mut World, schedule: &mut Schedule) -> [Vec<Entity>; 4] {
+    schedule.run(world);
+    world.resource::<Hits>().0.clone()
+}
+
+fn sorted<const K: usize>(mut v: [Entity; K]) -> Vec<Entity> {
+    v.sort_unstable();
+    v.to_vec()
+}
+
+#[test]
+fn changed_sees_rows_moved_into_an_older_table() {
+    // Slot 0 iterates tables (dense), slot 1 archetypes (`Without<S>` is sparse).
+    let (mut world, mut s) =
+        hits_world((hits::<0, Changed<Ta>>, hits::<1, (Changed<Ta>, Without<S>)>));
+    let stay = world.spawn(Ta(0)).id();
+    let mover = world.spawn((Ta(1), Tb(1))).id();
+    let r = run_hits(&mut world, &mut s);
+    assert_eq!(r[0], sorted([stay, mover]));
+    assert_eq!(r[1], r[0]);
+    assert!(run_hits(&mut world, &mut s)[0].is_empty());
+
+    // Removal: `mover` brings a tick newer than everything in {Ta}.
+    world.get_mut::<Ta>(mover).unwrap().0 = 2;
+    world.entity_mut(mover).remove::<Tb>();
+    let r = run_hits(&mut world, &mut s);
+    assert_eq!(r[0], [mover]);
+    assert_eq!(r[1], [mover]);
+    assert!(run_hits(&mut world, &mut s)[0].is_empty());
+
+    // Insertion: {Ta, Tb} still holds a row, so its summary is old when `stay` arrives.
+    let other = world.spawn((Ta(3), Tb(3))).id();
+    assert_eq!(run_hits(&mut world, &mut s)[0], [other]);
+    world.get_mut::<Ta>(stay).unwrap().0 = 4;
+    world.entity_mut(stay).insert(Tb(4));
+    let r = run_hits(&mut world, &mut s);
+    assert_eq!(r[0], [stay]);
+    assert_eq!(r[1], [stay]);
+    assert!(run_hits(&mut world, &mut s)[1].is_empty());
+}
+
+#[test]
+fn insert_over_an_existing_component_is_changed_not_added() {
+    let (mut world, mut s) = hits_world((hits::<0, Changed<Ta>>, hits::<1, Added<Ta>>));
+    let a = world.spawn(Ta(0)).id();
+    let b = world.spawn(Ta(1)).id();
+    let r = run_hits(&mut world, &mut s);
+    assert_eq!(r[0], sorted([a, b]));
+    assert_eq!(r[1], sorted([a, b]));
+    let r = run_hits(&mut world, &mut s);
+    assert!(r[0].is_empty() && r[1].is_empty());
+
+    world.entity_mut(a).insert(Ta(5));
+    let r = run_hits(&mut world, &mut s);
+    assert_eq!(r[0], [a]);
+    assert!(r[1].is_empty());
+
+    let c = world.spawn(Ta(2)).id();
+    let r = run_hits(&mut world, &mut s);
+    assert_eq!(r[0], [c]);
+    assert_eq!(r[1], [c]);
+
+    // A changed (not added) row keeps `Added` off; untyped `set_changed` raises the summary too.
+    let mut untyped: MutUntyped = world.get_mut::<Ta>(b).unwrap().into();
+    untyped.set_changed();
+    let r = run_hits(&mut world, &mut s);
+    assert_eq!(r[0], [b]);
+    assert!(r[1].is_empty());
+    let r = run_hits(&mut world, &mut s);
+    assert!(r[0].is_empty() && r[1].is_empty());
+}
+
+#[test]
+fn or_skips_a_table_only_when_every_applicable_arm_does() {
+    let (mut world, mut s) = hits_world((
+        hits::<0, Or<(Changed<Ta>, Changed<Tb>)>>,
+        hits::<1, (Changed<Ta>, Changed<Tb>)>,
+        hits::<2, Or<(Added<Tb>, Changed<Ta>)>>,
+    ));
+    let ab = world.spawn((Ta(0), Tb(0))).id();
+    let a = world.spawn(Ta(0)).id();
+    let b = world.spawn(Tb(0)).id();
+    run_hits(&mut world, &mut s);
+    let r = run_hits(&mut world, &mut s);
+    assert!(r.iter().all(Vec::is_empty));
+
+    world.get_mut::<Tb>(ab).unwrap().0 = 1;
+    let r = run_hits(&mut world, &mut s);
+    assert_eq!(r[0], [ab]);
+    assert!(r[1].is_empty(), "a tuple needs every element");
+    assert!(r[2].is_empty(), "a changed row is not added");
+
+    // {Tb} has no `Ta` column: the `Changed<Ta>` arm does not apply and must not block it.
+    world.get_mut::<Tb>(b).unwrap().0 = 1;
+    let r = run_hits(&mut world, &mut s);
+    assert_eq!(r[0], [b]);
+    assert!(r[2].is_empty());
+
+    world.get_mut::<Ta>(a).unwrap().0 = 1;
+    let r = run_hits(&mut world, &mut s);
+    assert_eq!(r[0], [a]);
+    assert!(r[1].is_empty());
+    assert_eq!(r[2], [a]);
+
+    world.get_mut::<Ta>(ab).unwrap().0 = 2;
+    world.get_mut::<Tb>(ab).unwrap().0 = 2;
+    let r = run_hits(&mut world, &mut s);
+    assert_eq!(r[0], [ab]);
+    assert_eq!(r[1], [ab]);
+    assert_eq!(r[2], [ab]);
+
+    let new_b = world.spawn(Tb(9)).id();
+    let r = run_hits(&mut world, &mut s);
+    assert_eq!(r[0], [new_b]);
+    assert_eq!(r[2], [new_b]);
+    let r = run_hits(&mut world, &mut s);
+    assert!(r.iter().all(Vec::is_empty));
+}
+
+#[test]
+fn sparse_set_summary_covers_every_archetype() {
+    let (mut world, mut s) = hits_world((hits::<0, Changed<S>>, hits::<1, Added<S>>));
+    let lone = world.spawn(S(0)).id();
+    let with_ta = world.spawn((Ta(0), S(0))).id();
+    let r = run_hits(&mut world, &mut s);
+    assert_eq!(r[0], sorted([lone, with_ta]));
+    let r = run_hits(&mut world, &mut s);
+    assert!(r[0].is_empty() && r[1].is_empty());
+
+    world.get_mut::<S>(with_ta).unwrap();
+    assert!(
+        run_hits(&mut world, &mut s)[0].is_empty(),
+        "a plain `get_mut` writes no tick"
+    );
+    world.get_mut::<S>(with_ta).unwrap().set_changed();
+    let r = run_hits(&mut world, &mut s);
+    assert_eq!(r[0], [with_ta]);
+    assert!(r[1].is_empty());
+
+    world.entity_mut(lone).insert(S(1));
+    let r = run_hits(&mut world, &mut s);
+    assert_eq!(r[0], [lone]);
+    assert!(r[1].is_empty());
+
+    let late = world.spawn((Ta(1), S(2))).id();
+    let r = run_hits(&mut world, &mut s);
+    assert_eq!(r[0], [late]);
+    assert_eq!(r[1], [late]);
+    assert!(run_hits(&mut world, &mut s)[0].is_empty());
 }
 
 /// Sets numbered at run time: the number is the variant of the set type's id.

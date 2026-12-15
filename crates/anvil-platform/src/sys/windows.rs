@@ -13,7 +13,6 @@ pub type DWORD = u32;
 
 pub const INFINITE: DWORD = 0xFFFF_FFFF;
 pub const WAIT_OBJECT_0: DWORD = 0;
-pub const FLS_OUT_OF_INDEXES: DWORD = 0xFFFF_FFFF;
 pub const ALL_PROCESSOR_GROUPS: u16 = 0xFFFF;
 pub const STACK_SIZE_PARAM_IS_A_RESERVATION: DWORD = 0x0001_0000;
 pub const CREATE_WAITABLE_TIMER_HIGH_RESOLUTION: DWORD = 0x0000_0002;
@@ -170,7 +169,6 @@ pub struct WIN32_FILE_ATTRIBUTE_DATA {
 }
 
 pub type ThreadStart = unsafe extern "system" fn(*mut c_void) -> DWORD;
-pub type FlsCallback = unsafe extern "system" fn(*const c_void);
 pub type CtrlHandler = unsafe extern "system" fn(DWORD) -> BOOL;
 
 #[link(name = "kernel32")]
@@ -207,9 +205,6 @@ unsafe extern "system" {
     pub fn GetCurrentThread() -> HANDLE;
     pub fn SetThreadPriority(thread: HANDLE, priority: i32) -> BOOL;
     pub fn SwitchToThread() -> BOOL;
-    pub fn FlsAlloc(callback: Option<FlsCallback>) -> DWORD;
-    pub fn FlsGetValue(index: DWORD) -> *mut c_void;
-    pub fn FlsSetValue(index: DWORD, value: *const c_void) -> BOOL;
     pub fn LoadLibraryW(name: *const u16) -> *mut c_void;
     pub fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
     pub fn FreeLibrary(module: *mut c_void) -> BOOL;

@@ -163,11 +163,7 @@ impl<K: Eq + Hash, V: Clone + Eq + Hash> DagGroups<K, V> {
 }
 
 impl<K: GraphNodeId, V: GraphNodeId> DagGroups<K, V> {
-    pub fn flatten<N>(
-        &self,
-        dag: Dag<N>,
-        mut collapse_group: impl FnMut(K, &IndexSet<V, FixedHasher>, &Dag<N>, &mut Vec<(N, N)>),
-    ) -> Dag<V>
+    pub fn flatten<N>(&self, dag: Dag<N>) -> Dag<V>
     where
         N: GraphNodeId + TryInto<V, Error = K> + From<K> + From<V>,
     {
@@ -175,8 +171,6 @@ impl<K: GraphNodeId, V: GraphNodeId> DagGroups<K, V> {
         let mut temp = Vec::new();
 
         for (&key, values) in self.iter() {
-            collapse_group(key, values, &flattening, &mut temp);
-
             if values.is_empty() {
                 for a in flattening.neighbors_directed(N::from(key), Incoming) {
                     for b in flattening.neighbors_directed(N::from(key), Outgoing) {

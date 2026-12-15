@@ -38,7 +38,7 @@ use crate::visibility::VisibilitySystems;
 
 pub mod prelude {
     pub use crate::assets::{Asset, AssetApp, AssetEvent, AssetId, Assets, Handle, WeakHandle};
-    pub use crate::camera::{Camera, Projection};
+    pub use crate::camera::{Camera, Projection, ScreenProjection};
     pub use crate::image::Image;
     pub use crate::light::{DirectionalLight, PointLight};
     pub use crate::mesh::{Mesh, Mesh3d};

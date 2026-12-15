@@ -248,10 +248,13 @@ impl BusState {
         while i < voices.len() {
             let v = &mut voices[i];
             let c = v.id.ctl();
-            if !c.done.load(Ordering::Relaxed) && !v.mix(out) {
+            // Only the mixer writes `done` of a voice it holds.
+            let mut done = c.done.load(Ordering::Relaxed);
+            if !done && !v.mix(out) {
                 c.done.store(true, Ordering::Relaxed);
+                done = true;
             }
-            if c.done.load(Ordering::Relaxed) && grave.has_room() {
+            if done && grave.has_room() {
                 let pushed = grave.push(voices.swap_remove(i)).is_ok();
                 debug_assert!(pushed);
             } else {
@@ -474,7 +477,7 @@ impl BusVoice {
                 ramp,
             ),
             Src::Stream(s) => s.mix(self.step, self.looped, out, ramp),
-            Src::Queued(q) => q.mix(self.step, out, ramp).0,
+            Src::Queued(q) => q.mix(self.step, out, ramp),
         }
     }
 }
@@ -546,9 +549,8 @@ impl QueuedSrc {
 
     /// Mixes one block. The producer's end flag is read (Acquire) before the queue so that everything pushed before
     /// it is in the queue. Frames the queue cannot give yet stall the voice (silence for the rest of
-    /// the block, the position held); frames are never skipped. Returns whether the voice goes on and the source
-    /// frames passed (consumed).
-    fn mix(&mut self, step: f64, out: &mut [f32], ramp: Ramp) -> (bool, usize) {
+    /// the block, the position held); frames are never skipped. Returns whether the voice goes on.
+    fn mix(&mut self, step: f64, out: &mut [f32], ramp: Ramp) -> bool {
         let closed = self.rx.closed();
         let n = out.len() / 2;
 
@@ -603,7 +605,7 @@ impl QueuedSrc {
             self.pos -= passed as f64;
         }
         self.rx.pulled(passed);
-        (alive, passed)
+        alive
     }
 }
 

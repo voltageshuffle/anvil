@@ -4,12 +4,18 @@
 //! ([`RenderTarget::Image`], offscreen views) and is active or not; `order` sorts the image
 //! views. Only the window camera keeps screen-space data here: [`ScenePlugin`](crate::ScenePlugin) mirrors the
 //! window's size and scale into it and refreshes its aspect, `clip_from_view` and [`Frustum`] on change, which
-//! is what `world_to_viewport` / `viewport_to_world` use. An image camera's aspect is its owner's to set (the
-//! gfx layer derives the matrices from the target's size); its [`Frustum`] still follows transform and
-//! projection.
+//! is what [`ScreenProjection`] uses. An image camera's aspect is its owner's to set (the gfx layer derives the
+//! matrices from the target's size); its [`Frustum`] still follows transform and projection.
+//!
+//! Screen-space queries go through a [`ScreenProjection`], a `Copy` value a system builds once per run with
+//! [`Camera::screen_projection`] (both inverses happen there), so each query is one matrix product. It is not
+//! stored on the camera: it is derived from the camera's [`GlobalTransform`], which may change after any read.
+//! `world_to_ndc` multiplies by the folded `clip_from_view * view_from_world`, so it rounds like the frustum's
+//! matrix, not like the two products applied in turn; rays keep the two steps (`view_from_clip`, then the
+//! camera's affine).
 
 use crate::color::Color;
-use crate::math::{Dir3, Mat4, Ray3d, UVec2, Vec2, Vec3, ViewFrustum};
+use crate::math::{Affine3A, Dir3, Mat4, Ray3d, UVec2, Vec2, Vec3, ViewFrustum};
 use anvil_ecs::prelude::*;
 use anvil_platform::math::Precise as _;
 
@@ -65,31 +71,47 @@ impl Camera {
             .map(|size| size.as_vec2() / self.target_scale)
     }
 
+    /// The world ↔ screen mapping of this camera at `camera_transform`: one affine and one 4×4 inverse, so build
+    /// it once per system run, outside any per-entity loop.
+    #[inline]
+    pub fn screen_projection(&self, camera_transform: &GlobalTransform) -> ScreenProjection {
+        let world_from_view = camera_transform.affine();
+        ScreenProjection {
+            clip_from_world: self.clip_from_view * world_from_view.inverse(),
+            view_from_clip: self.clip_from_view.inverse(),
+            world_from_view,
+            size: self.logical_target_size(),
+        }
+    }
+}
+
+/// A camera's world ↔ screen mapping at one transform, from [`Camera::screen_projection`]. An image camera's (zero
+/// `clip_from_view`) maps every point to `None` / [`ViewportConversionError::NoTargetSize`].
+#[derive(Clone, Copy, Debug)]
+pub struct ScreenProjection {
+    /// `clip_from_view * view_from_world`.
+    clip_from_world: Mat4,
+    /// `clip_from_view.inverse()`; NaN while `clip_from_view` is zero (then `size` is `None`).
+    view_from_clip: Mat4,
+    world_from_view: Affine3A,
+    /// The logical target size; `None` until the window's size is known.
+    size: Option<Vec2>,
+}
+
+impl ScreenProjection {
     /// The NDC position of a world point; `None` when the maths is degenerate.
-    pub fn world_to_ndc(
-        &self,
-        camera_transform: &GlobalTransform,
-        world_point: Vec3,
-    ) -> Option<Vec3> {
-        let view_point = camera_transform
-            .affine()
-            .inverse()
-            .transform_point3(world_point);
-        let ndc = self.clip_from_view.project_point3(view_point);
+    #[inline]
+    pub fn world_to_ndc(&self, world_point: Vec3) -> Option<Vec3> {
+        let ndc = self.clip_from_world.project_point3(world_point);
         (!ndc.is_nan()).then_some(ndc)
     }
 
     /// Logical window position (origin top-left) of a world point inside the depth range.
-    pub fn world_to_viewport(
-        &self,
-        camera_transform: &GlobalTransform,
-        world_position: Vec3,
-    ) -> Result<Vec2, ViewportConversionError> {
-        let size = self
-            .logical_target_size()
-            .ok_or(ViewportConversionError::NoTargetSize)?;
+    #[inline]
+    pub fn world_to_viewport(&self, world_position: Vec3) -> Result<Vec2, ViewportConversionError> {
+        let size = self.size.ok_or(ViewportConversionError::NoTargetSize)?;
         let mut ndc = self
-            .world_to_ndc(camera_transform, world_position)
+            .world_to_ndc(world_position)
             .ok_or(ViewportConversionError::OutOfView)?;
         if !(0.0..=1.0).contains(&ndc.z) {
             return Err(ViewportConversionError::OutOfView);
@@ -99,26 +121,22 @@ impl Camera {
     }
 
     /// The world ray under a logical window position (origin top-left).
+    #[inline]
     pub fn viewport_to_world(
         &self,
-        camera_transform: &GlobalTransform,
         viewport_position: Vec2,
     ) -> Result<Ray3d, ViewportConversionError> {
-        let size = self
-            .logical_target_size()
-            .ok_or(ViewportConversionError::NoTargetSize)?;
+        let size = self.size.ok_or(ViewportConversionError::NoTargetSize)?;
         let mut ndc = viewport_position / size * 2.0 - Vec2::ONE;
         ndc.y = -ndc.y;
         // Reverse Z: depth 1 is the near plane; 0 is NaN, so the far point sits at epsilon.
-        let view_from_clip = self.clip_from_view.inverse();
-        let near = view_from_clip.project_point3(ndc.extend(1.0));
-        let far = view_from_clip.project_point3(ndc.extend(f32::EPSILON));
-        let world_from_view = camera_transform.affine();
-        let direction = Dir3::new(world_from_view.transform_vector3(far - near))
+        let near = self.view_from_clip.project_point3(ndc.extend(1.0));
+        let far = self.view_from_clip.project_point3(ndc.extend(f32::EPSILON));
+        let direction = Dir3::new(self.world_from_view.transform_vector3(far - near))
             .ok()
             .ok_or(ViewportConversionError::OutOfView)?;
         Ok(Ray3d {
-            origin: world_from_view.transform_point3(near),
+            origin: self.world_from_view.transform_point3(near),
             direction,
         })
     }

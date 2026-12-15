@@ -254,7 +254,7 @@ impl Float for f32 {
     }
 }
 
-/// The correctly rounded `f32` transcendentals: today's 0.50-0.52 ulp kernels, which handle NaN, infinities, zeros,
+/// The correctly rounded `f32` transcendentals: 0.50-0.52 ulp kernels, which handle NaN, infinities, zeros,
 /// negative bases, subnormals and huge arguments like std. Slower than the [`Float`] methods (they evaluate in
 /// `f64`, so about half the lanes in a loop); use them where the domain or the error bound of the default kernels
 /// (see the module docs) does not hold. Implemented for `f32` only.

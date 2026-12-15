@@ -241,35 +241,8 @@ impl<'a, T: Component<Mutability = Mutable>> EntityEntryCommands<'a, T> {
 }
 
 impl<'a, T: Component> EntityEntryCommands<'a, T> {
-    pub fn reborrow(&mut self) -> EntityEntryCommands<'_, T> {
-        EntityEntryCommands {
-            entity_commands: self.entity_commands.reborrow(),
-            marker: PhantomData,
-        }
-    }
-
     pub fn or_insert(&mut self, default: T) -> &mut Self {
         self.entity_commands.insert_if_new(default);
         self
-    }
-
-    pub fn or_insert_with<F>(&mut self, default: F) -> &mut Self
-    where
-        F: FnOnce() -> T + Send + 'static,
-    {
-        self.entity_commands
-            .queue(entity_command::insert_with(default, InsertMode::Keep));
-        self
-    }
-
-    pub fn or_default(&mut self) -> &mut Self
-    where
-        T: Default,
-    {
-        self.or_insert_with(T::default)
-    }
-
-    pub fn entity(&mut self) -> EntityCommands<'_> {
-        self.entity_commands.reborrow()
     }
 }

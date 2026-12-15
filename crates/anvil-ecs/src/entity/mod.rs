@@ -248,10 +248,6 @@ impl Entities {
         Self { meta: Vec::new() }
     }
 
-    pub fn clear(&mut self) {
-        self.meta.clear();
-    }
-
     // ANVIL-PATCH: preserve generations and the allocator's free list across world reuse.
     pub(crate) fn clear_spawned(&mut self, allocator: &mut EntityAllocator) {
         for (index, meta) in self.meta.iter_mut().enumerate() {

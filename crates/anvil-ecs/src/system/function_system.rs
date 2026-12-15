@@ -246,7 +246,7 @@ where
         check_system_change_tick(
             &mut self.system_meta.last_run,
             check,
-            self.system_meta.name.clone(),
+            &self.system_meta.name,
         );
     }
 

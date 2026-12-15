@@ -56,11 +56,11 @@ macro_rules! flag_set {
 }
 
 flag_set! {
-    /// What a buffer may be used for. `MAP_READ` buffers are host-visible (readback, see [`super::Buffer::mapped`]);
-    /// every other buffer is device-local, written through the upload path and read by shaders through its device
-    /// address (every buffer has `SHADER_DEVICE_ADDRESS`). `STORAGE` marks a buffer shaders write through its
-    /// address (compute); `INDIRECT` one that holds draw or dispatch arguments. `COPY_DST` also allows
-    /// [`super::CommandEncoder::fill_buffer`].
+    /// What a buffer may be used for. `MAP_READ` buffers are host-visible (readback, see
+    /// [`super::Device::buffer_mapped`]); every other buffer is device-local, written through the upload path and read
+    /// by shaders through its device address (every buffer has `SHADER_DEVICE_ADDRESS`). `STORAGE` marks a buffer
+    /// shaders write through its address (compute); `INDIRECT` one that holds indirect draw arguments. `COPY_DST`
+    /// also allows [`super::CommandEncoder::fill_buffer`].
     BufferUsages(u32) {
         COPY_SRC = 1;
         COPY_DST = 2;
@@ -83,7 +83,7 @@ flag_set! {
         COMPUTE_WRITE = 2;
         /// A compute shader reads the buffer through its address.
         COMPUTE_READ = 4;
-        /// Draw or dispatch arguments (and the count of an indirect-count draw).
+        /// Indirect draw arguments.
         INDIRECT_READ = 8;
         /// A vertex or fragment shader reads the buffer through its address.
         SHADER_READ = 16;
@@ -222,7 +222,6 @@ pub struct ColorTargetState {
 pub struct DepthBiasState {
     pub constant: i32,
     pub slope_scale: f32,
-    pub clamp: f32,
 }
 
 #[derive(Clone, Copy, PartialEq)]

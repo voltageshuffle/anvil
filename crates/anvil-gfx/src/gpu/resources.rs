@@ -247,10 +247,6 @@ impl Device {
         self.0.bury(Dead::Pipeline(pipeline));
     }
 
-    pub fn destroy_compute_pipeline(&self, pipeline: ComputePipeline) {
-        self.0.bury(Dead::Pipeline(RenderPipeline(pipeline.0)));
-    }
-
     pub fn buffer_size(&self, buffer: Buffer) -> BufferAddress {
         self.0.buffers.cold(buffer.0).size
     }

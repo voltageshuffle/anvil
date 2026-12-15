@@ -284,12 +284,6 @@ impl AccessConflicts {
     }
 }
 
-impl From<Vec<ComponentId>> for AccessConflicts {
-    fn from(value: Vec<ComponentId>) -> Self {
-        Self::Individual(value.into_iter().collect())
-    }
-}
-
 impl FilteredAccess {
     pub fn matches_everything() -> Self {
         Self {
@@ -346,7 +340,7 @@ impl FilteredAccess {
     }
 
     pub fn append_or(&mut self, other: &FilteredAccess) {
-        self.filter_sets.append(&mut other.filter_sets.clone());
+        self.filter_sets.extend_from_slice(&other.filter_sets);
     }
 
     pub fn extend_access(&mut self, other: &FilteredAccess) {

@@ -430,7 +430,7 @@ impl OggReader {
             // A damaged packet ends the stream, like the end of the file.
             read_audio_packet(ident, setup, bytes, &mut self.window, out).ok()?;
             let channels = ident.audio_channels as usize;
-            let mut frames = out.len() / channels;
+            let frames = out.len() / channels;
             if frames == 0 && !eos {
                 // Only primed the overlap: no position yet.
                 return Some(());
@@ -442,9 +442,7 @@ impl OggReader {
                 if start < 0 {
                     let cut = (start.unsigned_abs() as usize).min(frames);
                     out.drain(..cut * channels);
-                    frames -= cut;
                 }
-                let _ = frames;
                 self.pcm_end = Some(granule);
             } else {
                 let pos = self.pcm_end.unwrap_or(0);

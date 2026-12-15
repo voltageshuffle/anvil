@@ -2,7 +2,7 @@
 
 use crate::{
     bundle::{Bundle, InsertMode},
-    component::{Component, ComponentId},
+    component::ComponentId,
     entity::{Entity, EntityNotSpawnedError},
     system::Command,
     world::{EntityWorldMut, World},
@@ -76,19 +76,6 @@ pub unsafe fn insert_by_id<T: Send + 'static>(
         OwningPtr::make(value, |ptr| unsafe {
             entity.insert_by_id_with_mode(component_id, ptr, mode);
         });
-    }
-}
-
-pub fn insert_with<T: Component, F>(component_fn: F, mode: InsertMode) -> impl EntityCommand
-where
-    F: FnOnce() -> T + Send + 'static,
-{
-    move |mut entity: EntityWorldMut| {
-        if !(mode == InsertMode::Keep && entity.contains::<T>()) {
-            let bundle = component_fn();
-            move_as_ptr!(bundle);
-            entity.insert_with_mode(bundle, mode);
-        }
     }
 }
 

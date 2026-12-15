@@ -97,9 +97,7 @@ impl NonSendData {
             // SAFETY: The caller ensures that the provided value is valid for the underlying type and.
             unsafe { self.data.replace_unchecked(Self::ROW, value) };
         } else {
-            {
-                self.origin_thread_id = Some(anvil_platform::thread::current_id());
-            }
+            self.origin_thread_id = Some(anvil_platform::thread::current_id());
             // SAFETY: There is only one element, and it's always allocated.
             unsafe { self.data.initialize_unchecked(Self::ROW, value) };
             *self.added_ticks.deref_mut() = change_tick;

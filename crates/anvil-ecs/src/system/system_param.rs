@@ -25,7 +25,7 @@ use core::{
 
 use variadics_please::{all_tuples, all_tuples_enumerated};
 
-/// A parameter that can be used in a [`System`](super::System); derivable with [`derive@super::SystemParam`] when
+/// A parameter that can be used in a [`System`](super::System); derivable with [`derive@super::SystemParam`].
 /// # Safety
 ///
 /// The implementor must ensure the following is true.
@@ -823,16 +823,12 @@ unsafe fn fetch_res_mut<'w, T: Resource<Mutability = Mutable>>(
     world: UnsafeWorldCell<'w>,
     change_tick: Tick,
 ) -> Option<ResMut<'w, T>> {
-    let value = world.get_resource_mut_at_mutable(state.index)?;
+    world.assert_allows_mutable_access();
+    // Resource tick cells carry no summary tick, so the ticks match a fresh `ComponentTicksMut` with `None`.
+    let (ptr, ticks) = world.get_resource_at(state.index)?;
     Some(ResMut {
-        value: value.value.deref_mut::<T>(),
-        ticks: ComponentTicksMut {
-            added: value.ticks.added,
-            changed: value.ticks.changed,
-            last_run: system_meta.last_run,
-            this_run: change_tick,
-            summary_tick: None,
-        },
+        value: ptr.assert_unique().deref_mut(),
+        ticks: ComponentTicksMut::from_tick_cells(ticks, system_meta.last_run, change_tick),
     })
 }
 

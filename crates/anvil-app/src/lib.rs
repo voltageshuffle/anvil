@@ -8,7 +8,6 @@
 //!
 //! A single component goes onto an entity with [`EntityPut`] (`put` / `try_put` / `try_strip`), not `insert::<C>`: the ECS
 //! instantiates the whole archetype move for every bundle type.
-// System parameters are long by nature.
 #![no_std]
 extern crate alloc;
 #[cfg(test)]

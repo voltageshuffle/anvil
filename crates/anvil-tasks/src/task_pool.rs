@@ -8,7 +8,9 @@ use anvil_platform::{
     thread::{self, MAX_THREADS},
 };
 use core::{
+    mem::MaybeUninit,
     ops::Deref,
+    ptr,
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -95,10 +97,8 @@ impl TaskPool {
         }));
         for i in 0..num_threads {
             let parker: &'static Parker = Box::leak(Box::new(Parker::new()));
-            thread::spawn_sized(&format!("TaskPool ({i})"), thread::STACK_SIZE, move || {
-                shared.work(parker)
-            })
-            .expect("Failed to spawn thread.");
+            thread::spawn(&format!("TaskPool ({i})"), move || shared.work(parker))
+                .expect("Failed to spawn thread.");
         }
         Self {
             shared,
@@ -137,10 +137,17 @@ impl TaskPool {
         }
         let jobs = len.div_ceil(chunk);
         debug_assert!(jobs <= MAX_THREADS);
-        let mut slots = [const { UnitSlot::new() }; MAX_THREADS];
+        // Only the `jobs` slots in use are initialised, not all `MAX_THREADS`.
+        let mut storage = [const { MaybeUninit::<UnitSlot>::uninit() }; MAX_THREADS];
+        let storage = &mut storage[..jobs];
+        for slot in storage.iter_mut() {
+            slot.write(UnitSlot::new());
+        }
+        // SAFETY: every element of `storage` was initialised above; `UnitSlot` has no drop glue.
+        let slots = unsafe { &mut *(ptr::from_mut(storage) as *mut [UnitSlot]) };
         let base = Base(items.as_mut_ptr());
         self.run_unit(
-            &mut slots[..jobs],
+            slots,
             true,
             |scope| {
                 for job in 0..jobs as u32 {

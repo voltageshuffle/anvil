@@ -11,6 +11,7 @@ use anvil_ecs::component::Component;
 /// An axis-aligned box in an entity's local space: the culling volume of a mesh (derived by
 /// [`crate::ScenePlugin`] from its positions unless the entity carries its own).
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
+#[component(summary_tick)]
 pub struct Aabb {
     pub center: Vec3A,
     pub half_extents: Vec3A,
