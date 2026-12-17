@@ -10,7 +10,7 @@
 //! layer 0. [`NoFrustumCulling`] / [`NoAutoAabb`] keep `calculate_bounds` away from an entity whose box the
 //! game manages (or that must never be culled).
 
-use alloc::vec::Vec;
+use anvil_platform::vec::Vec;
 
 use anvil_ecs::batching::BatchingStrategy;
 use anvil_ecs::prelude::*;
@@ -23,17 +23,21 @@ use crate::transform::GlobalTransform;
 
 /// The system sets of the visibility pass in `PostUpdate`, in this order: `UpdateFrusta`,
 /// `CalculateBounds`, `VisibilityPropagate` (all after transform propagation), then `CheckVisibility`.
-#[derive(SystemSet, Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Eq, Hash, PartialEq)]
 pub enum VisibilitySystems {
     UpdateFrusta,
     CalculateBounds,
     VisibilityPropagate,
     CheckVisibility,
 }
+anvil_ecs::system_sets!(VisibilitySystems {
+    UpdateFrusta,
+    CalculateBounds,
+    VisibilityPropagate,
+    CheckVisibility
+});
 
-#[derive(Component, Clone, Copy, Debug, Default, Eq, PartialEq)]
-#[require(InheritedVisibility)]
-#[component(summary_tick)]
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
 pub enum Visibility {
     /// Visible when the parent is (a root is visible).
     #[default]
@@ -41,11 +45,24 @@ pub enum Visibility {
     Hidden,
     Visible,
 }
+impl anvil_ecs::component::Component for Visibility {
+    const HAS_SUMMARY_TICK: bool = true;
+    fn register_required_components(
+        _requiree: anvil_ecs::component::ComponentId,
+        r: &mut anvil_ecs::component::RequiredComponentsRegistrator,
+    ) {
+        r.register_required::<InheritedVisibility>(
+            <InheritedVisibility as ::core::default::Default>::default,
+        );
+    }
+}
 
 /// [`Visibility`] resolved through the hierarchy; read it, never write it.
-#[derive(Component, Clone, Copy, Debug, Default, Eq, PartialEq)]
-#[component(summary_tick)]
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
 pub struct InheritedVisibility(bool);
+impl anvil_ecs::component::Component for InheritedVisibility {
+    const HAS_SUMMARY_TICK: bool = true;
+}
 
 impl InheritedVisibility {
     pub fn get(self) -> bool {
@@ -55,8 +72,9 @@ impl InheritedVisibility {
 
 /// Whether an active camera's frustum and layers reached the entity at the last [`VisibilitySystems::CheckVisibility`].
 /// Not required by anything: add it to the entities that want it.
-#[derive(Component, Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
 pub struct ViewVisibility(bool);
+anvil_ecs::components!(ViewVisibility);
 
 impl ViewVisibility {
     pub fn get(self) -> bool {
@@ -65,18 +83,23 @@ impl ViewVisibility {
 }
 
 /// The entity is never culled and gets no automatic [`Aabb`].
-#[derive(Component, Clone, Copy, Debug, Default)]
-#[component(summary_tick)]
+#[derive(Clone, Copy, Default)]
 pub struct NoFrustumCulling;
+impl anvil_ecs::component::Component for NoFrustumCulling {
+    const HAS_SUMMARY_TICK: bool = true;
+}
 
 /// The entity's [`Aabb`] is the game's own: `calculate_bounds` neither adds nor refreshes it.
-#[derive(Component, Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Default)]
 pub struct NoAutoAabb;
+anvil_ecs::components!(NoAutoAabb);
 
 /// A 32-bit layer mask (module doc).
-#[derive(Component, Clone, Copy, Debug, Eq, PartialEq)]
-#[component(summary_tick)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub struct RenderLayers(u32);
+impl anvil_ecs::component::Component for RenderLayers {
+    const HAS_SUMMARY_TICK: bool = true;
+}
 
 impl Default for RenderLayers {
     fn default() -> Self {
@@ -86,7 +109,7 @@ impl Default for RenderLayers {
 
 impl RenderLayers {
     pub const fn layer(layer: usize) -> Self {
-        assert!(layer < 32, "render layer out of range");
+        assert!(layer < 32);
         Self(1 << layer)
     }
 
@@ -104,11 +127,11 @@ impl RenderLayers {
 }
 
 /// Marks a box [`calculate_bounds`] derived from the mesh asset (and so keeps current); an authored box lacks it.
-#[derive(Component)]
 pub(crate) struct AutoAabb;
+anvil_ecs::components!(AutoAabb);
 
 /// Adds the [`Aabb`] of every mesh entity that has none, and refreshes it when the entity's mesh handle changes
-/// or its mesh asset was edited ([`Assets::get_mut`]; a skinned entity keeps its own box: see [`crate::skin`]).
+/// or its mesh asset was edited ([`Assets::get_mut`](crate::assets::Assets::get_mut); a skinned entity keeps its own box: see [`crate::skin`]).
 /// Boxes come from the [`MeshAabbs`] cache, one computation per asset revision.
 pub(crate) fn calculate_bounds(
     mut commands: Commands,

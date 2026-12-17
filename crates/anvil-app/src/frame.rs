@@ -3,8 +3,9 @@
 use anvil_appcore::{App, Last, Plugin};
 use anvil_ecs::prelude::*;
 
-#[derive(Resource, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub struct FrameCount(pub u32);
+anvil_ecs::resources!(FrameCount);
 
 pub struct FrameCountPlugin;
 

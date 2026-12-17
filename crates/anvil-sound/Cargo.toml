@@ -7,11 +7,14 @@ edition = "2024"
 description = "The engine's sound core: output devices, voice queue, WAV / Ogg Vorbis decoding and the mixer"
 license = "MIT"
 
+[lib]
+doctest = false
+
 [features]
 # WAV files (RIFF PCM / float): header parsing and decoding.
 wav = []
 # Ogg Vorbis files.
-vorbis = ["dep:lewton", "dep:ogg_nrp"]
+vorbis = ["dep:anvil-codec"]
 # Output backends (system libraries opened at run time).
 pipewire = []
 alsa = []
@@ -19,7 +22,5 @@ wasapi = []
 
 [dependencies]
 anvil-platform = { path = "../anvil-platform" }
-# Ogg Vorbis decoding (`decode`); WAVs are read by `wav`.
-lewton = { workspace = true, optional = true }
-# Ogg container (`decode`).
-ogg_nrp = { workspace = true, optional = true }
+# Ogg demuxing and Vorbis decoding (`decode`); WAVs are read by `wav`.
+anvil-codec = { path = "../anvil-codec", optional = true }

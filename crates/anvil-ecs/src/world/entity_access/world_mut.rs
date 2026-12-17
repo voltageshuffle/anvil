@@ -25,11 +25,7 @@ impl<'w> EntityWorldMut<'w> {
     #[inline(never)]
     #[cold]
     fn panic_despawned(&self) -> ! {
-        panic!(
-            "Entity {} {}",
-            self.entity,
-            self.world.entities().get_spawned(self.entity).unwrap_err()
-        );
+        panic!();
     }
 
     #[inline(always)]
@@ -86,7 +82,7 @@ impl<'w> EntityWorldMut<'w> {
         entity: Entity,
         location: Option<EntityLocation>,
     ) -> Self {
-        debug_assert_eq!(world.entities().get_spawned(entity).ok(), location);
+        debug_assert!(world.entities().get_spawned(entity).ok() == location);
 
         EntityWorldMut {
             world,
@@ -400,7 +396,7 @@ impl<'w> EntityWorldMut<'w> {
                 .world
                 .entities
                 .update_existing_location(self.entity.index(), None);
-            debug_assert_eq!(was_at, Some(location));
+            debug_assert!(was_at == Some(location));
         }
 
         let table_row;
@@ -409,7 +405,12 @@ impl<'w> EntityWorldMut<'w> {
             let archetype = &mut self.world.archetypes[location.archetype_id];
             let remove_result = archetype.swap_remove(location.archetype_row);
             if let Some(swapped_entity) = remove_result.swapped_entity {
-                let swapped_location = self.world.entities.get_spawned(swapped_entity).unwrap();
+                let swapped_location = self
+                    .world
+                    .entities
+                    .get_spawned(swapped_entity)
+                    .ok()
+                    .unwrap();
                 // SAFETY: swapped_entity is valid and the swapped entity's components are
                 // moved to the new location immediately after.
                 unsafe {
@@ -442,7 +443,13 @@ impl<'w> EntityWorldMut<'w> {
         };
 
         if let Some(moved_entity) = moved_entity {
-            let moved_location = self.world.entities.get_spawned(moved_entity).unwrap();
+            // SAFETY: the swap-removed row belonged to a spawned entity.
+            let moved_location = unsafe {
+                self.world
+                    .entities
+                    .get_spawned(moved_entity)
+                    .unwrap_unchecked()
+            };
             // SAFETY: `moved_entity` is valid and the provided `EntityLocation` accurately reflects
             //         the current location of the entity and its component data.
             unsafe {

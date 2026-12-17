@@ -1,12 +1,12 @@
 //! The entity allocator: a free list of reusable [`Entity`] values and a cursor for fresh indices.
 
+use crate::inline_stack::InlineStack;
+use crate::nonmax::NonMaxU32;
 use anvil_base::{
     prelude::{Box, Vec},
     sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering},
 };
-use arrayvec::ArrayVec;
 use core::mem::ManuallyDrop;
-use nonmax::NonMaxU32;
 
 use super::{Entity, EntityIndex};
 
@@ -220,11 +220,6 @@ impl FreeList {
         }
     }
 
-    #[inline]
-    fn num_free(&self) -> u32 {
-        self.len.length()
-    }
-
     /// Appends `entities` to the free list.
     /// # Safety
     ///
@@ -257,15 +252,10 @@ struct FreshAllocator {
 }
 
 impl FreshAllocator {
-    #[inline]
-    fn total_entity_indices(&self) -> u32 {
-        self.next_entity_index.load(Ordering::Relaxed)
-    }
-
     #[cold]
     #[inline]
     fn on_overflow() -> ! {
-        panic!("too many entities")
+        panic!()
     }
 
     #[inline]
@@ -282,7 +272,7 @@ impl FreshAllocator {
 pub(crate) struct Allocator {
     free: FreeList,
     fresh: FreshAllocator,
-    local_free: Box<ArrayVec<Entity, 128>>,
+    local_free: Box<InlineStack<Entity, 128>>,
 }
 
 impl Default for Allocator {
@@ -298,7 +288,7 @@ impl Allocator {
             fresh: FreshAllocator {
                 next_entity_index: AtomicU32::new(0),
             },
-            local_free: Box::new(ArrayVec::new()),
+            local_free: Box::new(InlineStack::new()),
         }
     }
 
@@ -306,11 +296,6 @@ impl Allocator {
     pub(super) fn alloc(&self) -> Entity {
         // SAFETY: `free` needs `&mut self`, which cannot coexist with this `&self`.
         unsafe { self.free.alloc() }.unwrap_or_else(|| self.fresh.alloc())
-    }
-
-    #[inline]
-    pub(crate) fn total_entity_indices(&self) -> u32 {
-        self.fresh.total_entity_indices()
     }
 
     #[inline]
@@ -325,24 +310,14 @@ impl Allocator {
         if self.local_free.is_full() {
             self.flush_freed();
         }
-        // SAFETY: the `ArrayVec` is not full or was just cleared.
-        unsafe { self.local_free.push_unchecked(entity) };
+        self.local_free.push(entity);
     }
 
     #[inline]
     pub(super) fn free_many(&mut self, entities: &[Entity]) {
-        if self.local_free.try_extend_from_slice(entities).is_err() {
+        if !self.local_free.try_extend_from_slice(entities) {
             // SAFETY: `&mut self`.
             unsafe { self.free.free(entities) };
         }
-    }
-}
-
-impl core::fmt::Debug for Allocator {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("Allocator")
-            .field("total_indices", &self.total_entity_indices())
-            .field("total_free", &self.free.num_free())
-            .finish()
     }
 }

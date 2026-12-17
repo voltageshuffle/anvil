@@ -20,16 +20,16 @@ use crate::{
 };
 use anvil_ptr::OwningPtr;
 
-/// The `Bundle` trait enables insertion and removal of [`Component`]s from an entity.
+/// The `Bundle` trait enables insertion and removal of [`Component`](crate::component::Component)s from an entity.
 /// # Safety
 ///
 /// Manual implementations of this trait are unsupported.
 /// That is, there is no safe way to implement this trait, and you must not do so.
-/// `Bundle` is implemented for every [`Component`], for tuples of bundles and for `()`.
+/// `Bundle` is implemented for every [`Component`](crate::component::Component), for tuples of bundles and for `()`.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a `Bundle`",
     label = "invalid `Bundle`",
-    note = "consider annotating `{Self}` with `#[derive(Component)]`"
+    note = "declare `{Self}` with `components!({Self})` or implement `Component`"
 )]
 pub unsafe trait Bundle: DynamicBundle + Send + Sync + 'static {
     #[doc(hidden)]

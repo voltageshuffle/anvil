@@ -9,18 +9,16 @@ pub use register::*;
 pub use required::*;
 
 use crate::lifecycle::ComponentHook;
-pub use anvil_ecs_macros::Component;
-use core::fmt::Debug;
 
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a `Component`",
     label = "invalid `Component`",
-    note = "consider annotating `{Self}` with `#[derive(Component)]`"
+    note = "declare `{Self}` with `components!({Self})` or implement `Component`"
 )]
 pub trait Component: Send + Sync + 'static {
-    const STORAGE_TYPE: StorageType;
+    const STORAGE_TYPE: StorageType = StorageType::Table;
 
-    type Mutability: ComponentMutability;
+    type Mutability: ComponentMutability = Mutable;
 
     fn on_insert() -> Option<ComponentHook> {
         None
@@ -52,7 +50,7 @@ pub trait Component: Send + Sync + 'static {
     /// [`Added<Self>`](crate::query::Added) and [`Changed<Self>`](crate::query::Changed) skip unchanged tables
     /// (see [`change_detection`](crate::change_detection)). Costs one load and compare per write, so it is off
     /// unless a change filter over many unchanged rows pays for it; without it those filters test every row.
-    /// Derive: `#[component(summary_tick)]`.
+    /// Set it in the type's `impl Component`.
     const HAS_SUMMARY_TICK: bool = false;
 }
 
@@ -84,7 +82,7 @@ impl ComponentMutability for Mutable {
 }
 
 /// The storage used for a specific component type.
-#[derive(Debug, Copy, Clone, Default, Eq, PartialEq)]
+#[derive(Copy, Clone, Default, Eq, PartialEq)]
 pub enum StorageType {
     #[default]
     Table,

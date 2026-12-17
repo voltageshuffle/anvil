@@ -17,9 +17,8 @@
 //! once, and several systems may read the same batch. One flush system serves every type: [`AssetApp`] files
 //! each type's flush in [`AssetFlushers`].
 
-use alloc::boxed::Box;
-use alloc::vec::Vec;
-use core::fmt;
+use anvil_platform::boxed::Box;
+use anvil_platform::vec::Vec;
 use core::hash::{Hash, Hasher};
 use core::marker::PhantomData;
 use core::mem;
@@ -103,12 +102,6 @@ impl<T> Hash for AssetId<T> {
     }
 }
 
-impl<T> fmt::Debug for AssetId<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "AssetId({}v{})", self.index, self.generation)
-    }
-}
-
 impl<T> From<&Handle<T>> for AssetId<T> {
     fn from(handle: &Handle<T>) -> Self {
         handle.id()
@@ -145,11 +138,7 @@ impl Control {
     /// Makes the cell of slot `index` exist; only the owning [`Assets`] calls it, before it hands out the slot.
     fn reserve(&self, index: u32) {
         let chunk = index as usize / CHUNK_CELLS;
-        assert!(
-            chunk < CHUNKS,
-            "more than {} assets of one type",
-            CHUNKS * CHUNK_CELLS
-        );
+        assert!(chunk < CHUNKS);
         if self.chunks[chunk].load(Ordering::Relaxed).is_null() {
             // SAFETY: a null pointer and zero cells are valid `Chunk` bytes.
             let mut page: Box<Chunk> = unsafe { Box::<Chunk>::new_zeroed().assume_init() };
@@ -292,12 +281,6 @@ impl<T> Hash for Handle<T> {
     }
 }
 
-impl<T> fmt::Debug for Handle<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("Handle").field(&self.id()).finish()
-    }
-}
-
 pub enum AssetEvent<T> {
     Added { id: AssetId<T> },
     Modified { id: AssetId<T> },
@@ -328,18 +311,7 @@ impl<T> PartialEq for AssetEvent<T> {
 
 impl<T> Eq for AssetEvent<T> {}
 
-impl<T> fmt::Debug for AssetEvent<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (name, id) = match self {
-            Self::Added { id } => ("Added", id),
-            Self::Modified { id } => ("Modified", id),
-            Self::Removed { id } => ("Removed", id),
-        };
-        f.debug_struct(name).field("id", id).finish()
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tracking {
     #[default]
     Off,
@@ -354,7 +326,6 @@ struct Slot<T> {
     raised: bool,
 }
 
-#[derive(Resource)]
 pub struct Assets<T: Asset> {
     slots: Vec<Slot<T>>,
     free: Vec<u32>,
@@ -365,6 +336,14 @@ pub struct Assets<T: Asset> {
     tracking: Tracking,
     pending: Vec<AssetEvent<T>>,
     events: Vec<AssetEvent<T>>,
+}
+impl<T: Asset> anvil_ecs::component::Component for Assets<T> where
+    Self: ::core::marker::Send + ::core::marker::Sync + 'static
+{
+}
+impl<T: Asset> anvil_ecs::resource::Resource for Assets<T> where
+    Self: ::core::marker::Send + ::core::marker::Sync + 'static
+{
 }
 
 impl<T: Asset> Default for Assets<T> {
@@ -517,12 +496,14 @@ impl<T: Asset> Assets<T> {
 }
 
 /// Runs every registered type's [`Assets::flush`] in `PostUpdate`; order against it with this set.
-#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct AssetFlushSystems;
+anvil_ecs::system_sets!(AssetFlushSystems);
 
 /// The per-type flush functions `flush_assets` runs, in registration order.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct AssetFlushers(Vec<fn(&mut World)>);
+anvil_ecs::resources!(AssetFlushers);
 
 fn flush<T: Asset>(world: &mut World) {
     if let Some(mut assets) = world.get_resource_mut::<Assets<T>>() {

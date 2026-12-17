@@ -1,26 +1,25 @@
-use alloc::vec::Vec;
-use core::{
-    fmt::{self, Debug},
-    ops::Range,
-};
+use anvil_platform::vec::Vec;
+use core::ops::Range;
 
-use anvil_base::collections::HashMap;
 use anvil_utils::prelude::DebugName;
-use slotmap::{Key, KeyData, SecondaryMap, SlotMap, new_key_type};
 
 use crate::{
     change_detection::CheckChangeTicks,
+    label::SYSTEM_TYPE,
     schedule::graph::{Direction, GraphNodeId},
     system::{Arena, Entry, ErasedSystem, SystemStateFlags},
     world::World,
 };
 
-new_key_type! {
-    /// A unique identifier for a system in a [`ScheduleGraph`].
-    pub struct SystemKey;
-    /// A unique identifier for a system set in a [`ScheduleGraph`].
-    pub struct SystemSetKey;
-}
+// ANVIL-PATCH: keys are plain indices into [`Systems`] / [`SystemSets`], which only ever grow (no slot map).
+
+/// A unique identifier for a system in a [`ScheduleGraph`](crate::schedule::ScheduleGraph): its index in [`Systems`].
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SystemKey(u32);
+
+/// A unique identifier for a system set in a [`ScheduleGraph`](crate::schedule::ScheduleGraph): its index in [`SystemSets`].
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SystemSetKey(u32);
 
 impl GraphNodeId for SystemKey {
     type Adjacent = (SystemKey, Direction);
@@ -28,6 +27,11 @@ impl GraphNodeId for SystemKey {
 
     fn kind(&self) -> &'static str {
         "system"
+    }
+
+    #[inline]
+    fn dense(self) -> usize {
+        self.0 as usize
     }
 }
 
@@ -37,6 +41,11 @@ impl GraphNodeId for SystemSetKey {
 
     fn kind(&self) -> &'static str {
         "system set"
+    }
+
+    #[inline]
+    fn dense(self) -> usize {
+        self.0 as usize
     }
 }
 
@@ -62,8 +71,8 @@ impl TryFrom<NodeId> for SystemSetKey {
     }
 }
 
-/// Unique identifier for a system or system set stored in a [`ScheduleGraph`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+/// Unique identifier for a system or system set stored in a [`ScheduleGraph`](crate::schedule::ScheduleGraph).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum NodeId {
     System(SystemKey),
     Set(SystemSetKey),
@@ -99,6 +108,15 @@ impl GraphNodeId for NodeId {
             NodeId::Set(n) => n.kind(),
         }
     }
+
+    /// Systems and sets interleave: `2 * key + is_system`.
+    #[inline]
+    fn dense(self) -> usize {
+        match self {
+            NodeId::System(key) => (key.0 as usize) << 1 | 1,
+            NodeId::Set(key) => (key.0 as usize) << 1,
+        }
+    }
 }
 
 impl From<SystemKey> for NodeId {
@@ -116,23 +134,16 @@ impl From<SystemSetKey> for NodeId {
 /// Compact storage of a [`NodeId`] and a [`Direction`].
 #[derive(Clone, Copy)]
 pub struct CompactNodeIdAndDirection {
-    key: KeyData,
+    key: u32,
     is_system: bool,
     direction: Direction,
-}
-
-impl Debug for CompactNodeIdAndDirection {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let tuple: (_, _) = (*self).into();
-        tuple.fmt(f)
-    }
 }
 
 impl From<(NodeId, Direction)> for CompactNodeIdAndDirection {
     fn from((id, direction): (NodeId, Direction)) -> Self {
         let key = match id {
-            NodeId::System(key) => key.data(),
-            NodeId::Set(key) => key.data(),
+            NodeId::System(key) => key.0,
+            NodeId::Set(key) => key.0,
         };
         let is_system = id.is_system();
 
@@ -147,8 +158,8 @@ impl From<(NodeId, Direction)> for CompactNodeIdAndDirection {
 impl From<CompactNodeIdAndDirection> for (NodeId, Direction) {
     fn from(value: CompactNodeIdAndDirection) -> Self {
         let node = match value.is_system {
-            true => NodeId::System(value.key.into()),
-            false => NodeId::Set(value.key.into()),
+            true => NodeId::System(SystemKey(value.key)),
+            false => NodeId::Set(SystemSetKey(value.key)),
         };
 
         (node, value.direction)
@@ -158,30 +169,23 @@ impl From<CompactNodeIdAndDirection> for (NodeId, Direction) {
 /// Compact storage of a [`NodeId`] pair.
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
 pub struct CompactNodeIdPair {
-    key_a: KeyData,
-    key_b: KeyData,
+    key_a: u32,
+    key_b: u32,
     is_system_a: bool,
     is_system_b: bool,
-}
-
-impl Debug for CompactNodeIdPair {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let tuple: (_, _) = (*self).into();
-        tuple.fmt(f)
-    }
 }
 
 impl From<(NodeId, NodeId)> for CompactNodeIdPair {
     fn from((a, b): (NodeId, NodeId)) -> Self {
         let key_a = match a {
-            NodeId::System(index) => index.data(),
-            NodeId::Set(index) => index.data(),
+            NodeId::System(index) => index.0,
+            NodeId::Set(index) => index.0,
         };
         let is_system_a = a.is_system();
 
         let key_b = match b {
-            NodeId::System(index) => index.data(),
-            NodeId::Set(index) => index.data(),
+            NodeId::System(index) => index.0,
+            NodeId::Set(index) => index.0,
         };
         let is_system_b = b.is_system();
 
@@ -197,13 +201,13 @@ impl From<(NodeId, NodeId)> for CompactNodeIdPair {
 impl From<CompactNodeIdPair> for (NodeId, NodeId) {
     fn from(value: CompactNodeIdPair) -> Self {
         let a = match value.is_system_a {
-            true => NodeId::System(value.key_a.into()),
-            false => NodeId::Set(value.key_a.into()),
+            true => NodeId::System(SystemKey(value.key_a)),
+            false => NodeId::Set(SystemSetKey(value.key_a)),
         };
 
         let b = match value.is_system_b {
-            true => NodeId::System(value.key_b.into()),
-            false => NodeId::Set(value.key_b.into()),
+            true => NodeId::System(SystemKey(value.key_b)),
+            false => NodeId::Set(SystemSetKey(value.key_b)),
         };
 
         (a, b)
@@ -221,8 +225,9 @@ pub(crate) struct SystemNode {
 /// (system-set conditions included).
 #[derive(Default)]
 pub struct Systems {
-    nodes: SlotMap<SystemKey, SystemNode>,
-    conditions: SecondaryMap<SystemKey, Vec<Entry>>,
+    /// Indexed by [`SystemKey`], as is `conditions`.
+    nodes: Vec<SystemNode>,
+    conditions: Vec<Vec<Entry>>,
     arena: Arena,
     uninit: Vec<SystemKey>,
 }
@@ -234,23 +239,23 @@ impl Systems {
 
     #[inline]
     pub(crate) fn node(&self, key: SystemKey) -> SystemNode {
-        self.nodes[key]
+        debug_assert!((key.0 as usize) < self.nodes.len());
+        // SAFETY: keys come from `insert` on this container, which never shrinks.
+        unsafe { *self.nodes.get_unchecked(key.0 as usize) }
     }
 
     pub(crate) fn name(&self, key: SystemKey) -> DebugName {
-        let entry = self.nodes[key].entry;
+        let entry = self.node(key).entry;
         // SAFETY: the entry's state lives in this arena.
         unsafe { (entry.cold.name)(self.arena.at_ref(entry.state)) }
     }
 
     pub(crate) fn has_conditions(&self, key: SystemKey) -> bool {
-        self.conditions
-            .get(key)
-            .is_some_and(|conditions| !conditions.is_empty())
+        !self.conditions[key.0 as usize].is_empty()
     }
 
     pub(crate) fn conditions(&self, key: SystemKey) -> &[Entry] {
-        &self.conditions[key]
+        &self.conditions[key.0 as usize]
     }
 
     /// The start of the state arena, valid until a system is added.
@@ -269,7 +274,8 @@ impl Systems {
         conditions: Vec<ErasedSystem>,
     ) -> SystemKey {
         let entry = self.arena.adopt(system);
-        let key = self.nodes.insert(SystemNode {
+        let key = SystemKey(self.nodes.len() as u32);
+        self.nodes.push(SystemNode {
             entry,
             flags: SystemStateFlags::empty(),
         });
@@ -277,7 +283,7 @@ impl Systems {
             .into_iter()
             .map(|condition| self.arena.adopt(condition))
             .collect();
-        self.conditions.insert(key, conditions);
+        self.conditions.push(conditions);
         self.uninit.push(key);
         key
     }
@@ -288,13 +294,13 @@ impl Systems {
 
     pub(crate) fn initialize(&mut self, world: &mut World) {
         for key in self.uninit.drain(..) {
-            let node = &mut self.nodes[key];
+            let node = &mut self.nodes[key.0 as usize];
             // SAFETY: the entry's state lives in this arena.
             unsafe {
                 (node.entry.cold.init)(self.arena.at(node.entry.state), world);
                 node.flags = (node.entry.cold.flags)(self.arena.at_ref(node.entry.state));
             }
-            for condition in &self.conditions[key] {
+            for condition in &self.conditions[key.0 as usize] {
                 // SAFETY: as above.
                 unsafe { (condition.cold.init)(self.arena.at(condition.state), world) };
             }
@@ -313,9 +319,13 @@ impl Systems {
 /// Container for system sets in a schedule: set ids and the conditions of each set.
 #[derive(Default)]
 pub struct SystemSets {
-    sets: SlotMap<SystemSetKey, u32>,
-    conditions: SecondaryMap<SystemSetKey, Vec<Entry>>,
-    ids: HashMap<u32, SystemSetKey>,
+    /// Set ids indexed by [`SystemSetKey`], as is `conditions`.
+    sets: Vec<u32>,
+    conditions: Vec<Vec<Entry>>,
+    /// Key index by set id, `u32::MAX` when the set has no key yet. Set ids are dense within a kind
+    /// (the top two bits: plain, system-type, anonymous), so each kind has its own table indexed by
+    /// the low 30 bits.
+    ids: [Vec<u32>; 4],
     uninit: Vec<UninitializedSet>,
 }
 
@@ -332,31 +342,37 @@ impl SystemSets {
     /// The set id of `key`.
     #[inline]
     pub(crate) fn id(&self, key: SystemSetKey) -> u32 {
-        self.sets[key]
+        debug_assert!((key.0 as usize) < self.sets.len());
+        // SAFETY: keys come from `get_key_or_insert` on this container, which never shrinks.
+        unsafe { *self.sets.get_unchecked(key.0 as usize) }
     }
 
     pub(crate) fn get_key_or_insert(&mut self, set: u32) -> SystemSetKey {
-        *self.ids.entry(set).or_insert_with(|| {
-            let key = self.sets.insert(set);
-            self.conditions.insert(key, Vec::new());
-            key
-        })
+        let table = &mut self.ids[(set >> 30) as usize];
+        let slot = (set & (SYSTEM_TYPE - 1)) as usize;
+        if slot >= table.len() {
+            table.resize(slot + 1, u32::MAX);
+        }
+        if table[slot] == u32::MAX {
+            table[slot] = self.sets.len() as u32;
+            self.sets.push(set);
+            self.conditions.push(Vec::new());
+        }
+        SystemSetKey(table[slot])
     }
 
     pub(crate) fn has_conditions(&self, key: SystemSetKey) -> bool {
-        self.conditions
-            .get(key)
-            .is_some_and(|conditions| !conditions.is_empty())
+        !self.conditions[key.0 as usize].is_empty()
     }
 
     pub(crate) fn conditions(&self, key: SystemSetKey) -> &[Entry] {
-        &self.conditions[key]
+        &self.conditions[key.0 as usize]
     }
 
     pub(crate) fn insert(&mut self, set: u32, new_conditions: Vec<Entry>) -> SystemSetKey {
         let key = self.get_key_or_insert(set);
         if !new_conditions.is_empty() {
-            let current_conditions = &mut self.conditions[key];
+            let current_conditions = &mut self.conditions[key.0 as usize];
             let start = current_conditions.len();
             self.uninit.push(UninitializedSet {
                 key,
@@ -374,7 +390,9 @@ impl SystemSets {
     /// Initializes the new conditions; their state sits in `systems`' arena.
     pub(crate) fn initialize(&mut self, systems: &mut Systems, world: &mut World) {
         for uninit in self.uninit.drain(..) {
-            for condition in &self.conditions[uninit.key][uninit.uninitialized_conditions] {
+            for condition in
+                &self.conditions[uninit.key.0 as usize][uninit.uninitialized_conditions]
+            {
                 // SAFETY: the entry's state lives in `systems`' arena.
                 unsafe { (condition.cold.init)(systems.arena.at(condition.state), world) };
             }

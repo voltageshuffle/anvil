@@ -12,6 +12,13 @@
 //! To use another command, add `command <vkName>` (and its `extension`) to `subset.txt` and regenerate; the
 //! command line is in that file's header.
 #![no_std]
+#![cfg_attr(
+    test,
+    no_main,
+    feature(custom_test_frameworks),
+    reexport_test_harness_main = "test_main"
+)]
+#![cfg_attr(test, test_runner(anvil_platform::test::runner))]
 
 #[allow(
     non_camel_case_types,
@@ -23,3 +30,6 @@
 pub mod generated;
 
 pub use generated::*;
+
+#[cfg(test)]
+anvil_platform::test_entry!();

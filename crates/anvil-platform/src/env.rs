@@ -1,7 +1,7 @@
 //! The process environment without std: variables, arguments, the executable and working directory.
 
-use alloc::string::String;
-use alloc::vec::Vec;
+use crate::string::String;
+use crate::vec::Vec;
 use core::ffi::CStr;
 
 pub fn var(name: &CStr) -> Option<String> {
@@ -20,40 +20,53 @@ pub fn current_dir() -> Option<String> {
     sys::current_dir()
 }
 
+/// Linux reads the start state `entry!` captured (`sys::linux`): the environment and arguments the process
+/// started with, without the C library or `/proc`.
 #[cfg(target_os = "linux")]
 mod sys {
     use super::*;
+    use crate::sys::linux::*;
 
     pub fn var(name: &CStr) -> Option<String> {
-        // SAFETY: `name` is NUL-terminated; the returned pointer is read at once, before any other environment call.
-        let p = unsafe { libc::getenv(name.as_ptr()) };
-        if p.is_null() {
-            return None;
+        let name = name.to_bytes();
+        let mut p = envp();
+        // SAFETY: `envp` is a null-terminated list of NUL-terminated strings; each is read only up to its NUL
+        // (a mismatch or the NUL ends the prefix compare first).
+        unsafe {
+            while !(*p).is_null() {
+                let e = *p;
+                if (0..name.len()).all(|i| *e.add(i) == name[i]) && *e.add(name.len()) == b'=' {
+                    let value = CStr::from_ptr(e.add(name.len() + 1).cast());
+                    return Some(String::from_utf8_lossy(value.to_bytes()).into_owned());
+                }
+                p = p.add(1);
+            }
         }
-        // SAFETY: getenv returns a NUL-terminated string.
-        Some(String::from_utf8_lossy(unsafe { CStr::from_ptr(p) }.to_bytes()).into_owned())
+        None
     }
 
     pub fn args() -> Vec<String> {
-        let Ok(raw) = crate::fs::read("/proc/self/cmdline") else {
-            return Vec::new();
-        };
-        let raw = raw.strip_suffix(&[0]).unwrap_or(&raw);
-        raw.split(|&b| b == 0)
-            .map(|a| String::from_utf8_lossy(a).into_owned())
+        argv()
+            .iter()
+            // SAFETY: the kernel's argument strings are NUL-terminated and live for the whole process.
+            .map(|&a| {
+                String::from_utf8_lossy(unsafe { CStr::from_ptr(a.cast()) }.to_bytes()).into_owned()
+            })
             .collect()
     }
 
-    fn path_buf(f: impl Fn(*mut libc::c_char, usize) -> isize) -> Option<String> {
-        let mut buf = alloc::vec![0u8; 4096];
+    /// Calls `f(buf, len)` (a system call returning a length or `-errno`) with a doubling buffer until the
+    /// result fits; `f` returns `-ERANGE` or the full length when the buffer is too small.
+    fn path_buf(f: impl Fn(*mut u8, usize) -> isize) -> Option<Vec<u8>> {
+        let mut buf = crate::vec![0u8; 4096];
         loop {
-            let n = f(buf.as_mut_ptr().cast(), buf.len());
-            if n < 0 {
-                return None;
-            }
-            if (n as usize) < buf.len() {
+            let n = f(buf.as_mut_ptr(), buf.len());
+            if n >= 0 && (n as usize) < buf.len() {
                 buf.truncate(n as usize);
-                return Some(String::from_utf8_lossy(&buf).into_owned());
+                return Some(buf);
+            }
+            if n < 0 && n != -ERANGE {
+                return None;
             }
             let len = buf.len() * 2;
             buf.resize(len, 0);
@@ -61,28 +74,23 @@ mod sys {
     }
 
     pub fn current_exe() -> Option<String> {
-        // SAFETY: the buffer is writable for the given length.
-        path_buf(|p, n| unsafe { libc::readlink(c"/proc/self/exe".as_ptr(), p, n) })
+        // SAFETY: the path is NUL-terminated; the buffer is writable for the given length.
+        let b = path_buf(|p, n| unsafe {
+            syscall3(
+                SYS_READLINK,
+                c"/proc/self/exe".as_ptr() as usize,
+                p as usize,
+                n,
+            )
+        })?;
+        Some(String::from_utf8_lossy(&b).into_owned())
     }
 
     pub fn current_dir() -> Option<String> {
-        let mut buf = alloc::vec![0u8; 4096];
-        loop {
-            // SAFETY: the buffer is writable for the given length.
-            let p = unsafe { libc::getcwd(buf.as_mut_ptr().cast(), buf.len()) };
-            if !p.is_null() {
-                // SAFETY: getcwd NUL-terminates on success.
-                return Some(
-                    String::from_utf8_lossy(unsafe { CStr::from_ptr(p) }.to_bytes()).into_owned(),
-                );
-            }
-            // SAFETY: errno is thread-local.
-            if unsafe { *libc::__errno_location() } != libc::ERANGE {
-                return None;
-            }
-            let len = buf.len() * 2;
-            buf.resize(len, 0);
-        }
+        // The system call returns the length including the NUL.
+        // SAFETY: the buffer is writable for the given length.
+        let b = path_buf(|p, n| unsafe { syscall2(SYS_GETCWD, p as usize, n) })?;
+        Some(String::from_utf8_lossy(b.strip_suffix(&[0]).unwrap_or(&b)).into_owned())
     }
 }
 
@@ -98,7 +106,7 @@ mod sys {
 
     /// Calls `f(buf, len)` (returning the length it wrote, or the size it needs) until the buffer fits.
     fn wide_buf(mut f: impl FnMut(*mut u16, DWORD) -> DWORD) -> Option<String> {
-        let mut buf = alloc::vec![0u16; 512];
+        let mut buf = crate::vec![0u16; 512];
         loop {
             let n = f(buf.as_mut_ptr(), buf.len() as DWORD) as usize;
             if n == 0 {

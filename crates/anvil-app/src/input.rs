@@ -65,12 +65,19 @@ button_enum! {
 
 const _: () = assert!(KeyCode::ALL.len() <= 128 && MouseButton::ALL.len() <= 128);
 
-#[derive(Resource)]
 pub struct ButtonInput<T: Button> {
     pressed: u128,
     just_pressed: u128,
     just_released: u128,
     kind: PhantomData<fn() -> T>,
+}
+impl<T: Button> anvil_ecs::component::Component for ButtonInput<T> where
+    Self: ::core::marker::Send + ::core::marker::Sync + 'static
+{
+}
+impl<T: Button> anvil_ecs::resource::Resource for ButtonInput<T> where
+    Self: ::core::marker::Send + ::core::marker::Sync + 'static
+{
 }
 
 impl<T: Button> Default for ButtonInput<T> {
@@ -190,22 +197,25 @@ pub enum Key {
     Unidentified,
 }
 
-#[derive(Message, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct KeyboardInput {
     pub key_code: KeyCode,
     pub logical_key: Key,
     pub state: ButtonState,
     pub repeat: bool,
 }
+anvil_ecs::messages!(KeyboardInput);
 
-#[derive(Message, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct KeyboardFocusLost;
+anvil_ecs::messages!(KeyboardFocusLost);
 
-#[derive(Message, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct MouseButtonInput {
     pub button: MouseButton,
     pub state: ButtonState,
 }
+anvil_ecs::messages!(MouseButtonInput);
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum MouseScrollUnit {
@@ -214,35 +224,40 @@ pub enum MouseScrollUnit {
     Pixel,
 }
 
-#[derive(Message, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct MouseWheel {
     pub unit: MouseScrollUnit,
     pub x: f32,
     pub y: f32,
 }
+anvil_ecs::messages!(MouseWheel);
 
-#[derive(Message, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct MouseMotion {
     pub delta: Vec2,
 }
+anvil_ecs::messages!(MouseMotion);
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct AccumulatedMouseMotion {
     pub delta: Vec2,
 }
+anvil_ecs::resources!(AccumulatedMouseMotion);
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct AccumulatedMouseScroll {
     /// Total of the frame's `MouseScrollUnit::Line` wheel messages.
     pub line_delta: Vec2,
     /// Total of the frame's `MouseScrollUnit::Pixel` wheel messages.
     pub pixel_delta: Vec2,
 }
+anvil_ecs::resources!(AccumulatedMouseScroll);
 
 /// The system that folds the frame's input messages into the sets, in `PreUpdate`: what reads the sets
 /// orders `.after(InputSystems)`.
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct InputSystems;
+anvil_ecs::system_sets!(InputSystems);
 
 pub struct InputPlugin;
 

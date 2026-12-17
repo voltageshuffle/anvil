@@ -4,9 +4,12 @@
 use anvil_ecs::component::Component;
 use anvil_scene::assets::{Asset, Handle};
 
-#[derive(Component, Clone, Debug)]
-#[component(summary_tick)]
+#[derive(Clone)]
 pub struct MeshMaterial3d<M: Asset>(pub Handle<M>);
+
+impl<M: Asset> Component for MeshMaterial3d<M> {
+    const HAS_SUMMARY_TICK: bool = true;
+}
 
 impl<M: Asset> core::ops::Deref for MeshMaterial3d<M> {
     type Target = Handle<M>;

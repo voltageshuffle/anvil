@@ -1,7 +1,7 @@
 //! Rotations and transforms: the unit quaternion [`Quat`], the 3×3 matrices [`Mat3`] / [`Mat3A`], the 4×4 [`Mat4`]
 //! and the affine [`Affine3A`], all column-major and over the SSE vectors of `vec.rs` (same invariant: x86-64-v3,
 //! AVX2 + FMA, no detection). `Quat`, `Mat4` and `Affine3A` are 16-byte aligned `f32` data in the shader layout
-//! (`Mat4`: four `Vec4` columns, 64 bytes; castable with [`bytemuck`] under the `bytemuck` feature).
+//! (`Mat4`: four `Vec4` columns, 64 bytes; `anvil_base::pod::Pod`).
 //!
 //! Precision: products and transforms are fused multiply-adds (one rounding per term). Rotation constructors use
 //! fast trigonometry: quaternion angles must have magnitude at most 16384 radians, matrix angles at most 8192.
@@ -178,14 +178,14 @@ fn decompose(c0: Vec3A, c1: Vec3A, c2: Vec3A, t: Vec3) -> (Vec3, Quat, Vec3) {
 /// The order of the three rotations of [`Quat::from_euler`] / [`Quat::to_euler`]: the angles are given about
 /// the axes in the order the variant is spelled (`XYZ`: `Rx(a) · Ry(b) · Rz(c)`, `ZYX`: `Rz(a) · Ry(b) · Rx(c)`).
 /// Only the orders the engine's games use are here.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum EulerRot {
     XYZ,
     ZYX,
 }
 
 /// A rotation as a unit quaternion `(x, y, z, w)`; the constructors and products keep it unit up to rounding.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 #[repr(transparent)]
 pub struct Quat(__m128);
 
@@ -423,7 +423,7 @@ impl Mul<Vec3> for Quat {
 }
 
 /// A 3×3 matrix by its columns (the packed layout, 36 bytes; [`Mat3A`] is the SSE one, which its products use).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 #[repr(C)]
 pub struct Mat3 {
     pub x_axis: Vec3,
@@ -562,7 +562,7 @@ impl From<Mat3> for Mat3A {
 }
 
 /// A 3×3 matrix by its columns, each in an SSE register (the fourth lanes are padding).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 #[repr(C)]
 pub struct Mat3A {
     pub x_axis: Vec3A,
@@ -660,7 +660,7 @@ impl Mul<Vec3> for Mat3A {
 }
 
 /// A 4×4 matrix by its four `Vec4` columns (64 bytes, the shader layout).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 #[repr(C)]
 pub struct Mat4 {
     pub x_axis: Vec4,
@@ -669,12 +669,7 @@ pub struct Mat4 {
     pub w_axis: Vec4,
 }
 
-#[cfg(feature = "bytemuck")]
-// SAFETY: 64 bytes of `f32`s, no padding, any bit pattern is a value.
-unsafe impl bytemuck::Zeroable for Mat4 {}
-#[cfg(feature = "bytemuck")]
-// SAFETY: as above.
-unsafe impl bytemuck::Pod for Mat4 {}
+anvil_base::unsafe_pod!(Mat4);
 
 impl Mat4 {
     pub const ZERO: Self = Self::from_cols(Vec4::ZERO, Vec4::ZERO, Vec4::ZERO, Vec4::ZERO);
@@ -1135,7 +1130,7 @@ impl From<Affine3A> for Mat4 {
 }
 
 /// A 3D affine transform: a [`Mat3A`] linear part and a translation (64 bytes).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 #[repr(C)]
 pub struct Affine3A {
     pub matrix3: Mat3A,

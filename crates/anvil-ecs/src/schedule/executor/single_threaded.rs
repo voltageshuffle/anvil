@@ -1,14 +1,12 @@
-use fixedbitset::FixedBitSet;
-
-use crate::{schedule::SystemSchedule, system::Entry, world::World};
+use crate::{bitset::BitSet, schedule::SystemSchedule, system::Entry, world::World};
 
 /// Runs a schedule's systems in order on the calling thread. Systems parallelise their own work (parallel queries,
 /// task-pool scopes): scheduling many small systems onto the pool costs more main-thread time than it saves.
 /// ANVIL-PATCH: the only executor.
 pub struct Executor {
-    evaluated_sets: FixedBitSet,
-    completed_systems: FixedBitSet,
-    unapplied_systems: FixedBitSet,
+    evaluated_sets: BitSet,
+    completed_systems: BitSet,
+    unapplied_systems: BitSet,
     #[cfg(feature = "systime")]
     pub(crate) times: crate::schedule::systime::SysTimes,
 }
@@ -16,9 +14,9 @@ pub struct Executor {
 impl Executor {
     pub const fn new() -> Self {
         Self {
-            evaluated_sets: FixedBitSet::new(),
-            completed_systems: FixedBitSet::new(),
-            unapplied_systems: FixedBitSet::new(),
+            evaluated_sets: BitSet::new(),
+            completed_systems: BitSet::new(),
+            unapplied_systems: BitSet::new(),
             #[cfg(feature = "systime")]
             times: crate::schedule::systime::SysTimes::new(),
         }
@@ -27,9 +25,9 @@ impl Executor {
     pub(crate) fn init(&mut self, schedule: &SystemSchedule) {
         let sys_count = schedule.system_ids.len();
         let set_count = schedule.set_ids.len();
-        self.evaluated_sets = FixedBitSet::with_capacity(set_count);
-        self.completed_systems = FixedBitSet::with_capacity(sys_count);
-        self.unapplied_systems = FixedBitSet::with_capacity(sys_count);
+        self.evaluated_sets = BitSet::with_bits(set_count);
+        self.completed_systems = BitSet::with_bits(sys_count);
+        self.unapplied_systems = BitSet::with_bits(sys_count);
         #[cfg(feature = "systime")]
         self.times.init(sys_count);
     }
@@ -42,12 +40,12 @@ impl Executor {
         let mut stamp =
             crate::schedule::systime::enabled().then(anvil_platform::time::Instant::now);
         for system_index in 0..schedule.systems.len() {
-            let mut should_run = !self.completed_systems.contains(system_index);
+            let mut should_run = !self.completed_systems.contains_in_range(system_index);
             let sets = schedule.system_set_offsets[system_index] as usize
                 ..schedule.system_set_offsets[system_index + 1] as usize;
             for &set_idx in &schedule.system_set_ids[sets] {
                 let set_idx = set_idx as usize;
-                if self.evaluated_sets.contains(set_idx) {
+                if self.evaluated_sets.contains_in_range(set_idx) {
                     continue;
                 }
 
@@ -61,18 +59,15 @@ impl Executor {
                     let words = schedule.systems_in_sets_words;
                     let members =
                         &schedule.systems_in_sets_with_conditions[set_idx * words..][..words];
-                    for (done, &member) in self
-                        .completed_systems
-                        .as_mut_slice()
-                        .iter_mut()
-                        .zip(members)
+                    for (done, &member) in
+                        self.completed_systems.words_mut().iter_mut().zip(members)
                     {
                         *done |= member;
                     }
                 }
 
                 should_run &= set_conditions_met;
-                self.evaluated_sets.insert(set_idx);
+                self.evaluated_sets.set_in_range(set_idx, true);
             }
 
             let system_conditions_met = evaluate_and_fold_conditions(
@@ -83,17 +78,17 @@ impl Executor {
 
             should_run &= system_conditions_met;
 
-            self.completed_systems.insert(system_index);
+            self.completed_systems.set_in_range(system_index, true);
 
-            let sync = should_run && schedule.sync_points.contains(system_index);
+            let sync = should_run && schedule.sync_points.contains_in_range(system_index);
             if sync {
                 self.apply_deferred(schedule, arena, world);
             } else if should_run {
                 let system = schedule.systems[system_index];
                 // SAFETY: the entry's state lives at `system.state` in `arena`, and nothing else touches it.
                 unsafe { (system.run)(arena.add(system.state as usize), world) };
-                if schedule.deferred.contains(system_index) {
-                    self.unapplied_systems.insert(system_index);
+                if schedule.deferred.contains_in_range(system_index) {
+                    self.unapplied_systems.set_in_range(system_index, true);
                 }
             }
 

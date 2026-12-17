@@ -5,11 +5,10 @@
 //! mode, present mode, size, pointer position, pointer visibility) back to the OS window. Sizes are physical
 //! pixels; the logical size is the physical size over the scale factor.
 use crate::math::{DVec2, IVec2, UVec2, Vec2};
-use alloc::string::String;
-use alloc::vec::Vec;
-use anvil_ecs::prelude::{Message, Resource};
+use anvil_platform::string::String;
+use anvil_platform::vec::Vec;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum WindowMode {
     #[default]
     Windowed,
@@ -20,14 +19,13 @@ pub enum WindowMode {
 }
 
 /// The swapchain's presentation: vsync on (`AutoVsync`) or off.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum PresentMode {
     #[default]
     AutoVsync,
     AutoNoVsync,
 }
 
-#[derive(Resource)]
 pub struct Window {
     title: String,
     title_generation: u32,
@@ -43,6 +41,7 @@ pub struct Window {
     /// The pointer in physical pixels, as the OS reported it.
     cursor: Option<DVec2>,
 }
+anvil_ecs::resources!(Window);
 
 impl Window {
     /// A focused, windowed window of `physical_size` at scale factor 1; the shell sets the real scale factor
@@ -155,8 +154,9 @@ pub struct Monitor {
     pub video_modes: Vec<VideoMode>,
 }
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct Monitors(pub Vec<Monitor>);
+anvil_ecs::resources!(Monitors);
 
 impl Monitors {
     /// The effective primary monitor: the one the OS marks, else the top-left-most (then the first found).
@@ -171,11 +171,13 @@ impl Monitors {
 }
 
 /// The window gained or lost the focus.
-#[derive(Message, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct WindowFocused {
     pub focused: bool,
 }
+anvil_ecs::messages!(WindowFocused);
 
 /// The player asked the OS to close the window.
-#[derive(Message, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct WindowCloseRequested;
+anvil_ecs::messages!(WindowCloseRequested);

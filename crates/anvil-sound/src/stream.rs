@@ -167,7 +167,7 @@ impl Consumer {
     #[inline]
     pub(crate) fn append_stereo(
         &mut self,
-        dst: &mut alloc::vec::Vec<f32>,
+        dst: &mut anvil_platform::vec::Vec<f32>,
         max_frames: usize,
     ) -> usize {
         self.rx.append_stereo(dst, max_frames)

@@ -1,7 +1,7 @@
 //! Paths as UTF-8 `&str`: the handful of string operations the engine needs, with `/` as the separator we write.
 //! On Windows splitting also accepts `\`.
 
-use alloc::string::String;
+use crate::string::String;
 
 #[inline]
 fn is_sep(c: char) -> bool {

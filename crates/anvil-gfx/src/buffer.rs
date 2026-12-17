@@ -3,13 +3,13 @@
 //! Data, plus [`ShaderBufferFrame`]: the frame's device addresses of the assets the shaders read (particles,
 //! weather ribbons, ripples), each pushed into the frame arena once per frame.
 
-use alloc::vec::Vec;
 use anvil_base::collections::AlignedVec;
+use anvil_platform::vec::Vec;
 use anvil_scene::assets::{AssetId, AssetTable, Assets};
 
 use super::gpu;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ShaderBuffer {
     pub data: ShaderBufferData,
 }
@@ -17,7 +17,7 @@ pub struct ShaderBuffer {
 /// Optional data used to initialize a [`ShaderBuffer`].
 /// The buffer size must be a multiple of 4 as required by the GPU layer.
 /// Zero size is allowed but can't be used as binding resource.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum ShaderBufferData {
     Uninitialized(u64),
     /// The size of the buffer is equal to `buffer_size`, not the size of `data`.
@@ -42,17 +42,11 @@ impl Default for ShaderBufferData {
 }
 
 impl ShaderBuffer {
-    pub fn new<T: bytemuck::NoUninit>(data: Vec<T>) -> Self {
+    pub fn new<T: anvil_base::pod::Pod>(data: Vec<T>) -> Self {
         let data = AlignedVec::from(data);
         let buffer_size = data.len() as u64;
         ShaderBuffer {
             data: ShaderBufferData::Initialized { data, buffer_size },
-        }
-    }
-
-    pub fn with_size(size: u64) -> Self {
-        ShaderBuffer {
-            data: ShaderBufferData::Uninitialized(size),
         }
     }
 
@@ -62,38 +56,18 @@ impl ShaderBuffer {
         }
     }
 
-    /// Extends the data with a slice of [`bytemuck::NoUninit`], initializing it with alignment `align_of::<T>()` if
+    /// Extends the data with a slice of [`anvil_base::pod::Pod`], initializing it with alignment `align_of::<T>()` if
     /// uninitialized; `buffer_size` becomes the data length.
     pub fn extend_from_slice<T>(&mut self, values: &[T])
     where
-        T: bytemuck::NoUninit,
+        T: anvil_base::pod::Pod,
     {
         let data = core::mem::take(&mut self.data);
         let mut data = match data {
             ShaderBufferData::Uninitialized(_) => AlignedVec::new(align_of::<T>()),
             ShaderBufferData::Initialized { data, .. } => data,
         };
-        data.extend_from_slice(bytemuck::cast_slice(values));
-        let buffer_size = data.len() as u64;
-        self.data = ShaderBufferData::Initialized { data, buffer_size };
-    }
-
-    /// Extends the data with an iterator of [`bytemuck::NoUninit`], initializing it with alignment `align_of::<T>()` if
-    /// uninitialized; `buffer_size` becomes the data length.
-    pub fn extend<T>(&mut self, values: impl IntoIterator<Item = T>)
-    where
-        T: bytemuck::NoUninit,
-    {
-        let values = values.into_iter();
-        let data = core::mem::take(&mut self.data);
-        let mut data = match data {
-            ShaderBufferData::Uninitialized(_) => AlignedVec::new(align_of::<T>()),
-            ShaderBufferData::Initialized { data, .. } => data,
-        };
-        data.reserve(values.size_hint().0 * size_of::<T>());
-        for value in values {
-            data.extend_from_slice(bytemuck::bytes_of(&value));
-        }
+        data.extend_from_slice(anvil_base::pod::cast_slice(values));
         let buffer_size = data.len() as u64;
         self.data = ShaderBufferData::Initialized { data, buffer_size };
     }
@@ -101,10 +75,8 @@ impl ShaderBuffer {
     /// Casts and returns a slice of `T` of [`ShaderBufferData::Initialized`],
     /// or returns `None` if it's [`ShaderBufferData::Uninitialized`].
     ///
-    /// Panics:
-    /// * If `T` has a greater alignment requirement and the `AlignedVec` isn't aligned.
-    /// * If the size of `AlignedVec` is not a multiple of `size_of::<T>()`.
-    pub fn cast_slice<T: bytemuck::AnyBitPattern>(&self) -> Option<&[T]> {
+    /// `T` must be no more aligned than the `AlignedVec` and its size a multiple of `size_of::<T>()` (`debug_assert!`ed).
+    pub fn cast_slice<T: anvil_base::pod::Pod>(&self) -> Option<&[T]> {
         match &self.data {
             ShaderBufferData::Uninitialized(_) => None,
             ShaderBufferData::Initialized { data, .. } => Some(data.cast_slice()),
@@ -129,12 +101,6 @@ impl ShaderBuffer {
             ShaderBufferData::Initialized { buffer_size, .. } => buffer_size,
             ShaderBufferData::Uninitialized(len) => len,
         }
-    }
-}
-
-impl<T: bytemuck::NoUninit> From<Vec<T>> for ShaderBuffer {
-    fn from(value: Vec<T>) -> Self {
-        Self::new(value)
     }
 }
 

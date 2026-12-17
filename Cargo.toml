@@ -1,36 +1,19 @@
+cargo-features = ["panic-immediate-abort"]
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-# The vendored `lewton` is a path dependency of anvil-sound, not a member.
-exclude = ["vendor/lewton"]
 
 [workspace.package]
-version = "0.4.1"
+version = "0.5.0"
 
-# Every external crate is declared here once, with its default features off; a crate lists the features it needs.
-[workspace.dependencies]
-anyhow = { version = "1.0.104", default-features = false }
-bytemuck = { version = "1", default-features = false, features = ["derive"] }
-foldhash = { version = "0.2", default-features = false }
-hashbrown = { version = "0.17", default-features = false }
-libc = "0.2"
-log = { version = "0.4", default-features = false, features = ["max_level_debug", "release_max_level_off"] }
-lz4_flex = { version = "0.14.0", default-features = false }
-# Build-time only: LZ4-HC for the shader table (`anvil-shader-build`); the runtime decodes with lz4_flex.
-lz4-sys = "1.11"
-ogg_nrp = { version = "0.3", default-features = false }
-roxmltree = { version = "0.21", default-features = false, features = ["std"] }
-# Build-time only: parses slangc's reflection (`anvil-shader-build`).
-serde_json = { version = "1", default-features = false, features = ["std"] }
-lewton = { path = "vendor/lewton", default-features = false }
+# Module docs are the in-source reference and link the private helpers they describe. The links resolve
+# (rust-analyzer, `cargo doc --document-private-items`); a game's docs are not published, so none dangle.
+[workspace.lints.rustdoc]
+private_intra_doc_links = "allow"
 
-# Clippy yields to speed (AGENTS.md): no style, safety-ceremony, docs or error-discard lints; rustc already enforces `no_std`.
+# Clippy yields to speed (AGENTS.md): no style, safety-ceremony, docs or error-discard lints.
 [workspace.lints.clippy]
-# `no_std` + alloc paths even in `#[cfg(test)] extern crate std` code.
-std_instead_of_core = "warn"
-std_instead_of_alloc = "warn"
-# No stubs or leftovers; `debug_assert!` is the invariant tool, so keep its side-effect check.
-dbg_macro = "warn"
+# No stubs; `debug_assert!` is the invariant tool, so keep its side-effect check.
 todo = "warn"
 unimplemented = "warn"
 debug_assert_with_mut_call = "warn"

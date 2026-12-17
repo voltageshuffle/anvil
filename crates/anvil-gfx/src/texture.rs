@@ -5,10 +5,10 @@
 //! re-uploading when the CPU data changes (video frames, procedural images) and recreating the texture when its
 //! shape changes (resize). GPU-only targets (no CPU data) are created once and never re-uploaded.
 //!
-//! One cache for every texture (the engine's UNORM convention: no sRGB split). The view is the
-//! image's own view dimension; the sampler is its linear filter with repeat or clamp addressing.
+//! One cache for every texture. The view is the image's own view dimension; the sampler is its linear filter with
+//! repeat or clamp addressing.
 
-use alloc::vec::Vec;
+use anvil_platform::vec::Vec;
 
 use super::gpu::{Extent3d, TextureFormat, TextureUsages, TextureViewDimension};
 use anvil_scene::assets::{AssetEvent, AssetId, AssetTable, Assets};

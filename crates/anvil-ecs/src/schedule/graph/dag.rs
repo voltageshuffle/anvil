@@ -1,14 +1,7 @@
-use alloc::vec::Vec;
-use core::{
-    hash::Hash,
-    ops::{Deref, DerefMut},
-};
+use anvil_platform::{vec, vec::Vec};
+use core::ops::{Deref, DerefMut};
 
-use anvil_base::collections::HashMap;
-use anvil_base::hash::FixedHasher;
-use fixedbitset::FixedBitSet;
-use indexmap::IndexSet;
-
+use crate::dense::Bits;
 use crate::schedule::graph::{
     DiGraph, DiGraphToposortError,
     Direction::{Incoming, Outgoing},
@@ -60,22 +53,32 @@ impl<N: GraphNodeId> Dag<N> {
     pub fn reachability(&mut self) -> Result<Reachability, DiGraphToposortError<N>> {
         let (toposort, graph) = self.toposort_and_graph()?;
         let n = toposort.len();
-        let position: HashMap<N, usize> = toposort
+        // Toposort position by dense node index.
+        let table = toposort
             .iter()
-            .enumerate()
-            .map(|(i, &node)| (node, i))
-            .collect();
-        let mut rows: Vec<FixedBitSet> = (0..n).map(|_| FixedBitSet::with_capacity(n)).collect();
+            .map(|node| node.dense())
+            .max()
+            .map_or(0, |max| max + 1);
+        let mut position = vec![0u32; table];
+        for (i, &node) in toposort.iter().enumerate() {
+            position[node.dense()] = i as u32;
+        }
+        let words = n.div_ceil(64);
+        let mut rows = vec![0u64; n * words];
         for a in (0..n).rev() {
             for b in graph.neighbors_directed(toposort[a], Outgoing) {
-                let b = position[&b];
+                let b = position[b.dense()] as usize;
                 debug_assert!(a < b);
-                let (head, tail) = rows.split_at_mut(a + 1);
-                head[a].insert(b);
-                head[a].union_with(&tail[b - a - 1]);
+                let (head, tail) = rows.split_at_mut((a + 1) * words);
+                let row_a = &mut head[a * words..];
+                row_a[b >> 6] |= 1 << (b & 63);
+                let row_b = &tail[(b - a - 1) * words..][..words];
+                for (x, y) in row_a.iter_mut().zip(row_b) {
+                    *x |= *y;
+                }
             }
         }
-        Ok(Reachability(rows))
+        Ok(Reachability { words, rows })
     }
 
     pub fn group_by_key<K, V>(
@@ -84,8 +87,8 @@ impl<N: GraphNodeId> Dag<N> {
     ) -> Result<DagGroups<K, V>, DiGraphToposortError<N>>
     where
         N: TryInto<K, Error = V>,
-        K: Eq + Hash,
-        V: Clone + Eq + Hash,
+        K: GraphNodeId,
+        V: GraphNodeId,
     {
         let (toposort, graph) = self.toposort_and_graph()?;
         Ok(DagGroups::with_capacity(num_groups, graph, toposort))
@@ -117,52 +120,100 @@ impl<N: GraphNodeId> Default for Dag<N> {
 }
 
 /// Results of [`Dag::reachability`].
-pub struct Reachability(Vec<FixedBitSet>);
+pub struct Reachability {
+    /// `u64` words per row.
+    words: usize,
+    /// Row-major bit matrix, one row per toposort position.
+    rows: Vec<u64>,
+}
 
 impl Reachability {
     pub fn contains(&self, from: usize, to: usize) -> bool {
-        self.0[from].contains(to)
+        (self.rows[from * self.words + (to >> 6)] >> (to & 63)) & 1 != 0
     }
 }
 
 /// A mapping of keys to groups of values in a [`Dag`].
-pub struct DagGroups<K, V>(HashMap<K, IndexSet<V, FixedHasher>>);
+///
+/// Each group lists the distinct values reachable from its key through other keys, in first-seen
+/// order; groups are kept in build order (reverse toposort), so iteration is deterministic.
+/// Groups live in one flat `values` array; `spans` give each group's range and `slot` finds a key's
+/// group by its dense index.
+pub struct DagGroups<K, V> {
+    keys: Vec<K>,
+    /// `(start, end)` into `values`, parallel to `keys`.
+    spans: Vec<(u32, u32)>,
+    values: Vec<V>,
+    /// Group position by dense key index, `u32::MAX` when absent.
+    slot: Vec<u32>,
+}
 
-impl<K: Eq + Hash, V: Clone + Eq + Hash> DagGroups<K, V> {
+impl<K: GraphNodeId, V: GraphNodeId> DagGroups<K, V> {
     pub fn with_capacity<N>(capacity: usize, graph: &DiGraph<N>, toposort: &[N]) -> Self
     where
         N: GraphNodeId + TryInto<K, Error = V>,
     {
-        let mut groups: HashMap<K, IndexSet<V, FixedHasher>> =
-            HashMap::with_capacity_and_hasher(capacity, Default::default());
+        let mut groups = Self {
+            keys: Vec::with_capacity(capacity),
+            spans: Vec::with_capacity(capacity),
+            values: Vec::new(),
+            slot: Vec::new(),
+        };
+        let mut seen = Bits::default();
 
         for &id in toposort.iter().rev() {
             let Ok(key) = id.try_into() else {
                 continue;
             };
 
-            let mut children = IndexSet::default();
-
+            let start = groups.values.len();
             for node in graph.neighbors_directed(id, Outgoing) {
                 match node.try_into() {
-                    Ok(key) => {
-                        let key_children = groups.get(&key).unwrap();
-                        children.extend(key_children.iter().cloned());
+                    Ok(child) => {
+                        // Outgoing neighbours come later in the toposort, so their groups exist.
+                        let child: K = child;
+                        let (from, to) = groups.spans[groups.slot[child.dense()] as usize];
+                        for i in from as usize..to as usize {
+                            let value = groups.values[i];
+                            if !seen.put(value.dense()) {
+                                groups.values.push(value);
+                            }
+                        }
                     }
                     Err(value) => {
-                        children.insert(value);
+                        if !seen.put(value.dense()) {
+                            groups.values.push(value);
+                        }
                     }
                 }
             }
+            for value in &groups.values[start..] {
+                seen.remove(value.dense());
+            }
 
-            groups.insert(key, children);
+            let dense = key.dense();
+            if dense >= groups.slot.len() {
+                groups.slot.resize(dense + 1, u32::MAX);
+            }
+            debug_assert!(groups.slot[dense] == u32::MAX);
+            groups.slot[dense] = groups.keys.len() as u32;
+            groups.keys.push(key);
+            groups
+                .spans
+                .push((start as u32, groups.values.len() as u32));
         }
 
-        Self(groups)
+        groups
     }
-}
 
-impl<K: GraphNodeId, V: GraphNodeId> DagGroups<K, V> {
+    /// `(key, values)` for every group, in build order.
+    pub fn iter(&self) -> impl Iterator<Item = (K, &[V])> + '_ {
+        self.keys
+            .iter()
+            .zip(&self.spans)
+            .map(|(&key, &(from, to))| (key, &self.values[from as usize..to as usize]))
+    }
+
     pub fn flatten<N>(&self, dag: Dag<N>) -> Dag<V>
     where
         N: GraphNodeId + TryInto<V, Error = K> + From<K> + From<V>,
@@ -170,7 +221,7 @@ impl<K: GraphNodeId, V: GraphNodeId> DagGroups<K, V> {
         let mut flattening = dag;
         let mut temp = Vec::new();
 
-        for (&key, values) in self.iter() {
+        for (key, values) in self.iter() {
             if values.is_empty() {
                 for a in flattening.neighbors_directed(N::from(key), Incoming) {
                     for b in flattening.neighbors_directed(N::from(key), Outgoing) {
@@ -205,20 +256,17 @@ impl<K: GraphNodeId, V: GraphNodeId> DagGroups<K, V> {
                 toposort: Vec::new(),
                 dirty: true,
             })
-            .unwrap_or_else(|n| unreachable!("Flattened graph has a leftover key {n:?}"))
-    }
-}
-
-impl<K, V> Deref for DagGroups<K, V> {
-    type Target = HashMap<K, IndexSet<V, FixedHasher>>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
+            .unwrap_or_else(|_| unreachable!())
     }
 }
 
 impl<K, V> Default for DagGroups<K, V> {
     fn default() -> Self {
-        Self(Default::default())
+        Self {
+            keys: Vec::new(),
+            spans: Vec::new(),
+            values: Vec::new(),
+            slot: Vec::new(),
+        }
     }
 }

@@ -174,7 +174,7 @@ impl MainWindow {
             if let Some(p) = cursor
                 && let Err(e) = platform.set_cursor_position(f64::from(p.x), f64::from(p.y))
             {
-                error!("cursor position: {e}");
+                error!("cursor position: ", e);
             }
         }
         if window.cursor_visible != applied.visible {

@@ -2,7 +2,6 @@ use crate::message::{Message, MessageCursor, Messages};
 use core::{iter::Chain, slice::Iter};
 
 /// Yields the unread messages of a [`MessageReader`](super::MessageReader) or [`MessageCursor`].
-#[derive(Debug)]
 pub struct MessageIterator<'a, M: Message> {
     reader: &'a mut MessageCursor<M>,
     chain: Chain<Iter<'a, M>, Iter<'a, M>>,
@@ -21,7 +20,7 @@ impl<'a, M: Message> MessageIterator<'a, M> {
         let b = messages.messages_b.get(b_index..).unwrap_or_default();
 
         let unread = a.len() + b.len();
-        debug_assert_eq!(unread, reader.len(messages));
+        debug_assert!(unread == reader.len(messages));
         reader.last_message_count = messages.message_count - unread;
         let chain = a.iter().chain(b.iter());
 

@@ -15,10 +15,11 @@
 //! The callback runs on the backend's audio thread. It must write every sample of the slice it is given (the
 //! contents on entry are unspecified) and should not block.
 
-use alloc::string::String;
-use alloc::vec::Vec;
 #[cfg(all(target_os = "linux", any(feature = "pipewire", feature = "alsa")))]
 use anvil_platform::dylib::Library;
+use anvil_platform::slice::SliceExt;
+use anvil_platform::string::String;
+use anvil_platform::vec::Vec;
 use core::ffi::CStr;
 #[cfg(all(target_os = "linux", any(feature = "pipewire", feature = "alsa")))]
 use core::ffi::c_void;

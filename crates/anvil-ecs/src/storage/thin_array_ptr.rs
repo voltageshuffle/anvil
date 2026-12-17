@@ -1,5 +1,5 @@
 use crate::query::DebugCheckedUnwrap;
-use alloc::alloc::{alloc, handle_alloc_error, realloc};
+use anvil_platform::heap::{alloc, realloc};
 use core::{
     alloc::Layout,
     mem::{needs_drop, size_of},
@@ -7,8 +7,7 @@ use core::{
     ptr::{self, NonNull},
 };
 
-/// Similar to [`Vec<T>`], but with the capacity and length cut out for performance reasons.
-#[derive(Debug)]
+/// Similar to [`Vec<T>`](anvil_platform::vec::Vec), but with the capacity and length cut out for performance reasons.
 pub struct ThinArrayPtr<T> {
     data: NonNull<T>,
     #[cfg(debug_assertions)]
@@ -48,9 +47,8 @@ impl<T> ThinArrayPtr<T> {
             let new_layout = Layout::array::<T>(capacity.get())
                 .expect("layout should be valid (arithmetic overflow)");
             // SAFETY: layout has non-zero size, `capacity` > 0, `size` > 0 (`size_of::<T>() != 0`)
-            self.data = NonNull::new(unsafe { alloc(new_layout) })
-                .unwrap_or_else(|| handle_alloc_error(new_layout))
-                .cast();
+            // SAFETY: the heap never returns null.
+            self.data = unsafe { NonNull::new_unchecked(alloc(new_layout)) }.cast();
         }
     }
 
@@ -60,20 +58,19 @@ impl<T> ThinArrayPtr<T> {
     /// - The caller should update their saved `capacity` value to reflect the fact that it was changed
     pub unsafe fn realloc(&mut self, current_capacity: NonZeroUsize, new_capacity: NonZeroUsize) {
         #[cfg(debug_assertions)]
-        assert_eq!(self.capacity, current_capacity.get());
+        assert!(self.capacity == current_capacity.get());
         self.set_capacity(new_capacity.get());
         if size_of::<T>() != 0 {
             let new_layout =
                 Layout::array::<T>(new_capacity.get()).expect("overflow while allocating memory");
             // SAFETY: ptr was be allocated via this allocator.
-            self.data = NonNull::new(unsafe {
-                realloc(
+            self.data = unsafe {
+                NonNull::new_unchecked(realloc(
                     self.data.cast().as_ptr(),
                     Layout::array::<T>(current_capacity.get()).debug_checked_unwrap(),
                     new_layout.size(),
-                )
-            })
-            .unwrap_or_else(|| handle_alloc_error(new_layout))
+                ))
+            }
             .cast();
         }
     }
@@ -177,7 +174,7 @@ impl<T> ThinArrayPtr<T> {
         {
             debug_assert!(self.capacity > index_to_keep);
             debug_assert!(self.capacity > index_to_remove);
-            debug_assert_ne!(index_to_keep, index_to_remove);
+            debug_assert!(index_to_keep != index_to_remove);
         }
         let base_ptr = self.data.as_ptr();
         let value = ptr::read(base_ptr.add(index_to_remove));
@@ -237,11 +234,11 @@ impl<T> ThinArrayPtr<T> {
     /// - The caller must not use this `ThinArrayPtr` in any way after calling this function
     pub unsafe fn drop(&mut self, current_capacity: usize, current_len: usize) {
         #[cfg(debug_assertions)]
-        assert_eq!(self.capacity, current_capacity);
+        assert!(self.capacity == current_capacity);
         if current_capacity != 0 {
             self.clear_elements(current_len);
             let layout = Layout::array::<T>(current_capacity).expect("layout should be valid");
-            alloc::alloc::dealloc(self.data.as_ptr().cast(), layout);
+            anvil_platform::heap::dealloc(self.data.as_ptr().cast(), layout);
         }
         self.set_capacity(0);
     }

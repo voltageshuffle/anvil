@@ -2,9 +2,8 @@
     clippy::module_inception,
     reason = "This instance of module inception is being discussed; see #17353."
 )]
+use anvil_platform::log::warn;
 use anvil_utils::prelude::DebugName;
-use bitflags::bitflags;
-use log::warn;
 
 use crate::{
     change_detection::{CheckChangeTicks, Tick},
@@ -12,12 +11,31 @@ use crate::{
     world::{DeferredWorld, World, unsafe_world_cell::UnsafeWorldCell},
 };
 
-bitflags! {
-    /// Bitflags representing system states and requirements.
-    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-    pub struct SystemStateFlags: u8 {
-        const NON_SEND       = 1 << 0;
-        const DEFERRED       = 1 << 2;
+/// What a system requires of the executor.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SystemStateFlags(u8);
+
+impl SystemStateFlags {
+    /// Must run on the main thread.
+    pub const NON_SEND: Self = Self(1 << 0);
+    /// Has deferred parameters: its buffers are applied after it ran.
+    pub const DEFERRED: Self = Self(1 << 1);
+
+    #[inline(always)]
+    pub const fn empty() -> Self {
+        Self(0)
+    }
+
+    #[inline(always)]
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+}
+
+impl core::ops::BitOrAssign for SystemStateFlags {
+    #[inline(always)]
+    fn bitor_assign(&mut self, other: Self) {
+        self.0 |= other.0;
     }
 }
 #[diagnostic::on_unimplemented(message = "`{Self}` is not a system", label = "invalid system")]
@@ -84,9 +102,14 @@ pub(crate) fn check_system_change_tick(
     if last_run.check_tick(check) {
         let age = check.present_tick().relative_to(*last_run).get();
         warn!(
-            "System '{system_name}' has not run for {age} ticks. \
-            Changes older than {} ticks will not be detected.",
+            "System '",
+            system_name,
+            "' has not run for ",
+            age,
+            " ticks. \
+            Changes older than ",
             Tick::MAX.get() - 1,
+            " ticks will not be detected."
         );
     }
 }

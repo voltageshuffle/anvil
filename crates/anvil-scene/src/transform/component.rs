@@ -1,17 +1,25 @@
 use core::ops::Mul;
 
 use crate::math::{Affine3A, Dir3, Mat3, Mat4, Quat, Vec3};
-use anvil_ecs::component::Component;
 
 /// The entity's place relative to its parent (or the world, for a root): scale, then rotation, then translation.
 ///
 /// Requires a [`GlobalTransform`], which [`TransformPlugin`](super::TransformPlugin) keeps current.
-#[derive(Component, Clone, Copy, Debug, PartialEq)]
-#[require(GlobalTransform)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Transform {
     pub translation: Vec3,
     pub rotation: Quat,
     pub scale: Vec3,
+}
+impl anvil_ecs::component::Component for Transform {
+    fn register_required_components(
+        _requiree: anvil_ecs::component::ComponentId,
+        r: &mut anvil_ecs::component::RequiredComponentsRegistrator,
+    ) {
+        r.register_required::<GlobalTransform>(
+            <GlobalTransform as ::core::default::Default>::default,
+        );
+    }
 }
 
 impl Transform {
@@ -187,15 +195,17 @@ impl Mul<Vec3> for Transform {
 /// changes, so it costs nothing per frame. The spawner writes its [`GlobalTransform`] with it (the world matrix its
 /// [`Transform`] gives below its parents); it still follows an ancestor that moves, since the ancestor's subtree
 /// pass places it.
-#[derive(Component)]
 pub struct StaticTransform;
+anvil_ecs::components!(StaticTransform);
 
 /// The entity's place in the world: [`Transform`] composed down its `ChildOf` chain by
 /// [`TransformPlugin`](super::TransformPlugin), or written directly by systems that pose an entity themselves
-/// (skeleton joints carry only this).
-#[derive(Component, Clone, Copy, Debug, PartialEq)]
-#[component(summary_tick)]
+/// (an entity a system poses itself carries only this).
+#[derive(Clone, Copy, PartialEq)]
 pub struct GlobalTransform(Affine3A);
+impl anvil_ecs::component::Component for GlobalTransform {
+    const HAS_SUMMARY_TICK: bool = true;
+}
 
 impl GlobalTransform {
     pub const IDENTITY: Self = Self(Affine3A::IDENTITY);

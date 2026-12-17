@@ -1,4 +1,5 @@
 use super::{QueryData, QueryFilter};
+use crate::nonmax::NonMaxU32;
 use crate::{
     archetype::{Archetype, ArchetypeEntity, Archetypes},
     change_detection::Tick,
@@ -8,7 +9,6 @@ use crate::{
     world::unsafe_world_cell::UnsafeWorldCell,
 };
 use core::{iter::FusedIterator, ops::Range};
-use nonmax::NonMaxU32;
 
 /// An [`Iterator`] over query results of a [`Query`](crate::system::Query).
 pub struct QueryIter<'w, 's, D: QueryData, F: QueryFilter> {
@@ -240,10 +240,7 @@ impl<'w, 's, D: QueryData, F: QueryFilter> QueryIter<'w, 's, D, F> {
             return accum;
         }
         let table = self.tables.get(archetype.table_id()).debug_checked_unwrap();
-        debug_assert!(
-            archetype.len() == table.entity_count(),
-            "archetype and its table must have the same length. "
-        );
+        debug_assert!(archetype.len() == table.entity_count());
 
         F::set_archetype(
             &mut self.cursor.filter,
@@ -369,8 +366,8 @@ impl<'w, 's, D: QueryData, F: QueryFilter> QueryIterationCursor<'w, 's, D, F> {
             filter,
             table_entities: &[],
             archetype_entities: &[],
-            storage_id_iter: query_state.matched_storage_ids.iter(),
-            is_dense: query_state.is_dense,
+            storage_id_iter: query_state.cache.matched_storage_ids.iter(),
+            is_dense: query_state.cache.is_dense,
             current_len: 0,
             current_row: 0,
         }

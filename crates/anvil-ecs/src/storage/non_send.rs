@@ -10,7 +10,7 @@ use core::cell::UnsafeCell;
 // ANVIL-PATCH: thread ids from anvil_platform, so the non-send drop check works without std.
 use anvil_platform::thread::ThreadId;
 
-/// The type-erased backing storage and metadata for one instance of non send data within a [`World`].
+/// The type-erased backing storage and metadata for one instance of non send data within a [`World`](crate::world::World).
 pub struct NonSendData {
     data: BlobArray,
     is_present: bool,
@@ -26,11 +26,10 @@ impl Drop for NonSendData {
             && self.data.get_drop().is_some()
             && self.origin_thread_id != Some(anvil_platform::thread::current_id())
         {
-            log::warn!(
-                "Attempted drop non-send data {} from thread {:?} while dropping `World` in thread {:?}.  The data will be forgotten instead.",
+            anvil_platform::log::warn!(
+                "Attempted drop non-send data ",
                 self.type_name,
-                self.origin_thread_id,
-                anvil_platform::thread::current_id()
+                " from another thread while dropping `World`.  The data will be forgotten instead."
             );
             self.is_present = false;
         }
@@ -47,22 +46,13 @@ impl NonSendData {
     /// Fast-path check: systems touching non-send data run on the main thread, so this is debug-only.
     #[inline]
     fn debug_validate_access(&self) {
-        debug_assert!(
-            self.origin_thread_id == Some(anvil_platform::thread::current_id()),
-            "non-send data {} accessed off its origin thread",
-            self.type_name
-        );
+        debug_assert!(self.origin_thread_id == Some(anvil_platform::thread::current_id()));
     }
 
     #[inline]
     fn validate_access(&self) {
         if self.origin_thread_id != Some(anvil_platform::thread::current_id()) {
-            panic!(
-                "Attempted to access or drop non-send data {} from thread {:?} on a thread {:?}. This is not allowed. Aborting.",
-                self.type_name,
-                self.origin_thread_id,
-                anvil_platform::thread::current_id()
-            );
+            panic!();
         }
     }
 
@@ -123,7 +113,7 @@ impl NonSendData {
     }
 }
 
-/// The backing store for all non send data stored in the [`World`].
+/// The backing store for all non send data stored in the [`World`](crate::world::World).
 #[derive(Default)]
 pub struct NonSends {
     non_sends: SparseSet<ComponentId, NonSendData>,

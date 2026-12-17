@@ -1,7 +1,15 @@
 //! Small shared utilities: `TypeId` hash maps, `DebugName`, `default()` and `OnDrop`.
 #![no_std]
+#![cfg_attr(
+    test,
+    no_main,
+    feature(custom_test_frameworks),
+    reexport_test_harness_main = "test_main"
+)]
+#![cfg_attr(test, test_runner(anvil_platform::test::runner))]
 
-extern crate alloc;
+#[cfg(test)]
+anvil_platform::test_entry!();
 
 mod debug_info;
 mod default;
@@ -15,7 +23,6 @@ pub use map::*;
 pub mod prelude {
     pub use crate::debug_info::DebugName;
     pub use crate::default;
-    pub use disqualified::ShortName;
 }
 
 use core::mem::ManuallyDrop;

@@ -1,8 +1,8 @@
 use core::{any::TypeId, iter};
 
+use anvil_base::all_tuples_enumerated;
 use anvil_ptr::{MovingPtr, OwningPtr};
 use core::mem::MaybeUninit;
-use variadics_please::all_tuples_enumerated;
 
 use crate::{
     bundle::{Bundle, BundleFromComponents, DynamicBundle},

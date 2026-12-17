@@ -69,7 +69,7 @@ impl<'w, 's, D: QueryData, F: QueryFilter> QueryParIter<'w, 's, D, F> {
     /// Counts only storages the filter may match ([`QueryFilter::may_match`]), so a change-filtered query
     /// over unchanged tables sizes to zero and runs inline, where iteration skips them again per table.
     fn get_batch_size(&self, thread_count: usize) -> (u32, usize, usize) {
-        let id_iter = self.state.matched_storage_ids.iter();
+        let id_iter = self.state.cache.matched_storage_ids.iter();
         // SAFETY: `QueryParIter` holds the world access its state registered, which covers the filter's reads.
         let mut filter = unsafe {
             F::init_fetch(
@@ -81,7 +81,7 @@ impl<'w, 's, D: QueryData, F: QueryFilter> QueryParIter<'w, 's, D, F> {
         };
         // SAFETY: We only read table lengths and, through the filter, data the query may read.
         let tables = unsafe { &self.world.storages().tables };
-        let (max_items, total, nonempty) = if self.state.is_dense {
+        let (max_items, total, nonempty) = if self.state.cache.is_dense {
             id_iter.fold((0usize, 0usize, 0usize), |(max, sum, nonempty), id| {
                 // SAFETY: The if check ensures that matched_storage_ids stores TableIds
                 let table = unsafe { &tables[id.table_id] };

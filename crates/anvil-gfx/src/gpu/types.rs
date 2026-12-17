@@ -105,7 +105,7 @@ flag_set! {
 
 // ---- resources ----
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Extent3d {
     pub width: u32,
     pub height: u32,
@@ -273,7 +273,7 @@ pub struct ComputePipelineDescriptor<'a> {
 }
 
 /// One record of an indexed indirect draw buffer (`VkDrawIndexedIndirectCommand`): [`Self::STRIDE`] bytes.
-#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Clone, Copy)]
 #[repr(C)]
 pub struct DrawIndexedIndirectCommand {
     pub index_count: u32,
@@ -282,6 +282,8 @@ pub struct DrawIndexedIndirectCommand {
     pub vertex_offset: i32,
     pub first_instance: u32,
 }
+
+anvil_base::unsafe_pod!(DrawIndexedIndirectCommand);
 
 impl DrawIndexedIndirectCommand {
     pub const STRIDE: u32 = core::mem::size_of::<Self>() as u32;
@@ -328,7 +330,7 @@ pub struct Rendering<'a> {
 
 /// The window's present mode with the fallback chain of [`super::Surface`]: AutoVsync / FifoRelaxed →
 /// FIFO_RELAXED → FIFO; AutoNoVsync / Immediate → IMMEDIATE → MAILBOX → FIFO; others → themselves → FIFO.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PresentMode {
     AutoVsync,
     AutoNoVsync,

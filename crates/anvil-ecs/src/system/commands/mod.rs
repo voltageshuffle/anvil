@@ -1,7 +1,6 @@
 pub mod command;
 pub mod entity_command;
 
-use anvil_ecs_macros::SystemParam;
 use anvil_ptr::move_as_ptr;
 pub use command::Command;
 pub use entity_command::{EntityCommand, Missing};
@@ -19,11 +18,12 @@ use crate::{
     world::{CommandQueue, EntityWorldMut, FromWorld, World},
 };
 
-#[derive(SystemParam)]
+crate::system_param! {
 pub struct Commands<'w, 's> {
     queue: Deferred<'s, CommandQueue>,
     entities: &'w Entities,
     allocator: &'w EntityAllocator,
+}
 }
 
 // SAFETY: All commands [`Command`] implement [`Send`]
@@ -64,9 +64,7 @@ impl<'w, 's> Commands<'w, 's> {
     pub fn spawn_empty(&mut self) -> EntityCommands<'_> {
         let entity = self.allocator.alloc();
         self.queue(move |world: &mut World| {
-            world
-                .spawn_empty_at(entity)
-                .unwrap_or_else(|error| panic!("Encountered an error in a spawn command: {error}"));
+            world.spawn_empty_at(entity).unwrap_or_else(|_| panic!());
         });
         self.entity(entity)
     }
@@ -75,9 +73,7 @@ impl<'w, 's> Commands<'w, 's> {
         let entity = self.allocator.alloc();
         self.queue(move |world: &mut World| {
             move_as_ptr!(bundle);
-            world
-                .spawn_at(entity, bundle)
-                .unwrap_or_else(|error| panic!("Encountered an error in a spawn command: {error}"));
+            world.spawn_at(entity, bundle).unwrap_or_else(|_| panic!());
         });
         self.entity(entity)
     }

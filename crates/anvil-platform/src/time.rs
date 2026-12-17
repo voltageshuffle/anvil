@@ -1,10 +1,11 @@
-//! A monotonic clock and a precise sleep.
+//! A monotonic clock, a precise sleep, the wall clock, and the local time of day ([`local_now`]: on Linux our
+//! own reading of the TZif zone, `zone`).
 
 use core::ops::{Add, AddAssign, Sub};
 use core::time::Duration;
 
 /// A point on the OS monotonic clock, in nanoseconds since an arbitrary origin.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Instant(u64);
 
 impl Instant {
@@ -64,40 +65,36 @@ impl Sub<Instant> for Instant {
     }
 }
 
-#[cfg(target_os = "linux")]
-fn now_ns() -> u64 {
-    let ts = clock_time(libc::CLOCK_MONOTONIC);
-    ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
-}
-
+/// The monotonic clock through the vDSO (`sys::linux::clock_gettime`).
 #[cfg(target_os = "linux")]
 #[inline]
-fn clock_time(clock: libc::clockid_t) -> libc::timespec {
-    let mut ts = core::mem::MaybeUninit::<libc::timespec>::uninit();
-    // SAFETY: ts is writable; clock_gettime cannot fail for the monotonic / realtime clock and a valid pointer,
-    // so it initializes ts.
-    unsafe {
-        let r = libc::clock_gettime(clock, ts.as_mut_ptr());
-        debug_assert_eq!(r, 0);
-        ts.assume_init()
-    }
+fn now_ns() -> u64 {
+    use crate::sys::linux::*;
+    let ts = clock_gettime(CLOCK_MONOTONIC);
+    ts.sec as u64 * 1_000_000_000 + ts.nsec as u64
 }
 
 /// Sleeps at least `d`, resuming after signals.
 #[cfg(target_os = "linux")]
 pub fn sleep(d: Duration) {
-    let mut req = libc::timespec {
-        tv_sec: d.as_secs().min(i64::MAX as u64) as libc::time_t,
-        tv_nsec: d.subsec_nanos() as _,
+    use crate::sys::linux::*;
+    let mut req = Timespec {
+        sec: d.as_secs().min(i64::MAX as u64) as i64,
+        nsec: i64::from(d.subsec_nanos()),
     };
     loop {
-        let mut rem = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
+        let mut rem = Timespec::default();
+        // SAFETY: both pointers are valid timespecs; a relative sleep on the monotonic clock.
+        let r = unsafe {
+            syscall4(
+                SYS_CLOCK_NANOSLEEP,
+                CLOCK_MONOTONIC as usize,
+                0,
+                &req as *const Timespec as usize,
+                &mut rem as *mut Timespec as usize,
+            )
         };
-        // SAFETY: both pointers are valid timespecs.
-        let r = unsafe { libc::clock_nanosleep(libc::CLOCK_MONOTONIC, 0, &req, &mut rem) };
-        if r != libc::EINTR {
+        if r != -EINTR {
             return;
         }
         req = rem;
@@ -174,11 +171,63 @@ fn sleep_remaining(start: Instant, d: Duration) {
     }
 }
 
+#[cfg(target_os = "linux")]
+mod zone;
+
+/// A wall-clock reading in the local time zone.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct LocalTime {
+    pub year: i32,
+    /// 1-12.
+    pub month: u8,
+    /// 1-31.
+    pub day: u8,
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+}
+
+/// The local date and time of day now (the zone is read once, at the first call).
+#[cfg(target_os = "linux")]
+pub fn local_now() -> LocalTime {
+    static ZONE: crate::sync::LazyLock<zone::Zone> = crate::sync::LazyLock::new(zone::Zone::load);
+    let t = unix_now().as_secs() as i64;
+    let local = t + ZONE.offset(t);
+    let (year, month, day) = zone::civil(zone::days(local));
+    let s = local.rem_euclid(86400);
+    LocalTime {
+        year: year as i32,
+        month,
+        day,
+        hour: (s / 3600) as u8,
+        minute: (s / 60 % 60) as u8,
+        second: (s % 60) as u8,
+    }
+}
+
+/// The local date and time of day now.
+#[cfg(windows)]
+pub fn local_now() -> LocalTime {
+    use crate::sys::windows::*;
+    let mut st = SYSTEMTIME::default();
+    // SAFETY: valid out pointer.
+    unsafe { GetLocalTime(&mut st) };
+    LocalTime {
+        year: i32::from(st.year),
+        month: st.month as u8,
+        day: st.day as u8,
+        hour: st.hour as u8,
+        minute: st.minute as u8,
+        second: st.second as u8,
+    }
+}
+
 /// The wall clock: time since the Unix epoch (not monotonic; for seeds and timestamps only).
 #[cfg(target_os = "linux")]
 pub fn unix_now() -> Duration {
-    let ts = clock_time(libc::CLOCK_REALTIME);
-    Duration::new(ts.tv_sec.max(0) as u64, ts.tv_nsec as u32)
+    use crate::sys::linux::*;
+    let ts = clock_gettime(CLOCK_REALTIME);
+    Duration::new(ts.sec.max(0) as u64, ts.nsec as u32)
 }
 
 /// The wall clock: time since the Unix epoch (not monotonic; for seeds and timestamps only).

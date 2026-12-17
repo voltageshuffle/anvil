@@ -3,10 +3,9 @@ use crate::{
     component::ComponentId,
     message::{Message, Messages},
     ptr::OwningPtr,
-    resource::Resource,
     world::{World, unsafe_world_cell::UnsafeWorldCell},
 };
-use alloc::vec::Vec;
+use anvil_platform::vec::Vec;
 use core::any::TypeId;
 
 struct RegisteredMessage {
@@ -19,17 +18,17 @@ struct RegisteredMessage {
 
 /// Every [`Messages`] queue made through [`register_message`](Self::register_message), in two lists that
 /// [`message_update_system`](crate::message::message_update_system) steps once per frame: `frame` queues every
-/// frame, `simulation` queues only when `should_update` allows it. ANVIL-PATCH: the frame list and the single
-/// system stepping both replace the app crate's second registry.
-#[derive(Resource, Default)]
+/// frame, `simulation` queues only when `should_update` allows it.
+#[derive(Default)]
 pub struct MessageRegistry {
     pub should_update: ShouldUpdateMessages,
     simulation: Vec<RegisteredMessage>,
     frame: Vec<RegisteredMessage>,
 }
+crate::resources!(MessageRegistry);
 
 /// Controls whether or not the simulation queues in a [`MessageRegistry`] should be updated.
-#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub enum ShouldUpdateMessages {
     #[default]
     Always,

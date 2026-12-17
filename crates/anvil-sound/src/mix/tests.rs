@@ -1,5 +1,7 @@
 use super::*;
 use crate::bank::{self, Pcm};
+use anvil_platform::slice::SliceExt;
+use anvil_platform::vec;
 
 /// A bus driven by hand: voices go in through `inbox`, finished ones come back through `grave`.
 struct Rig {
@@ -47,13 +49,13 @@ fn make(
 
 fn play(rig: &mut Rig, voice: Voice3d, volume: f32, speed: f32) -> VoiceId {
     let (v, id) = make(&mut rig.starter, voice, volume, speed);
-    assert!(rig.inbox.push(v).is_ok(), "inbox has room");
+    assert!(rig.inbox.push(v).is_ok());
     id
 }
 
 /// A voice of bank file `bytes` / `pcm`.
 fn file(bytes: Vec<u8>, pcm: Option<Pcm>, looped: bool, ears: Option<[f32; 2]>) -> Voice3d {
-    let id = bank::insert(bytes.into(), pcm).expect("bank slot");
+    let id = bank::insert(bytes, pcm).expect("bank slot");
     Voice3d::new(id, looped, ears)
 }
 
@@ -105,9 +107,8 @@ fn wav16(channels: u16, samples: &[i16]) -> Vec<u8> {
 /// ends on, looping included. Catches off-by-one at the last / first frame, the priming of a stream, channel
 /// skipping and the loop seam.
 #[cfg(feature = "wav")]
-#[test]
+#[test_case]
 fn pcm_stream_and_live_voices_sound_alike() {
-    use alloc::format;
     const N: usize = 1000;
     const BLOCKS: usize = 14;
     for channels in [1u16, 2, 3] {
@@ -123,7 +124,7 @@ fn pcm_stream_and_live_voices_sound_alike() {
                         1 => file(wav.clone(), None, looped, None),
                         _ => {
                             let (mut live, input) = LiveAudio::new(OUT_HZ).expect("a free stream");
-                            assert_eq!(live.push(&floats), floats.len() / 2);
+                            assert!(live.push(&floats) == floats.len() / 2);
                             live.close();
                             Voice3d::live(input)
                         }
@@ -145,16 +146,14 @@ fn pcm_stream_and_live_voices_sound_alike() {
                 }
                 for kind in kinds {
                     let (got, end) = render(kind);
-                    let what =
-                        format!("kind {kind} channels {channels} looped {looped} speed {speed}");
-                    assert_eq!(end, want_end, "ends in the same block: {what}");
-                    assert_eq!(got.len(), want.len());
-                    for (i, (g, w)) in got.iter().zip(&want).enumerate() {
-                        assert!((g - w).abs() < 1e-5, "{what}: sample {i}: {g} != {w}");
+                    assert!(end == want_end);
+                    assert!(got.len() == want.len());
+                    for (g, w) in got.iter().zip(&want) {
+                        assert!((g - w).abs() < 1e-5);
                     }
                 }
-                assert!(want.iter().any(|s| s.abs() > 0.1), "the voice made sound");
-                assert_eq!(want_end.is_some(), !looped);
+                assert!(want.iter().any(|s| s.abs() > 0.1));
+                assert!(want_end.is_some() == !looped);
             }
         }
     }
@@ -163,7 +162,7 @@ fn pcm_stream_and_live_voices_sound_alike() {
 /// Bookkeeping of the bus: a voice that finished while the grave was full stays in the list but is not mixed again
 /// (a non-looped voice does not keep its position when it ends, so a second `mix` would replay its last block); the
 /// list never outgrows `cap`; every voice, stopped or played out or paused, is handed back exactly once.
-#[test]
+#[test_case]
 fn finished_voices_wait_for_the_grave_and_come_back_once() {
     // Two voices end in one block, the grave holds one.
     let mut rig = Rig::new(4, 4, 1);
@@ -172,22 +171,19 @@ fn finished_voices_wait_for_the_grave_and_come_back_once() {
     let out = rig.block();
     for f in 0..BLOCK {
         let want = if f < 100 { 1.0 } else { 0.0 };
-        assert_eq!(out[2 * f..2 * f + 2], [want, want], "frame {f}");
+        assert!(out[2 * f..2 * f + 2] == [want, want]);
     }
     assert!(a.finished() && b.finished());
-    assert_eq!(rig.voices(), 1, "one went to the grave, one waits for room");
-    assert!(
-        rig.block().iter().all(|&s| s == 0.0),
-        "the waiting voice is silent"
-    );
+    assert!(rig.voices() == 1);
+    assert!(rig.block().iter().all(|&s| s == 0.0));
     let first = rig.grave.pop().expect("a voice came back");
     rig.block();
     let second = rig
         .grave
         .pop()
         .expect("the other follows once there is room");
-    assert_ne!(first.id, second.id);
-    assert_eq!(rig.voices(), 0);
+    assert!(first.id != second.id);
+    assert!(rig.voices() == 0);
 
     // Nine voices through a bus of three, a grave of one drained one voice per block.
     let mut rig = Rig::new(3, 2, 1);
@@ -214,7 +210,7 @@ fn finished_voices_wait_for_the_grave_and_come_back_once() {
             }
         }
         rig.block();
-        assert!(rig.voices() <= 3, "block {block}");
+        assert!(rig.voices() <= 3);
         if block == 30 {
             // The endless voices (looped, some of them paused) are let go.
             for (i, c) in ctls.iter().enumerate() {
@@ -230,15 +226,15 @@ fn finished_voices_wait_for_the_grave_and_come_back_once() {
             break;
         }
     }
-    assert_eq!(back.len(), 9, "every voice came back");
+    assert!(back.len() == 9);
     back.sort();
     back.dedup();
-    assert_eq!(back.len(), 9, "none came back twice");
+    assert!(back.len() == 9);
 }
 
 /// The callback's size does not matter (the stream is cut into [`BLOCK`]s and carried over), and what reaches the
 /// device is always inside ±1 and finite, however many voices pile up and whatever a file holds.
-#[test]
+#[test_case]
 fn pump_is_chunk_size_independent_and_never_leaves_the_range() {
     let stereo: Vec<f32> = noise(777 * 2).iter().map(|&s| s as f32 / 32768.0).collect();
     let mono: Vec<f32> = noise(500).iter().map(|&s| s as f32 / 32768.0).collect();
@@ -258,8 +254,8 @@ fn pump_is_chunk_size_independent_and_never_leaves_the_range() {
         p.fill(&mut pieces[at..at + n]);
         at += n;
     }
-    assert_eq!(at, pieces.len());
-    assert!(whole == pieces, "output depends on the callback size");
+    assert!(at == pieces.len());
+    assert!(whole == pieces);
 
     let loud = |gain: f32, extra: Option<f32>| {
         let mut rig = Rig::new(65, 128, 128);
@@ -273,27 +269,18 @@ fn pump_is_chunk_size_independent_and_never_leaves_the_range() {
         Pump::new(rig.state).fill(&mut out);
         out
     };
-    assert!(
-        loud(0.5, None).iter().all(|&s| s == 1.0),
-        "32.0 clips to 1.0"
-    );
-    assert!(
-        loud(-0.5, None).iter().all(|&s| s == -1.0),
-        "-32.0 clips to -1.0"
-    );
+    assert!(loud(0.5, None).iter().all(|&s| s == 1.0));
+    assert!(loud(-0.5, None).iter().all(|&s| s == -1.0));
     for poison in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         let out = loud(0.01, Some(poison));
-        assert!(
-            out.iter().all(|s| s.is_finite() && s.abs() <= 1.0),
-            "{poison} leaked"
-        );
+        assert!(out.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
     }
 }
 
 /// A live voice that runs dry holds its place and resumes when frames arrive: whatever the batch sizes, every
 /// pushed frame is heard, in order (a stall may repeat the held frame, never skip one), none is left in the queue
 /// and the clock a video follows counts exactly the frames taken.
-#[test]
+#[test_case]
 fn live_voice_hears_every_frame_in_order_across_underruns() {
     let (mut live, input) = LiveAudio::new(OUT_HZ).expect("a free stream");
     let mut rig = Rig::new(2, 2, 2);
@@ -304,13 +291,13 @@ fn live_voice_hears_every_frame_in_order_across_underruns() {
         for f in rig.block().chunks(2) {
             if f[0] != 0.0 {
                 heard.push(f[0]);
-                assert!((f[0] + f[1]).abs() < 1e-5, "channels stay paired: {f:?}");
+                assert!((f[0] + f[1]).abs() < 1e-5);
             }
         }
     };
     for n in [0, 1, 2, 0, 5, 300, 3, 0, 700, 1, 0] {
         for _ in 0..n {
-            assert_eq!(live.push(&[frame(sent), -frame(sent)]), 1);
+            assert!(live.push(&[frame(sent), -frame(sent)]) == 1);
             sent += 1;
         }
         listen(&mut rig);
@@ -319,11 +306,11 @@ fn live_voice_hears_every_frame_in_order_across_underruns() {
     for _ in 0..8 {
         listen(&mut rig);
     }
-    assert!(ctl.finished(), "closed and drained");
-    assert_eq!(live.played(), sent as f32 / OUT_HZ as f32);
+    assert!(ctl.finished());
+    assert!(live.played() == (sent as f32 / OUT_HZ as f32));
     heard.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
-    assert_eq!(heard.len(), sent, "a frame was skipped or invented");
+    assert!(heard.len() == sent);
     for (k, h) in heard.iter().enumerate() {
-        assert!((h - frame(k)).abs() < 1e-5, "frame {k} heard as {h}");
+        assert!((h - frame(k)).abs() < 1e-5);
     }
 }

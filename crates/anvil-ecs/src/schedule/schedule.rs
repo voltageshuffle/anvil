@@ -2,19 +2,19 @@
     clippy::module_inception,
     reason = "`schedule::schedule` holds the `Schedule` type"
 )]
-use alloc::{
+use crate::bitset::BitSet;
+use anvil_base::collections::HashSet;
+use anvil_platform::slice::SliceExt;
+use anvil_platform::{
     format,
     string::{String, ToString},
     vec,
     vec::Vec,
 };
-use anvil_base::collections::{HashMap, HashSet};
-use fixedbitset::FixedBitSet;
 
 use crate::change_detection::CheckChangeTicks;
 use crate::{
     label,
-    resource::Resource,
     schedule::*,
     system::{ErasedSystem, SystemStateFlags},
     world::World,
@@ -24,10 +24,11 @@ use Direction::{Incoming, Outgoing};
 
 /// Resource that stores [`Schedule`]s by label id, excluding the one currently running. The id of a label is its
 /// index (see [`crate::label`]); a slot is empty until a schedule with that label is inserted.
-#[derive(Default, Resource)]
+#[derive(Default)]
 pub struct Schedules {
     inner: Vec<Option<Schedule>>,
 }
+crate::resources!(Schedules);
 
 impl Schedules {
     pub fn insert(&mut self, schedule: Schedule) -> Option<Schedule> {
@@ -120,11 +121,8 @@ impl Schedule {
     pub fn run(&mut self, world: &mut World) {
         world.check_change_ticks();
         self.initialize(world).unwrap_or_else(|e| {
-            panic!(
-                "Error when initializing schedule {}: {}",
-                label::schedule_name(self.label),
-                e.describe(&self.graph)
-            )
+            anvil_platform::log::error!(e.describe(&self.graph));
+            panic!()
         });
 
         let arena = self.graph.systems.arena_base();
@@ -165,7 +163,8 @@ pub struct ScheduleGraph {
     set_systems: DagGroups<SystemSetKey, SystemKey>,
     anonymous_sets: u32,
     changed: bool,
-    pub(super) auto_sync_points: HashMap<u32, SystemKey>,
+    /// Auto-inserted sync point by distance (dense, `None` until made).
+    pub(super) auto_sync_points: Vec<Option<SystemKey>>,
 }
 
 impl ScheduleGraph {
@@ -383,12 +382,12 @@ impl ScheduleGraph {
         hierarchy_reachability: Reachability,
     ) -> SystemSchedule {
         let dg_system_ids = flat_dependency.get_toposort().unwrap().to_vec();
-        let dg_system_idx_map = dg_system_ids
-            .iter()
-            .cloned()
-            .enumerate()
-            .map(|(i, id)| (id, i))
-            .collect::<HashMap<_, _>>();
+        // Position in the dependency toposort by `SystemKey::dense()`; keys are indices into `systems`.
+        let sys_count = self.systems.len();
+        let mut dg_system_idx = vec![u32::MAX; sys_count];
+        for (i, id) in dg_system_ids.iter().enumerate() {
+            dg_system_idx[id.dense()] = i as u32;
+        }
 
         let hierarchy_toposort = self.hierarchy.get_toposort().unwrap();
         let hg_systems = hierarchy_toposort
@@ -407,47 +406,58 @@ impl ScheduleGraph {
             })
             .unzip();
 
-        let sys_count = self.systems.len();
         let set_with_conditions_count = hg_set_ids.len();
 
-        let words = sys_count.div_ceil(usize::BITS as usize);
-        let mut systems_in_sets_with_conditions = vec![0usize; set_with_conditions_count * words];
+        let words = sys_count.div_ceil(64);
+        let mut systems_in_sets_with_conditions = vec![0u64; set_with_conditions_count * words];
         for (i, &row) in hg_set_with_conditions_idxs.iter().enumerate() {
             let bits = &mut systems_in_sets_with_conditions[i * words..(i + 1) * words];
             for &(col, sys_key) in &hg_systems {
-                let idx = dg_system_idx_map[&sys_key];
+                let idx = dg_system_idx[sys_key.dense()] as usize;
                 if hierarchy_reachability.contains(row, col) {
-                    bits[idx / usize::BITS as usize] |= 1 << (idx % usize::BITS as usize);
+                    bits[idx / 64] |= 1 << (idx % 64);
                 }
             }
         }
 
-        let mut ancestors: Vec<Vec<u32>> = vec![Vec::new(); sys_count];
+        // Conditioned sets containing each system, as (system position, set index) pairs, then
+        // counting-sorted by system position into `system_set_offsets` / `system_set_ids`
+        // (set indices stay ascending within a system).
+        let mut pairs: Vec<(u32, u32)> = Vec::new();
         for &(col, sys_key) in &hg_systems {
-            let i = dg_system_idx_map[&sys_key];
+            let i = dg_system_idx[sys_key.dense()];
             for (idx, &row) in hg_set_with_conditions_idxs
                 .iter()
                 .enumerate()
                 .take_while(|&(_idx, &row)| row < col)
             {
                 if hierarchy_reachability.contains(row, col) {
-                    ancestors[i].push(idx as u32);
+                    pairs.push((i, idx as u32));
                 }
             }
         }
-        let mut system_set_offsets = Vec::with_capacity(sys_count + 1);
-        let mut system_set_ids = Vec::new();
-        system_set_offsets.push(0);
-        for list in &ancestors {
-            system_set_ids.extend_from_slice(list);
-            system_set_offsets.push(system_set_ids.len() as u32);
+        let mut system_set_offsets = vec![0u32; sys_count + 1];
+        for &(i, _) in &pairs {
+            system_set_offsets[i as usize + 1] += 1;
+        }
+        let mut running = 0;
+        for offset in &mut system_set_offsets {
+            running += *offset;
+            *offset = running;
+        }
+        let mut system_set_ids = vec![0u32; pairs.len()];
+        let mut cursor = system_set_offsets.clone();
+        for &(i, set) in &pairs {
+            let at = &mut cursor[i as usize];
+            system_set_ids[*at as usize] = set;
+            *at += 1;
         }
 
         SystemSchedule {
             systems: Vec::with_capacity(sys_count),
             system_conditions: Vec::with_capacity(sys_count),
-            sync_points: FixedBitSet::with_capacity(sys_count),
-            deferred: FixedBitSet::with_capacity(sys_count),
+            sync_points: BitSet::with_bits(sys_count),
+            deferred: BitSet::with_bits(sys_count),
             set_conditions: Vec::with_capacity(set_with_conditions_count),
             condition_entries: Vec::new(),
             system_ids: dg_system_ids,
@@ -475,10 +485,10 @@ impl ScheduleGraph {
             let index = schedule.systems.len();
             schedule
                 .sync_points
-                .set(index, node.entry.is_apply_deferred());
+                .set_in_range(index, node.entry.is_apply_deferred());
             schedule
                 .deferred
-                .set(index, node.flags.contains(SystemStateFlags::DEFERRED));
+                .set_in_range(index, node.flags.contains(SystemStateFlags::DEFERRED));
             schedule.systems.push(node.entry);
             let start = schedule.condition_entries.len();
             schedule
@@ -534,15 +544,15 @@ impl ScheduleGraph {
         match *id {
             NodeId::System(key) => {
                 let name = self.systems.name(key);
-                let name = name.shortname().to_string();
+                let name = name.to_string();
                 if report_sets {
                     let sets = self.names_of_sets_containing_node(id);
                     if sets.is_empty() {
                         name
                     } else if sets.len() == 1 {
-                        format!("{name} (in set {})", sets[0])
+                        format!(name, " (in set ", sets[0], ")")
                     } else {
-                        format!("{name} (in sets {})", sets.join(", "))
+                        format!(name, " (in sets ", sets.join(", "), ")")
                     }
                 } else {
                     name
@@ -561,12 +571,13 @@ impl ScheduleGraph {
 
     fn anonymous_set_name(&self, id: &NodeId) -> String {
         format!(
-            "({})",
+            "(",
             self.hierarchy
                 .edges_directed(*id, Outgoing)
                 .map(|(_, member_id)| self.get_node_name_inner(&member_id, false))
-                .reduce(|a, b| format!("{a}, {b}"))
-                .unwrap_or_default()
+                .reduce(|a, b| format!(a, ", ", b))
+                .unwrap_or_default(),
+            ")"
         )
     }
 

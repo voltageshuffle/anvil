@@ -6,7 +6,7 @@
 //! when it no longer wants the file; that succeeds only once every reader is gone, so a voice or decode job
 //! never reads freed memory, and a `false` just means "ask again later". [`Reader`]s are made only by the owner's
 //! thread (the playing voice is built there), so a free cannot race a new reader.
-use alloc::boxed::Box;
+use anvil_platform::vec::Vec;
 use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 /// Files the bank holds at once.
@@ -39,25 +39,28 @@ static SLOTS: [Slot; SOUNDS] = [const {
 
 /// A WAV decoded up front: `channels` interleaved samples per frame.
 pub struct Pcm {
-    pub samples: Box<[f32]>,
+    pub samples: Vec<f32>,
     pub channels: u16,
     pub rate: u32,
 }
 
 /// Stores a file (and its decoded samples) and returns its id; `None` when the bank is full.
-pub fn insert(bytes: Box<[u8]>, pcm: Option<Pcm>) -> Option<u32> {
+pub fn insert(mut bytes: Vec<u8>, pcm: Option<Pcm>) -> Option<u32> {
     let id = claim()?;
     let s = &SLOTS[id as usize];
-    s.bytes_len.store(bytes.len(), Ordering::Relaxed);
-    s.bytes
-        .store(Box::into_raw(bytes).cast::<u8>(), Ordering::Relaxed);
-    if let Some(p) = pcm {
-        s.pcm_len.store(p.samples.len(), Ordering::Relaxed);
+    // Stored as pointer and length: shrunk first, so the capacity is the length (`free` rebuilds the `Vec`).
+    bytes.shrink_to_fit();
+    let (ptr, len, _) = bytes.into_raw_parts();
+    s.bytes_len.store(len, Ordering::Relaxed);
+    s.bytes.store(ptr, Ordering::Relaxed);
+    if let Some(mut p) = pcm {
+        p.samples.shrink_to_fit();
+        let (ptr, len, _) = p.samples.into_raw_parts();
+        s.pcm_len.store(len, Ordering::Relaxed);
         s.pcm_channels
             .store(u32::from(p.channels), Ordering::Relaxed);
         s.pcm_rate.store(p.rate, Ordering::Relaxed);
-        s.pcm
-            .store(Box::into_raw(p.samples).cast::<f32>(), Ordering::Relaxed);
+        s.pcm.store(ptr, Ordering::Relaxed);
     }
     Some(id)
 }
@@ -90,14 +93,14 @@ pub fn free(id: u32) -> bool {
     }
     let bytes = s.bytes.swap(core::ptr::null_mut(), Ordering::Relaxed);
     let len = s.bytes_len.swap(0, Ordering::Relaxed);
-    // SAFETY: `insert` stored the pointer and length of a `Box<[u8]>`; no reader is left to see it, and the
+    // SAFETY: `insert` stored the pointer and length of a `Vec<u8>`; no reader is left to see it, and the
     // swap hands it out once.
-    drop(unsafe { Box::from_raw(core::ptr::slice_from_raw_parts_mut(bytes, len)) });
+    drop(unsafe { Vec::from_raw_parts(bytes, len, len) });
     let pcm = s.pcm.swap(core::ptr::null_mut(), Ordering::Relaxed);
     if !pcm.is_null() {
         let len = s.pcm_len.swap(0, Ordering::Relaxed);
-        // SAFETY: as above, for the `Box<[f32]>`.
-        drop(unsafe { Box::from_raw(core::ptr::slice_from_raw_parts_mut(pcm, len)) });
+        // SAFETY: as above, for the `Vec<f32>`.
+        drop(unsafe { Vec::from_raw_parts(pcm, len, len) });
     }
     USED[id as usize / 64].fetch_and(!(1 << (id % 64)), Ordering::Release);
     true
@@ -122,7 +125,7 @@ impl Reader {
 
     pub fn bytes(&self) -> &[u8] {
         let s = self.slot();
-        // SAFETY: the slot holds a `Box<[u8]>` until the owner frees it, which it cannot while `self` counts.
+        // SAFETY: the slot holds a `Vec<u8>` until the owner frees it, which it cannot while `self` counts.
         unsafe {
             core::slice::from_raw_parts(
                 s.bytes.load(Ordering::Relaxed),
@@ -135,7 +138,7 @@ impl Reader {
     pub fn pcm(&self) -> Option<(&[f32], u16, u32)> {
         let s = self.slot();
         let p = s.pcm.load(Ordering::Relaxed);
-        // SAFETY: as in `bytes`, for the `Box<[f32]>`.
+        // SAFETY: as in `bytes`, for the `Vec<f32>`.
         (!p.is_null()).then(|| unsafe {
             (
                 core::slice::from_raw_parts(p, s.pcm_len.load(Ordering::Relaxed)),

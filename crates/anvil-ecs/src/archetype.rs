@@ -1,5 +1,6 @@
 //! Types for defining [`Archetype`]s, collections of entities that have the same set of
 
+use crate::nonmax::NonMaxU32;
 use crate::{
     bundle::BundleId,
     component::{ComponentId, Components, RequiredComponentConstructor, StorageType},
@@ -8,15 +9,14 @@ use crate::{
     query::DebugCheckedUnwrap,
     storage::{ImmutableSparseSet, SparseArray, SparseSet, TableId, TableRow},
 };
-use alloc::{boxed::Box, vec::Vec};
 use anvil_base::collections::{HashMap, hash_map::Entry};
+use anvil_platform::vec::Vec;
 use core::{
     hash::Hash,
     ops::{Index, IndexMut, RangeFrom},
 };
-use nonmax::NonMaxU32;
 
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Copy, Clone, Eq, PartialEq)]
 // SAFETY: Must be repr(transparent) due to the safety requirements on EntityLocation
 #[repr(transparent)]
 pub struct ArchetypeRow(NonMaxU32);
@@ -33,7 +33,7 @@ impl ArchetypeRow {
     }
 }
 
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash, PartialOrd, Ord)]
+#[derive(Copy, Clone, Eq, PartialEq, Hash, PartialOrd, Ord)]
 // SAFETY: Must be repr(transparent) due to the safety requirements on EntityLocation
 #[repr(transparent)]
 pub struct ArchetypeId(u32);
@@ -60,9 +60,9 @@ pub(crate) enum ComponentStatus {
 
 pub(crate) struct ArchetypeAfterBundleInsert {
     pub archetype_id: ArchetypeId,
-    bundle_status: Box<[ComponentStatus]>,
-    pub required_components: Box<[RequiredComponentConstructor]>,
-    inserted: Box<[ComponentId]>,
+    bundle_status: Vec<ComponentStatus>,
+    pub required_components: Vec<RequiredComponentConstructor>,
+    inserted: Vec<ComponentId>,
     added_len: usize,
 }
 
@@ -134,8 +134,8 @@ impl Edges {
         &mut self,
         bundle_id: BundleId,
         archetype_id: ArchetypeId,
-        bundle_status: impl Into<Box<[ComponentStatus]>>,
-        required_components: impl Into<Box<[RequiredComponentConstructor]>>,
+        bundle_status: impl Into<Vec<ComponentStatus>>,
+        required_components: impl Into<Vec<RequiredComponentConstructor>>,
         mut added: Vec<ComponentId>,
         existing: Vec<ComponentId>,
     ) {
@@ -149,7 +149,7 @@ impl Edges {
                 bundle_status: bundle_status.into(),
                 required_components: required_components.into(),
                 added_len,
-                inserted: added.into(),
+                inserted: added,
             },
         );
     }
@@ -212,19 +212,58 @@ pub(crate) struct ArchetypeSwapRemoveResult {
     pub(crate) table_row: TableRow,
 }
 
-bitflags::bitflags! {
-    #[derive(Clone, Copy)]
-    pub(crate) struct ArchetypeFlags: u32 {
-        const ON_INSERT_HOOK = (1 << 0);
-        const ON_DISCARD_HOOK = (1 << 1);
-        const ON_REMOVE_HOOK = (1 << 2);
-        const ON_DESPAWN_HOOK = (1 << 3);
-        const ON_INSERT_OBSERVER = (1 << 4);
-        const ON_REMOVE_OBSERVER = (1 << 5);
+/// Which hooks and observers the components of an archetype have.
+#[derive(Clone, Copy)]
+pub(crate) struct ArchetypeFlags(u8);
+
+impl ArchetypeFlags {
+    pub(crate) const ON_INSERT_HOOK: Self = Self(1 << 0);
+    pub(crate) const ON_DISCARD_HOOK: Self = Self(1 << 1);
+    pub(crate) const ON_REMOVE_HOOK: Self = Self(1 << 2);
+    pub(crate) const ON_DESPAWN_HOOK: Self = Self(1 << 3);
+    pub(crate) const ON_INSERT_OBSERVER: Self = Self(1 << 4);
+    pub(crate) const ON_REMOVE_OBSERVER: Self = Self(1 << 5);
+
+    #[inline(always)]
+    pub(crate) const fn empty() -> Self {
+        Self(0)
+    }
+
+    #[inline(always)]
+    pub(crate) const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    #[inline(always)]
+    pub(crate) const fn insert(&mut self, other: Self) {
+        self.0 |= other.0;
+    }
+
+    #[inline(always)]
+    pub(crate) const fn remove(&mut self, other: Self) {
+        self.0 &= !other.0;
+    }
+
+    #[inline(always)]
+    pub(crate) const fn set(&mut self, other: Self, on: bool) {
+        if on {
+            self.insert(other);
+        } else {
+            self.remove(other);
+        }
     }
 }
 
-/// Metadata for a single archetype within a [`World`].
+impl core::ops::BitOr for ArchetypeFlags {
+    type Output = Self;
+
+    #[inline(always)]
+    fn bitor(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
+/// Metadata for a single archetype within a [`World`](crate::world::World).
 pub struct Archetype {
     id: ArchetypeId,
     table_id: TableId,
@@ -428,7 +467,7 @@ impl Archetype {
 }
 
 /// The next [`ArchetypeId`] in an [`Archetypes`] collection.
-#[derive(Debug, Copy, Clone, PartialEq)]
+#[derive(Copy, Clone, PartialEq)]
 pub struct ArchetypeGeneration(pub(crate) ArchetypeId);
 
 impl ArchetypeGeneration {
@@ -440,8 +479,8 @@ impl ArchetypeGeneration {
 
 #[derive(Hash, PartialEq, Eq)]
 struct ArchetypeComponents {
-    table_components: Box<[ComponentId]>,
-    sparse_set_components: Box<[ComponentId]>,
+    table_components: Vec<ComponentId>,
+    sparse_set_components: Vec<ComponentId>,
 }
 
 #[derive(Default)]
@@ -462,7 +501,7 @@ impl ComponentIndex {
     }
 }
 
-/// The backing store of all [`Archetype`]s within a [`World`].
+/// The backing store of all [`Archetype`]s within a [`World`](crate::world::World).
 pub struct Archetypes {
     pub(crate) archetypes: Vec<Archetype>,
     by_components: HashMap<ArchetypeComponents, ArchetypeId>,
@@ -560,8 +599,8 @@ impl Archetypes {
         sparse_set_components: Vec<ComponentId>,
     ) -> ArchetypeId {
         let archetype_identity = ArchetypeComponents {
-            sparse_set_components: sparse_set_components.into_boxed_slice(),
-            table_components: table_components.into_boxed_slice(),
+            sparse_set_components,
+            table_components,
         };
 
         let archetypes = &mut self.archetypes;

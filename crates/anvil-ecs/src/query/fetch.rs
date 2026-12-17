@@ -7,12 +7,11 @@ use crate::{
     storage::{ComponentSparseSet, Table, TableRow},
     world::{Mut, Ref, World, unsafe_world_cell::UnsafeWorldCell},
 };
+use anvil_base::all_tuples;
 use anvil_ptr::{ThinSlicePtr, UnsafeCellDeref};
-use anvil_utils::prelude::DebugName;
 use core::{cell::UnsafeCell, marker::PhantomData};
-use variadics_please::all_tuples;
 
-/// Types that can be fetched from a [`World`] using a [`Query`]: `&T`, `&mut T`, [`Entity`], [`Option`], [`Has`]
+/// Types that can be fetched from a [`World`] using a [`Query`](crate::system::Query): `&T`, `&mut T`, [`Entity`], [`Option`], [`Has`]
 /// # Safety
 ///
 /// Component access of `Self::ReadOnly` must be a subset of `Self`
@@ -197,12 +196,7 @@ unsafe impl<T: Component> WorldQuery for &T {
     }
 
     fn update_component_access(&component_id: &ComponentId, access: &mut FilteredAccess) {
-        assert!(
-            !access.access().has_write(component_id),
-            "&{} conflicts with a previous access in this query. Shared access cannot coincide with exclusive access.",
-            DebugName::type_name::<T>(),
-        );
-        access.add_read(component_id);
+        access.add_read_unique(component_id);
     }
 
     fn init_state(world: &mut World) -> ComponentId {
@@ -349,12 +343,7 @@ unsafe impl<'__w, T: Component> WorldQuery for Ref<'__w, T> {
     }
 
     fn update_component_access(&component_id: &ComponentId, access: &mut FilteredAccess) {
-        assert!(
-            !access.access().has_write(component_id),
-            "&{} conflicts with a previous access in this query. Shared access cannot coincide with exclusive access.",
-            DebugName::type_name::<T>(),
-        );
-        access.add_read(component_id);
+        access.add_read_unique(component_id);
     }
 
     fn init_state(world: &mut World) -> ComponentId {
@@ -526,12 +515,7 @@ unsafe impl<'__w, T: Component> WorldQuery for &'__w mut T {
     }
 
     fn update_component_access(&component_id: &ComponentId, access: &mut FilteredAccess) {
-        assert!(
-            !access.access().has_read(component_id),
-            "&mut {} conflicts with a previous access in this query. Mutable component access must be unique.",
-            DebugName::type_name::<T>(),
-        );
-        access.add_write(component_id);
+        access.add_write_unique(component_id);
     }
 
     fn init_state(world: &mut World) -> ComponentId {
@@ -652,12 +636,7 @@ unsafe impl<'__w, T: Component> WorldQuery for Mut<'__w, T> {
     }
 
     fn update_component_access(&component_id: &ComponentId, access: &mut FilteredAccess) {
-        assert!(
-            !access.access().has_read(component_id),
-            "Mut<{}> conflicts with a previous access in this query. Mutable component access must be unique.",
-            DebugName::type_name::<T>(),
-        );
-        access.add_write(component_id);
+        access.add_write_unique(component_id);
     }
 
     fn init_state(world: &mut World) -> ComponentId {
@@ -761,9 +740,7 @@ unsafe impl<T: WorldQuery> WorldQuery for Option<T> {
     }
 
     fn update_component_access(state: &T::State, access: &mut FilteredAccess) {
-        let mut intermediate = access.clone();
-        T::update_component_access(state, &mut intermediate);
-        access.extend_access(&intermediate);
+        access.extend_optional(&|a| T::update_component_access(state, a));
     }
 
     fn init_state(world: &mut World) -> T::State {
@@ -809,12 +786,6 @@ unsafe impl<T: ReadOnlyQueryData> ReadOnlyQueryData for Option<T> {}
 
 /// Returns whether the entity has the component `T`, without caring about its value.
 pub struct Has<T>(PhantomData<T>);
-
-impl<T> core::fmt::Debug for Has<T> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> Result<(), core::fmt::Error> {
-        write!(f, "Has<{}>", DebugName::type_name::<T>())
-    }
-}
 
 // SAFETY: `update_component_access` does nothing. This is sound because `fetch` does not access components.
 unsafe impl<T: Component> WorldQuery for Has<T> {
@@ -1061,14 +1032,7 @@ macro_rules! impl_anyof_query_data {
 
             fn update_component_access(state: &Self::State, access: &mut FilteredAccess) {
                 let ($($name,)*) = state;
-                let mut new_access = FilteredAccess::matches_nothing();
-                $(
-                    let mut intermediate = access.clone();
-                    $name::update_component_access($name, &mut intermediate);
-                    new_access.append_or(&intermediate);
-                )*
-                access.filter_sets = new_access.filter_sets;
-                <($(Option<$name>,)*)>::update_component_access(state, access);
+                access.any_of(&[$(&|a: &mut FilteredAccess| $name::update_component_access($name, a),)*]);
             }
 
             fn init_state(world: &mut World) -> Self::State {

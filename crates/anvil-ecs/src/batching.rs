@@ -2,7 +2,7 @@
 
 use core::num::NonZeroU32;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct BatchingStrategy {
     pub(crate) min_batch_size: u32,
     pub(crate) batches_per_thread: NonZeroU32,

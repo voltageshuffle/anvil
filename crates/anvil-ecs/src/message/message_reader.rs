@@ -1,13 +1,14 @@
 use crate::{
     message::{Message, MessageCursor, MessageIterator, Messages},
-    system::{Local, Res, SystemParam},
+    system::{Local, Res},
 };
 
+crate::system_param! {
 /// Reads [`Message`]s of type `T` in order and tracks which messages have already been read.
-#[derive(SystemParam, Debug)]
 pub struct MessageReader<'w, 's, M: Message> {
     pub(super) reader: Local<'s, MessageCursor<M>>,
     messages: Res<'w, Messages<M>>,
+}
 }
 
 impl<'w, 's, M: Message> MessageReader<'w, 's, M> {

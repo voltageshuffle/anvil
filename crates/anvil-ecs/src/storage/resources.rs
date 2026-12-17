@@ -7,7 +7,7 @@ use crate::{
     component::{ComponentId, Components},
     storage::blob_array::BlobArray,
 };
-use alloc::vec::Vec;
+use anvil_platform::vec::Vec;
 use anvil_ptr::{OwningPtr, Ptr, UnsafeCellDeref};
 use core::cell::UnsafeCell;
 

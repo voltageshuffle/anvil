@@ -6,7 +6,7 @@ use core::hash::{BuildHasher, Hasher};
 pub type EntityHashMap<V> = HashMap<Entity, V, EntityHash>;
 
 /// A [`BuildHasher`] that results in a [`EntityHasher`].
-#[derive(Debug, Default, Clone)]
+#[derive(Default, Clone)]
 pub struct EntityHash;
 
 impl BuildHasher for EntityHash {
@@ -18,7 +18,7 @@ impl BuildHasher for EntityHash {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct EntityHasher {
     hash: u64,
 }
@@ -30,7 +30,7 @@ impl Hasher for EntityHasher {
     }
 
     fn write(&mut self, _bytes: &[u8]) {
-        panic!("EntityHasher can only hash u64 fields.");
+        panic!();
     }
 
     #[inline]

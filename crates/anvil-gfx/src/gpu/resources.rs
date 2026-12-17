@@ -13,7 +13,7 @@
 //! reads them on another thread: no resource is created or destroyed (arena overflow included) on any thread while
 //! a `Secondary` records on another.
 
-use alloc::vec::Vec;
+use anvil_platform::vec::Vec;
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 

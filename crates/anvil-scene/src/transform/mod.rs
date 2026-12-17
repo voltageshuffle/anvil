@@ -3,14 +3,14 @@
 //!
 //! Only the common operations are here: the constructors, accessors and operators, named as in the usual ECS transform API. One
 //! propagation system assumes a typical world: most entities (static scenery) never move, a scene's objects hang under
-//! one root, and a skeleton's joints carry only a [`GlobalTransform`] that the pose systems write, so:
+//! one root, and an entity a system poses itself carries only a [`GlobalTransform`], so:
 //! - one parallel scan finds what changed (a [`Transform`] or a `ChildOf`) or lost its `ChildOf`; no dirty bits
 //!   are kept on the entities or marked up the hierarchy; entities marked [`StaticTransform`] are left out of the
 //!   scan (their spawner placed them), which keeps the scenery's archetypes out of the per-frame work;
 //! - a changed entity is placed from its parent's current [`GlobalTransform`], and everything below it after it;
 //!   a changed entity under a changed ancestor is left to that ancestor, and an unchanged tree is never visited;
-//! - an entity is placed only if every ancestor has a [`Transform`] and a [`GlobalTransform`]; an entity below a
-//!   joint (no [`Transform`]) is placed by whoever poses the joint;
+//! - an entity is placed only if every ancestor has a [`Transform`] and a [`GlobalTransform`]; an entity below one
+//!   with no [`Transform`] is placed by whoever poses that entity;
 //! - a [`GlobalTransform`] is expected to arrive with its [`Transform`] (the required component), not alone later.
 //!
 //! The hierarchy itself (`ChildOf` / `Children`) is `anvil_ecs`'s.

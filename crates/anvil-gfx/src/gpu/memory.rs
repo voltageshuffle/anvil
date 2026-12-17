@@ -17,7 +17,7 @@
 //! or readback (host-visible, coherent, cached when available). Memory is never non-coherent: the layer has no
 //! flush / invalidate.
 
-use alloc::vec::Vec;
+use anvil_platform::vec::Vec;
 use core::ffi::c_void;
 use core::ptr::{null, null_mut};
 

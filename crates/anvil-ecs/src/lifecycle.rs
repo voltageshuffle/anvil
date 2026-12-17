@@ -4,14 +4,13 @@ use crate::{
     change_detection::Tick,
     component::{Component, ComponentId},
     entity::Entity,
-    message::{Message, MessageCursor, MessageIterator, Messages},
+    message::{MessageCursor, MessageIterator, Messages},
     storage::SparseSet,
     system::{Local, ReadOnlySystemParam, SystemAccess, SystemMeta, SystemParam},
     world::{DeferredWorld, FromWorld, World, unsafe_world_cell::UnsafeWorldCell},
 };
 
 use core::{
-    fmt::Debug,
     iter,
     marker::PhantomData,
     ops::{Deref, DerefMut},
@@ -21,14 +20,14 @@ use core::{
 pub type ComponentHook = for<'w> fn(DeferredWorld<'w>, HookContext);
 
 /// Context provided to a [`ComponentHook`].
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct HookContext {
     pub entity: Entity,
     pub component_id: ComponentId,
 }
 
 /// The hooks of a [`Component`], copied from its trait impl when it is registered.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct ComponentHooks {
     pub(crate) on_insert: Option<ComponentHook>,
     pub(crate) on_discard: Option<ComponentHook>,
@@ -47,8 +46,9 @@ impl ComponentHooks {
 }
 
 /// Wrapper around [`Entity`] for [`RemovedComponents`].
-#[derive(Message, Debug, Clone)]
+#[derive(Clone)]
 pub struct RemovedComponentEntity(Entity);
+crate::messages!(RemovedComponentEntity);
 
 impl From<RemovedComponentEntity> for Entity {
     #[inline]
@@ -57,7 +57,6 @@ impl From<RemovedComponentEntity> for Entity {
     }
 }
 
-#[derive(Debug)]
 pub struct RemovedComponentReader<T>
 where
     T: Component,
@@ -89,7 +88,7 @@ impl<T: Component> DerefMut for RemovedComponentReader<T> {
 }
 
 /// Stores the [`RemovedComponents`] event buffers for all types of component in a given [`World`].
-#[derive(Default, Debug)]
+#[derive(Default)]
 pub struct RemovedComponentMessages {
     event_sets: SparseSet<ComponentId, Messages<RemovedComponentEntity>>,
 }
@@ -140,12 +139,13 @@ impl RemovedComponentMessages {
     }
 }
 
+crate::system_param! {
 /// A [`SystemParam`] that yields entities that had their `T` [`Component`] removed.
-#[derive(SystemParam)]
 pub struct RemovedComponents<'w, 's, T: Component> {
     component_id: Local<'s, WatchedId<T>>,
     reader: Local<'s, RemovedComponentReader<T>>,
     message_sets: &'w RemovedComponentMessages,
+}
 }
 
 /// The id of `T`, registered and watched for removals at param init.
@@ -210,11 +210,11 @@ unsafe impl<'a> SystemParam for &'a RemovedComponentMessages {
 
     fn init_access(
         _state: &Self::State,
-        system_meta: &mut SystemMeta,
+        _system_meta: &mut SystemMeta,
         system_access: &mut SystemAccess,
         _world: &mut World,
     ) {
-        system_access.require_shared_access::<Self>(system_meta);
+        system_access.require_shared_access();
     }
 
     #[inline]

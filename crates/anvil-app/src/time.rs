@@ -21,7 +21,6 @@ const DEFAULT_MAX_DELTA: Duration = Duration::from_millis(250);
 
 /// The simulation clock: pausable, with a capped delta. What a system reads unless it must keep running while
 /// [`Time`] is paused ([`RealTime`]).
-#[derive(Resource)]
 pub struct Time {
     delta: Duration,
     delta_secs: f32,
@@ -29,6 +28,7 @@ pub struct Time {
     max_delta: Duration,
     paused: bool,
 }
+anvil_ecs::resources!(Time);
 
 impl Default for Time {
     fn default() -> Self {
@@ -102,7 +102,7 @@ impl Time {
 
 /// The wall clock: runs through pauses and is not capped. For what keeps moving while [`Time`] is paused (UI
 /// animations, tooltip delays, toasts).
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct RealTime {
     delta: Duration,
     delta_secs: f32,
@@ -111,6 +111,7 @@ pub struct RealTime {
     /// Every update advances by this much instead of by what the machine's clock says.
     step: Option<Duration>,
 }
+anvil_ecs::resources!(RealTime);
 
 impl RealTime {
     #[inline]

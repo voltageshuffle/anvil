@@ -1,53 +1,61 @@
 use crate::{App, Plugin};
-use alloc::{vec, vec::Vec};
 use anvil_ecs::{
-    label::schedule_name,
-    resource::Resource,
     schedule::{Schedule, ScheduleLabel},
     system::Local,
     world::World,
 };
+use anvil_platform::{vec, vec::Vec};
 
 /// The schedule the app runs each update; it runs the [`MainScheduleOrder`] labels.
-#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash, Default)]
+#[derive(Clone, PartialEq, Eq, Hash, Default)]
 pub struct Main;
+anvil_ecs::schedule_labels!(Main);
 
-#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash, Default)]
+#[derive(Clone, PartialEq, Eq, Hash, Default)]
 pub struct PreStartup;
+anvil_ecs::schedule_labels!(PreStartup);
 
-#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash, Default)]
+#[derive(Clone, PartialEq, Eq, Hash, Default)]
 pub struct Startup;
+anvil_ecs::schedule_labels!(Startup);
 
-#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash, Default)]
+#[derive(Clone, PartialEq, Eq, Hash, Default)]
 pub struct PostStartup;
+anvil_ecs::schedule_labels!(PostStartup);
 
-#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash, Default)]
+#[derive(Clone, PartialEq, Eq, Hash, Default)]
 pub struct First;
+anvil_ecs::schedule_labels!(First);
 
-#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash, Default)]
+#[derive(Clone, PartialEq, Eq, Hash, Default)]
 pub struct PreUpdate;
+anvil_ecs::schedule_labels!(PreUpdate);
 
 /// Once per frame, after [`PreUpdate`] and before [`Update`].
-#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash, Default)]
+#[derive(Clone, PartialEq, Eq, Hash, Default)]
 pub struct BeforeUpdate;
+anvil_ecs::schedule_labels!(BeforeUpdate);
 
-#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash, Default)]
+#[derive(Clone, PartialEq, Eq, Hash, Default)]
 pub struct Update;
+anvil_ecs::schedule_labels!(Update);
 
-#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash, Default)]
+#[derive(Clone, PartialEq, Eq, Hash, Default)]
 pub struct PostUpdate;
+anvil_ecs::schedule_labels!(PostUpdate);
 
-#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash, Default)]
+#[derive(Clone, PartialEq, Eq, Hash, Default)]
 pub struct Last;
+anvil_ecs::schedule_labels!(Last);
 
 /// The schedules [`Main`] runs, in order, as label ids. `startup_labels` run once, before the first `labels` pass.
-#[derive(Resource, Debug)]
 pub struct MainScheduleOrder {
     /// The labels run each update.
     pub labels: Vec<u32>,
     /// The labels run once, on the first update.
     pub startup_labels: Vec<u32>,
 }
+anvil_ecs::resources!(MainScheduleOrder);
 
 impl Default for MainScheduleOrder {
     fn default() -> Self {
@@ -77,7 +85,7 @@ impl MainScheduleOrder {
             .labels
             .iter()
             .position(|&current| current == after)
-            .unwrap_or_else(|| panic!("Expected {} to exist", schedule_name(after)));
+            .unwrap_or_else(|| panic!());
         self.labels.insert(index + 1, schedule.schedule_id());
     }
 
@@ -92,7 +100,7 @@ impl MainScheduleOrder {
             .startup_labels
             .iter()
             .position(|&current| current == before)
-            .unwrap_or_else(|| panic!("Expected {} to exist", schedule_name(before)));
+            .unwrap_or_else(|| panic!());
         self.startup_labels.insert(index, schedule.schedule_id());
     }
 }

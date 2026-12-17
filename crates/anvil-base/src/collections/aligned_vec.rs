@@ -1,11 +1,10 @@
 //! A byte vector with a run-time alignment, after `rkyv::util::AlignedVec` (copyright 2021 David Koloski, MIT).
 
-use alloc::alloc::{alloc, dealloc, handle_alloc_error, realloc};
-#[cfg(feature = "bytemuck")]
-use alloc::vec::Vec;
+use crate::pod::{self, Pod};
+use anvil_platform::heap::{alloc, dealloc, realloc};
+use anvil_platform::vec::Vec;
 use core::{
     alloc::Layout,
-    fmt,
     ops::{Deref, DerefMut},
     ptr::NonNull,
     slice,
@@ -74,7 +73,7 @@ impl AlignedVec {
             .max(self.cap * 2)
             .max(8);
         let Ok(new_layout) = Layout::from_size_align(new_cap, self.align) else {
-            panic!("cannot reserve a larger AlignedVec");
+            panic!();
         };
         let new_ptr = if self.cap == 0 {
             // SAFETY: `new_cap` is at least 8.
@@ -83,10 +82,8 @@ impl AlignedVec {
             // SAFETY: `ptr` was allocated with `layout()` and `new_cap` is non-zero.
             unsafe { realloc(self.ptr.as_ptr(), self.layout(), new_cap) }
         };
-        let Some(new_ptr) = NonNull::new(new_ptr) else {
-            handle_alloc_error(new_layout);
-        };
-        self.ptr = new_ptr;
+        // SAFETY: the heap never returns null.
+        self.ptr = unsafe { NonNull::new_unchecked(new_ptr) };
         self.cap = new_cap;
     }
 
@@ -112,12 +109,11 @@ impl AlignedVec {
         unsafe { slice::from_raw_parts(self.ptr.as_ptr(), self.len) }
     }
 
-    /// The bytes as `T`s; panics if `T` is more aligned than the buffer or the length is not a multiple of `size_of::<T>()`.
-    #[cfg(feature = "bytemuck")]
+    /// The bytes as `T`s; `T` must be no more aligned than the buffer and the length a multiple of `size_of::<T>()`.
     #[inline]
-    pub fn cast_slice<T: bytemuck::AnyBitPattern>(&self) -> &[T] {
+    pub fn cast_slice<T: Pod>(&self) -> &[T] {
         debug_assert!(align_of::<T>() <= self.align);
-        bytemuck::cast_slice(self.as_slice())
+        pod::cast_slice(self.as_slice())
     }
 }
 
@@ -138,14 +134,7 @@ impl DerefMut for AlignedVec {
     }
 }
 
-impl fmt::Debug for AlignedVec {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.as_slice().fmt(f)
-    }
-}
-
-#[cfg(feature = "bytemuck")]
-impl<T: bytemuck::NoUninit> From<Vec<T>> for AlignedVec {
+impl<T: Pod> From<Vec<T>> for AlignedVec {
     /// Takes over the vector's buffer, aligned to `align_of::<T>()`.
     fn from(value: Vec<T>) -> Self {
         let (ptr, len, cap) = value.into_raw_parts();

@@ -1,11 +1,9 @@
-use alloc::alloc::handle_alloc_error;
 use anvil_ptr::{OwningPtr, Ptr, PtrMut};
 use anvil_utils::OnDrop;
 use core::{alloc::Layout, cell::UnsafeCell, num::NonZeroUsize, ptr::NonNull};
 
 use crate::query::DebugCheckedUnwrap;
 
-#[derive(Debug)]
 pub(super) struct BlobArray {
     item_layout: Layout,
     data: NonNull<u8>,
@@ -18,7 +16,7 @@ impl BlobArray {
     /// Create a new [`BlobArray`] with a specified `capacity`.
     /// # Safety
     /// - `drop` should be safe to call with an [`OwningPtr`] pointing to any item that's been placed into this [`BlobArray`].
-    ///   If `drop` is `None`, the items will be leaked. This should generally be set as None based on [`needs_drop`].
+    ///   If `drop` is `None`, the items will be leaked. This should generally be set as None based on [`needs_drop`](core::mem::needs_drop).
     /// - `item_layout.size()` must be a multiple of `item_layout.align()`.
     ///   Note that this is true for all rust types, but not all `Layout` values.
     pub unsafe fn with_capacity(
@@ -28,11 +26,7 @@ impl BlobArray {
     ) -> Self {
         if capacity == 0 {
             let align = NonZeroUsize::new(item_layout.align()).expect("alignment must be > 0");
-            debug_assert_eq!(
-                item_layout.pad_to_align(),
-                item_layout,
-                "Layout size must be a multiple of its alignment"
-            );
+            debug_assert!(item_layout.pad_to_align() == item_layout);
 
             let data = NonNull::without_provenance(align);
 
@@ -143,13 +137,13 @@ impl BlobArray {
     /// - This [`BlobArray`] mustn't be used after calling this method.
     pub unsafe fn drop(&mut self, cap: usize, len: usize) {
         #[cfg(debug_assertions)]
-        debug_assert_eq!(self.capacity, cap);
+        debug_assert!(self.capacity == cap);
         if cap != 0 {
             self.clear(len);
             if !self.is_zst() {
                 let layout = self.item_layout.repeat_packed(cap);
                 let layout = layout.expect("array layout should be valid");
-                alloc::alloc::dealloc(self.data.as_ptr().cast(), layout);
+                anvil_platform::heap::dealloc(self.data.as_ptr().cast(), layout);
             }
             #[cfg(debug_assertions)]
             {
@@ -175,13 +169,13 @@ impl BlobArray {
 
     pub(super) fn alloc(&mut self, capacity: NonZeroUsize) {
         #[cfg(debug_assertions)]
-        debug_assert_eq!(self.capacity, 0);
+        debug_assert!(self.capacity == 0);
         if !self.is_zst() {
             let new_layout = self.item_layout.repeat_packed(capacity.get());
             let new_layout = new_layout.expect("array layout should be valid");
             // SAFETY: layout has non-zero size because capacity > 0, and the blob isn't ZST (`self.is_zst` == false)
-            let new_data = unsafe { alloc::alloc::alloc(new_layout) };
-            self.data = NonNull::new(new_data).unwrap_or_else(|| handle_alloc_error(new_layout));
+            // SAFETY: as above; the heap never returns null.
+            self.data = unsafe { NonNull::new_unchecked(anvil_platform::heap::alloc(new_layout)) };
         }
         #[cfg(debug_assertions)]
         {
@@ -199,21 +193,22 @@ impl BlobArray {
         new_capacity: NonZeroUsize,
     ) {
         #[cfg(debug_assertions)]
-        debug_assert_eq!(self.capacity, current_capacity.get());
+        debug_assert!(self.capacity == current_capacity.get());
         if !self.is_zst() {
             let new_layout = self.item_layout.repeat_packed(new_capacity.get());
             let new_layout = new_layout.expect("array layout should be valid");
             let layout = self.item_layout.repeat_packed(current_capacity.get());
             // SAFETY: `ptr` came from this allocator with the layout of `current_capacity`; the new size is non-zero and cannot overflow once rounded (item size is a multiple of its align).
             let new_data = unsafe {
-                alloc::alloc::realloc(
+                anvil_platform::heap::realloc(
                     self.get_ptr_mut().as_ptr(),
                     // SAFETY: This is the Layout of the current array, it must be valid, if it hadn't have been, there would have been a panic on a previous allocation
                     layout.debug_checked_unwrap(),
                     new_layout.size(),
                 )
             };
-            self.data = NonNull::new(new_data).unwrap_or_else(|| handle_alloc_error(new_layout));
+            // SAFETY: the heap never returns null.
+            self.data = unsafe { NonNull::new_unchecked(new_data) };
         }
         #[cfg(debug_assertions)]
         {
@@ -359,7 +354,7 @@ impl BlobArray {
         {
             debug_assert!(self.capacity > index_to_keep);
             debug_assert!(self.capacity > index_to_remove);
-            debug_assert_ne!(index_to_keep, index_to_remove);
+            debug_assert!(index_to_keep != index_to_remove);
         }
         core::ptr::swap_nonoverlapping::<u8>(
             self.get_unchecked_mut(index_to_keep).as_ptr(),
@@ -412,7 +407,7 @@ impl BlobArray {
         {
             debug_assert!(self.capacity > index_to_keep);
             debug_assert!(self.capacity > index_to_remove);
-            debug_assert_ne!(index_to_keep, index_to_remove);
+            debug_assert!(index_to_keep != index_to_remove);
         }
         let drop = self.drop;
         let value = self.swap_remove_unchecked_nonoverlapping(index_to_remove, index_to_keep);

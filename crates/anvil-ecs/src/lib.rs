@@ -1,4 +1,4 @@
-//! ANVIL-PATCH (forked from the upstream ECS 0.20.1, trimmed to what the engine uses): `no_std` + alloc, no reflection,
+//! ANVIL-PATCH (forked from the upstream ECS 0.20.1, trimmed to what the engine uses): `no_std`, no reflection,
 //! serialization, tracing or hot-patching; one single-threaded executor (systems parallelise their own work); observers
 //! are a flat per-component table of `Insert` / `Remove` systems instead of an event framework; errors always panic;
 //! no trait objects: systems, run conditions and observers are fn-pointer records over a byte arena of their state
@@ -11,25 +11,30 @@
 //! instead of copies per type (binary size).
 #![doc = include_str!("../README.md")]
 #![no_std]
-
-#[cfg(target_pointer_width = "16")]
-compile_error!("anvil_ecs cannot safely compile for a 16-bit platform.");
-
-extern crate alloc;
-
-// Required to make proc macros work in this crate itself.
-extern crate self as anvil_ecs;
+#![feature(associated_type_defaults)]
+#![cfg_attr(
+    test,
+    no_main,
+    feature(custom_test_frameworks),
+    reexport_test_harness_main = "test_main"
+)]
+#![cfg_attr(test, test_runner(anvil_platform::test::runner))]
 
 pub mod archetype;
 pub mod batching;
+mod bitset;
 pub mod bundle;
 pub mod change_detection;
 pub mod component;
+mod dense;
 pub mod entity;
 pub mod hierarchy;
+mod inline_stack;
 pub mod label;
 pub mod lifecycle;
+mod macros;
 pub mod message;
+pub mod nonmax;
 pub mod observer;
 pub mod query;
 pub mod relationship;
@@ -83,10 +88,12 @@ pub mod prelude {
 /// These are not meant to be used directly and are subject to breaking changes.
 #[doc(hidden)]
 pub mod __macro_exports {
-    // Cannot directly use `alloc::vec::Vec` in macros, as a crate may not have
-    // included `extern crate alloc;`. This re-export ensures we have access
-    // to `Vec`.
+    // The declarative macros name these through `$crate`, so a crate using them needs no direct
+    // `anvil_platform` dependency.
     pub use crate::query::DebugCheckedUnwrap;
-    pub use alloc::format;
-    pub use alloc::vec::Vec;
+    pub use anvil_platform::format;
+    pub use anvil_platform::vec::Vec;
 }
+
+#[cfg(test)]
+anvil_platform::test_entry!();

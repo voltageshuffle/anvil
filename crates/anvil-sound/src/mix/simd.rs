@@ -16,7 +16,7 @@ use core::arch::x86_64::*;
 /// reaches the device. `src.len() == dst.len()`.
 #[inline]
 pub(super) fn clamp_into(src: &[f32], dst: &mut [f32]) {
-    debug_assert_eq!(src.len(), dst.len());
+    debug_assert!(src.len() == dst.len());
     let n = src.len().min(dst.len());
     // SAFETY: every access is inside the first `n` floats of both slices; AVX2 is the build baseline.
     unsafe {

@@ -126,10 +126,12 @@ impl<'w, 's, D: QueryData, F: QueryFilter> Query<'w, 's, D, F> {
         // same-system queries have runtime borrow checks when they conflict
         unsafe {
             let location = self.world.entities().get_spawned(entity)?;
+            // The state was updated for every archetype of the world (`match_new_archetypes`).
             if !self
                 .state
+                .cache
                 .matched_archetypes
-                .contains(location.archetype_id.index())
+                .contains_in_range(location.archetype_id.index())
             {
                 return Err(QueryEntityError::QueryDoesNotMatch(
                     entity,

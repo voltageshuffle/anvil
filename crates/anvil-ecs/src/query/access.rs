@@ -1,13 +1,11 @@
+use crate::bitset::{BitSet, Ones};
 use crate::component::ComponentId;
-use crate::world::unsafe_world_cell::UnsafeWorldCell;
-use alloc::{format, string::String, vec, vec::Vec};
+use anvil_platform::{vec, vec::Vec};
 use core::iter::FusedIterator;
 use core::mem;
-use core::{fmt, fmt::Debug};
-use fixedbitset::{FixedBitSet, IntoOnes, Ones};
 
 /// A set of bits that is either a finite set, or the set complement of a finite set.
-#[derive(PartialEq, Eq, Clone, Debug)]
+#[derive(PartialEq, Eq, Clone)]
 pub enum InvertibleComponentIdSet {
     Included(ComponentIdSet),
     Excluded(ComponentIdSet),
@@ -105,7 +103,7 @@ impl InvertibleComponentIdSet {
 }
 
 /// Tracks read and write access to specific components, to ensure soundness during system initialization and execution.
-#[derive(Eq, PartialEq, Default, Debug)]
+#[derive(Eq, PartialEq, Default)]
 pub struct Access {
     reads: InvertibleComponentIdSet,
     writes: InvertibleComponentIdSet,
@@ -193,7 +191,7 @@ impl Access {
     }
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Eq, PartialEq)]
 pub struct FilteredAccess {
     pub(crate) access: Access,
     pub(crate) required: ComponentIdSet,
@@ -230,7 +228,7 @@ impl From<FilteredAccess> for FilteredAccessSet {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub enum AccessConflicts {
     All,
     Individual(ComponentIdSet),
@@ -260,22 +258,6 @@ impl AccessConflicts {
         match self {
             Self::All => false,
             Self::Individual(set) => set.is_clear(),
-        }
-    }
-
-    pub(crate) fn format_conflict_list(&self, world: UnsafeWorldCell) -> String {
-        match self {
-            AccessConflicts::All => String::new(),
-            AccessConflicts::Individual(indices) => indices
-                .iter()
-                .map(|index| {
-                    format!(
-                        "{}",
-                        world.components().get_name(index).unwrap().shortname()
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(", "),
         }
     }
 
@@ -311,12 +293,16 @@ impl FilteredAccess {
         &mut self.access
     }
 
+    // ANVIL-PATCH: the builders below are init-time only and not inlined into each query term's
+    // `update_component_access`.
+    #[inline(never)]
     pub fn add_read(&mut self, index: ComponentId) {
         self.access.add_read(index);
         self.add_required(index);
         self.and_with(index);
     }
 
+    #[inline(never)]
     pub fn add_write(&mut self, index: ComponentId) {
         self.access.add_write(index);
         self.add_required(index);
@@ -327,12 +313,14 @@ impl FilteredAccess {
         self.required.insert(index);
     }
 
+    #[inline(never)]
     pub fn and_with(&mut self, index: ComponentId) {
         for filter in &mut self.filter_sets {
             filter.with.insert(index);
         }
     }
 
+    #[inline(never)]
     pub fn and_without(&mut self, index: ComponentId) {
         for filter in &mut self.filter_sets {
             filter.without.insert(index);
@@ -345,6 +333,64 @@ impl FilteredAccess {
 
     pub fn extend_access(&mut self, other: &FilteredAccess) {
         self.access.extend(&other.access);
+    }
+
+    // ANVIL-PATCH: the query terms' `update_component_access` bodies are non-generic builders here (one copy,
+    // init-time only); the generic term supplies the component name and, for combinators, the sub-term closures.
+
+    /// `&T` / `Ref<T>` / `Added<T>` / `Changed<T>`: reads `id`, which nothing earlier in the query writes.
+    #[inline(never)]
+    pub(crate) fn add_read_unique(&mut self, id: ComponentId) {
+        if self.access.has_write(id) {
+            panic!();
+        }
+        self.add_read(id);
+    }
+
+    /// `&mut T` / `Mut<T>`: writes `id`, which nothing earlier in the query reads.
+    #[inline(never)]
+    pub(crate) fn add_write_unique(&mut self, id: ComponentId) {
+        if self.access.has_read(id) {
+            panic!();
+        }
+        self.add_write(id);
+    }
+
+    /// `Option<T>`: `T`'s access (`update`) without its filters.
+    #[inline(never)]
+    pub(crate) fn extend_optional(&mut self, update: &dyn Fn(&mut FilteredAccess)) {
+        let mut intermediate = self.clone();
+        update(&mut intermediate);
+        self.extend_access(&intermediate);
+    }
+
+    /// `Or<(..)>`: the filters of any one term (`updates`), the access of all of them.
+    #[inline(never)]
+    pub(crate) fn or_of(&mut self, updates: &[&dyn Fn(&mut FilteredAccess)]) {
+        let mut new_access = FilteredAccess::matches_nothing();
+        for update in updates {
+            let mut intermediate = self.clone();
+            update(&mut intermediate);
+            new_access.append_or(&intermediate);
+            new_access.extend_access(&intermediate);
+        }
+        new_access.required = mem::take(&mut self.required);
+        *self = new_access;
+    }
+
+    /// `AnyOf<(..)>`: the filters of any one term, the access of each as an `Option`.
+    #[inline(never)]
+    pub(crate) fn any_of(&mut self, updates: &[&dyn Fn(&mut FilteredAccess)]) {
+        let mut new_access = FilteredAccess::matches_nothing();
+        for update in updates {
+            let mut intermediate = self.clone();
+            update(&mut intermediate);
+            new_access.append_or(&intermediate);
+        }
+        self.filter_sets = new_access.filter_sets;
+        for update in updates {
+            self.extend_optional(*update);
+        }
     }
 
     pub fn is_compatible(&self, other: &FilteredAccess) -> bool {
@@ -405,7 +451,7 @@ impl FilteredAccess {
 }
 
 /// A clause in disjunctive normal form that filters entities by their components.
-#[derive(Eq, PartialEq, Default, Debug)]
+#[derive(Eq, PartialEq, Default)]
 pub struct AccessFilters {
     pub(crate) with: ComponentIdSet,
     pub(crate) without: ComponentIdSet,
@@ -432,7 +478,7 @@ impl AccessFilters {
 }
 
 /// A collection of [`FilteredAccess`] instances: the combined access of all of them, plus each individual one.
-#[derive(Debug, PartialEq, Eq, Default)]
+#[derive(PartialEq, Eq, Default)]
 pub struct FilteredAccessSet {
     combined_access: Access,
     filtered_accesses: Vec<FilteredAccess>,
@@ -495,32 +541,24 @@ impl FilteredAccessSet {
 }
 
 /// A set of [`ComponentId`]s.
-#[derive(Default, Eq)]
+#[derive(Default, PartialEq, Eq, Clone)]
 #[repr(transparent)]
-pub struct ComponentIdSet(FixedBitSet);
-
-impl PartialEq for ComponentIdSet {
-    fn eq(&self, other: &Self) -> bool {
-        self.0.symmetric_difference(&other.0).next().is_none()
-    }
-}
+pub struct ComponentIdSet(BitSet);
 
 impl ComponentIdSet {
     #[inline]
     pub const fn new() -> Self {
-        Self(FixedBitSet::new())
+        Self(BitSet::new())
     }
 
     #[inline]
     pub fn insert(&mut self, index: ComponentId) {
-        self.0.grow_and_insert(index.index());
+        self.0.insert(index.index());
     }
 
     #[inline]
     pub fn remove(&mut self, index: ComponentId) {
-        if index.index() < self.0.len() {
-            self.0.remove(index.index());
-        }
+        self.0.remove(index.index());
     }
 
     #[inline]
@@ -563,40 +601,10 @@ impl ComponentIdSet {
         self.0.difference_with(&other.0);
     }
 
+    /// `self = other \ self`.
     #[inline]
     pub fn difference_from(&mut self, other: &ComponentIdSet) {
-        self.0.grow(other.0.len());
-        self.0.toggle_range(..);
-        self.0.intersect_with(&other.0);
-    }
-}
-
-impl Debug for ComponentIdSet {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_list().entries(self.0.ones()).finish()
-    }
-}
-
-impl Clone for ComponentIdSet {
-    #[inline]
-    fn clone(&self) -> Self {
-        Self(self.0.clone())
-    }
-
-    #[inline]
-    fn clone_from(&mut self, source: &Self) {
-        self.0.clone_from(&source.0);
-    }
-}
-
-impl IntoIterator for ComponentIdSet {
-    type Item = ComponentId;
-
-    type IntoIter = ComponentIdIter<IntoOnes>;
-
-    #[inline]
-    fn into_iter(self) -> Self::IntoIter {
-        ComponentIdIter(self.0.into_ones())
+        self.0.difference_from(&other.0);
     }
 }
 
@@ -614,20 +622,22 @@ impl<'a> IntoIterator for &'a ComponentIdSet {
 impl FromIterator<ComponentId> for ComponentIdSet {
     #[inline]
     fn from_iter<T: IntoIterator<Item = ComponentId>>(iter: T) -> Self {
-        Self(FixedBitSet::from_iter(
-            iter.into_iter().map(ComponentId::index),
-        ))
+        let mut set = Self::new();
+        set.extend(iter);
+        set
     }
 }
 
 impl Extend<ComponentId> for ComponentIdSet {
     #[inline]
     fn extend<T: IntoIterator<Item = ComponentId>>(&mut self, iter: T) {
-        self.0.extend(iter.into_iter().map(ComponentId::index));
+        for id in iter {
+            self.0.insert(id.index());
+        }
     }
 }
 
-/// An iterator of [`ComponentId`]s.
+/// An iterator of [`ComponentId`]s in ascending order.
 #[repr(transparent)]
 pub struct ComponentIdIter<I>(I);
 
@@ -642,13 +652,6 @@ impl<I: Iterator<Item = usize>> Iterator for ComponentIdIter<I> {
     #[inline]
     fn size_hint(&self) -> (usize, Option<usize>) {
         self.0.size_hint()
-    }
-}
-
-impl<I: DoubleEndedIterator<Item = usize>> DoubleEndedIterator for ComponentIdIter<I> {
-    #[inline]
-    fn next_back(&mut self) -> Option<Self::Item> {
-        self.0.next_back().map(ComponentId::new)
     }
 }
 

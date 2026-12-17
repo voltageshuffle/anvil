@@ -15,17 +15,15 @@ use crate::{
 };
 
 use anvil_base::cell::SyncCell;
-pub use anvil_ecs_macros::SystemParam;
 use anvil_ptr::UnsafeCellDeref;
-use anvil_utils::prelude::DebugName;
 use core::{
     marker::PhantomData,
     ops::{Deref, DerefMut},
 };
 
-use variadics_please::{all_tuples, all_tuples_enumerated};
+use anvil_base::{all_tuples, all_tuples_enumerated};
 
-/// A parameter that can be used in a [`System`](super::System); derivable with [`derive@super::SystemParam`].
+/// A parameter that can be used in a [`System`](super::System); a plain struct of params is declared with [`system_param!`](crate::system_param).
 /// # Safety
 ///
 /// The implementor must ensure the following is true.
@@ -96,12 +94,12 @@ unsafe impl<D: QueryData + 'static, F: QueryFilter + 'static> SystemParam for Qu
 
     fn init_access(
         state: &Self::State,
-        system_meta: &mut SystemMeta,
+        _system_meta: &mut SystemMeta,
         system_access: &mut SystemAccess,
-        world: &mut World,
+        _world: &mut World,
     ) {
-        let component_access_set = system_access.require_shared_access::<Self>(system_meta);
-        state.init_access(Some(system_meta.name()), component_access_set, world.into());
+        let component_access_set = system_access.require_shared_access();
+        state.init_access(component_access_set);
     }
 
     #[inline]
@@ -117,8 +115,8 @@ unsafe impl<D: QueryData + 'static, F: QueryFilter + 'static> SystemParam for Qu
 }
 
 // ANVIL-PATCH: `T: 'static` is the implied bound that lets `ParamSet<(Query<&A>, ...)>` appear in a fn signature: the
-// anonymous lifetimes inside `T` are assumed `'static`, as they are when the system runs. rustc used to assume
-// that on its own for a crate named `bevy_ecs` only (a rustc compatibility hack).
+// anonymous lifetimes inside `T` are assumed `'static`, as they are when the system runs. rustc assumes that on
+// its own only for a crate named `bevy_ecs` (a compatibility hack), so here it is written.
 pub struct ParamSet<'w, 's, T: SystemParam + 'static> {
     param_states: &'s mut T::State,
     world: UnsafeWorldCell<'w>,
@@ -237,20 +235,11 @@ unsafe impl<'a, T: Resource> SystemParam for Res<'a, T> {
 
     fn init_access(
         state: &Self::State,
-        system_meta: &mut SystemMeta,
+        _system_meta: &mut SystemMeta,
         system_access: &mut SystemAccess,
         _world: &mut World,
     ) {
-        let mut filter = FilteredAccess::default();
-        filter.add_read(state.component);
-
-        if system_access.try_add(filter).is_err() {
-            panic!(
-                "error[B0002]: Res<{}> in system {} conflicts with a previous system parameter.",
-                DebugName::type_name::<T>(),
-                system_meta.name
-            );
-        }
+        add_resource_access(state.component, false, system_access);
     }
 
     #[inline]
@@ -262,7 +251,7 @@ unsafe impl<'a, T: Resource> SystemParam for Res<'a, T> {
     ) -> Self::Item<'w, 's> {
         match fetch_res(*state, system_meta, world, change_tick) {
             Some(res) => res,
-            None => missing::<Self>(),
+            None => missing(),
         }
     }
 }
@@ -279,20 +268,11 @@ unsafe impl<'a, T: Resource<Mutability = Mutable>> SystemParam for ResMut<'a, T>
 
     fn init_access(
         state: &Self::State,
-        system_meta: &mut SystemMeta,
+        _system_meta: &mut SystemMeta,
         system_access: &mut SystemAccess,
         _world: &mut World,
     ) {
-        let mut filter = FilteredAccess::default();
-        filter.add_write(state.component);
-
-        if system_access.try_add(filter).is_err() {
-            panic!(
-                "error[B0002]: ResMut<{}> in system {} conflicts with a previous system parameter.",
-                DebugName::type_name::<T>(),
-                system_meta.name
-            );
-        }
+        add_resource_access(state.component, true, system_access);
     }
 
     #[inline]
@@ -304,7 +284,7 @@ unsafe impl<'a, T: Resource<Mutability = Mutable>> SystemParam for ResMut<'a, T>
     ) -> Self::Item<'w, 's> {
         match fetch_res_mut(*state, system_meta, world, change_tick) {
             Some(res) => res,
-            None => missing::<Self>(),
+            None => missing(),
         }
     }
 }
@@ -324,7 +304,7 @@ unsafe impl SystemParam for &'_ mut World {
     ) {
         system_meta.set_non_send();
 
-        system_access.require_exclusive_access::<Self>(system_meta);
+        system_access.require_exclusive_access();
     }
 
     #[inline]
@@ -340,7 +320,6 @@ unsafe impl SystemParam for &'_ mut World {
 }
 
 /// A system-private value of `T` that persists across runs, created with [`FromWorld::from_world`].
-#[derive(Debug)]
 pub struct Local<'s, T: FromWorld + Send + 'static>(pub(crate) &'s mut T);
 
 // SAFETY: Local only accesses internal state
@@ -487,11 +466,7 @@ unsafe impl<'a, T: 'static> SystemParam for NonSend<'a, T> {
         filtered_access.add_read(component_id);
 
         if system_access.try_add(filtered_access).is_err() {
-            panic!(
-                "error[B0002]: NonSend<{}> in system {} conflicts with a previous system parameter's access. Consider removing the duplicate access",
-                DebugName::type_name::<T>(),
-                system_meta.name,
-            );
+            panic!();
         }
     }
 
@@ -504,7 +479,7 @@ unsafe impl<'a, T: 'static> SystemParam for NonSend<'a, T> {
     ) -> Self::Item<'w, 's> {
         match fetch_non_send(component_id, system_meta, world, change_tick) {
             Some(res) => res,
-            None => missing::<Self>(),
+            None => missing(),
         }
     }
 }
@@ -531,11 +506,7 @@ unsafe impl<'a, T: 'static> SystemParam for NonSendMut<'a, T> {
         filtered_access.add_write(component_id);
 
         if system_access.try_add(filtered_access).is_err() {
-            panic!(
-                "error[B0002]: NonSendMut<{}> in system {} conflicts with a previous system parameter's access. Consider removing the duplicate access",
-                DebugName::type_name::<T>(),
-                system_meta.name,
-            );
+            panic!();
         }
     }
 
@@ -548,7 +519,7 @@ unsafe impl<'a, T: 'static> SystemParam for NonSendMut<'a, T> {
     ) -> Self::Item<'w, 's> {
         match fetch_non_send_mut(component_id, system_meta, world, change_tick) {
             Some(res) => res,
-            None => missing::<Self>(),
+            None => missing(),
         }
     }
 }
@@ -565,11 +536,11 @@ unsafe impl<'a> SystemParam for &'a Entities {
 
     fn init_access(
         _state: &Self::State,
-        system_meta: &mut SystemMeta,
+        _system_meta: &mut SystemMeta,
         system_access: &mut SystemAccess,
         _world: &mut World,
     ) {
-        system_access.require_shared_access::<Self>(system_meta);
+        system_access.require_shared_access();
     }
 
     #[inline]
@@ -595,11 +566,11 @@ unsafe impl<'a> SystemParam for &'a EntityAllocator {
 
     fn init_access(
         _state: &Self::State,
-        system_meta: &mut SystemMeta,
+        _system_meta: &mut SystemMeta,
         system_access: &mut SystemAccess,
         _world: &mut World,
     ) {
-        system_access.require_shared_access::<Self>(system_meta);
+        system_access.require_shared_access();
     }
 
     #[inline]
@@ -786,11 +757,22 @@ unsafe impl<T: ?Sized> ReadOnlySystemParam for PhantomData<T> {}
 #[cold]
 #[inline(never)]
 #[track_caller]
-fn missing<P>() -> ! {
-    panic!(
-        "Parameter `{}` failed validation: the resource does not exist. Wrap the parameter in `Option<T>` if that is an expected state.",
-        DebugName::type_name::<P>().shortname()
-    );
+fn missing() -> ! {
+    panic!();
+}
+
+/// ANVIL-PATCH: non-generic `Res` / `ResMut` access registration; `name` only names the resource in the panic.
+#[inline(never)]
+fn add_resource_access(component: ComponentId, write: bool, system_access: &mut SystemAccess) {
+    let mut filter = FilteredAccess::default();
+    if write {
+        filter.add_write(component);
+    } else {
+        filter.add_read(component);
+    }
+    if system_access.try_add(filter).is_err() {
+        panic!();
+    }
 }
 
 /// # Safety

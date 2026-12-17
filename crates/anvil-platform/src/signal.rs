@@ -17,20 +17,38 @@ pub fn interrupted() -> bool {
 #[cfg(target_os = "linux")]
 mod sys {
     use super::*;
+    use crate::sys::linux::*;
 
-    extern "C" fn handler(_: libc::c_int) {
+    extern "C" fn handler(_: i32) {
         INTERRUPTED.store(true, Ordering::Relaxed);
     }
 
+    /// The signal return trampoline the kernel jumps to when a handler returns (`SA_RESTORER` is mandatory on
+    /// x86-64; glibc's own is not used). `mov rax, 15; syscall` is the byte pattern debuggers and unwinders
+    /// recognise as a signal frame.
+    #[unsafe(naked)]
+    unsafe extern "C" fn restore_rt() {
+        core::arch::naked_asm!("mov rax, {n}", "syscall", "ud2", n = const SYS_RT_SIGRETURN);
+    }
+
     pub fn install() {
-        // SAFETY: a zeroed sigaction with no flags (so syscalls are not restarted) and a handler that only
-        // stores to an atomic.
+        // No `SA_RESTART`, so blocking syscalls return `EINTR`; an empty mask; the handler only stores to an atomic.
+        let act = Sigaction {
+            handler: handler as extern "C" fn(i32) as usize,
+            flags: SA_RESTORER,
+            restorer: restore_rt as unsafe extern "C" fn() as usize,
+            mask: 0,
+        };
+        // SAFETY: `act` is a valid kernel sigaction; the old action is not read; 8 is the kernel's mask size.
         unsafe {
-            let mut act: libc::sigaction = core::mem::zeroed();
-            act.sa_sigaction = handler as extern "C" fn(libc::c_int) as usize;
-            libc::sigemptyset(&mut act.sa_mask);
-            libc::sigaction(libc::SIGINT, &act, core::ptr::null_mut());
-        }
+            syscall4(
+                SYS_RT_SIGACTION,
+                SIGINT,
+                &act as *const Sigaction as usize,
+                0,
+                8,
+            )
+        };
     }
 }
 

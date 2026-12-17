@@ -1,7 +1,8 @@
 //! Hand-built Ogg Vorbis: a tiny complete codec setup (one floor 1, one residue, one mapping, a short and a long
-//! mode) and audio packets that are seeded noise or silence. Plain `std`, so it needs nothing from the engine.
+//! mode) and audio packets that are seeded noise or silence. Plain Rust, so it needs nothing from the engine.
 
-use alloc::vec::Vec;
+use anvil_platform::math::Float;
+use anvil_platform::vec::Vec;
 
 /// A little-endian bit packer, the way Vorbis packs its headers and packets.
 pub struct Bits {

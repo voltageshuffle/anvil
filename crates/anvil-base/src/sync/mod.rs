@@ -1,5 +1,4 @@
-//! Atomics and locks: the futex `Mutex` from `anvil_platform` and a spinning `RwLock` / `Once` / `LazyLock`. None of them poison.
+//! Atomics and `anvil_platform`'s futex locks. None of them poison.
 
-pub use anvil_platform::sync::{Mutex, MutexGuard};
+pub use anvil_platform::sync::{LazyLock, Mutex, MutexGuard, Once};
 pub use core::sync::atomic;
-pub use spin::{LazyLock, Once, RwLock};

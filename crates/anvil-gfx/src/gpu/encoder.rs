@@ -212,10 +212,7 @@ impl CommandEncoder {
         reads: impl Iterator<Item = Texture>,
         flags: vk::RenderingFlags,
     ) {
-        assert!(
-            r.colors.len() <= MAX_COLOR,
-            "more than {MAX_COLOR} colour attachments"
-        );
+        assert!(r.colors.len() <= MAX_COLOR);
         let d = self.dev.0;
         let (mut width, mut height) = (0, 0);
         {
@@ -223,11 +220,8 @@ impl CommandEncoder {
             let mut attach = |view: TextureView, use_: Use, discard: bool| {
                 let v = d.views.hot(view.0);
                 let t = d.textures.hot(v.texture);
-                debug_assert!(!t.uploaded, "an uploaded texture is never an attachment");
-                debug_assert!(
-                    d.views.cold(view.0).mips == 1 && d.views.cold(view.0).layers == 1,
-                    "attachment views are single-mip, single-layer"
-                );
+                debug_assert!(!t.uploaded);
+                debug_assert!(d.views.cold(view.0).mips == 1 && d.views.cold(view.0).layers == 1);
                 width = conv::mip_dim(t.size.width, v.base_mip);
                 height = conv::mip_dim(t.size.height, v.base_mip);
                 let range = Sub {
@@ -347,10 +341,7 @@ impl CommandEncoder {
     pub fn copy_texture(&mut self, src: Texture, dst: Texture, mip: u32, extent: Extent3d) {
         let d = self.dev.0;
         let (s, t) = (d.textures.hot(src.0), d.textures.hot(dst.0));
-        debug_assert!(
-            !s.uploaded && !t.uploaded,
-            "an uploaded texture is never a copy endpoint"
-        );
+        debug_assert!(!s.uploaded && !t.uploaded);
         let range = Sub {
             mip,
             mips: 1,
@@ -394,7 +385,7 @@ impl CommandEncoder {
     pub fn copy_texture_to_buffer(&mut self, src: Texture, dst: Buffer, bytes_per_row: u32) {
         let d = self.dev.0;
         let t = d.textures.hot(src.0);
-        debug_assert!(!t.uploaded, "an uploaded texture is never a copy endpoint");
+        debug_assert!(!t.uploaded);
         let dst = d.buffers.hot(dst.0).raw;
         let range = Sub {
             mip: 0,
@@ -466,13 +457,13 @@ impl CommandEncoder {
     /// Writes `v` into the push constants at byte `offset` (a multiple of 4, `offset + size_of::<T>()` within
     /// [`super::PUSH_BYTES`]) for the compute pipeline that dispatches next; the range is the same one
     /// [`RenderPass::push`] writes.
-    pub fn push<T: bytemuck::Pod>(&mut self, offset: u32, v: &T) {
+    pub fn push<T: anvil_base::pod::Pod>(&mut self, offset: u32, v: &T) {
         push_bytes(
             &self.dev.0.fns,
             self.dev.0.bindless.layout,
             self.cb,
             offset,
-            bytemuck::bytes_of(v),
+            anvil_base::pod::bytes_of(v),
         );
     }
 
@@ -544,7 +535,7 @@ impl RenderPass<'_> {
     /// encoder has no query pool, so the index would never be written.
     #[cfg(feature = "gputime")]
     pub fn write_timestamp(&mut self, index: u32) {
-        debug_assert!(!self.secondary, "a timestamp in a secondary's pass");
+        debug_assert!(!self.secondary);
         self.enc.write_timestamp(index);
     }
 }
@@ -619,7 +610,7 @@ impl Drop for SecondaryPass<'_> {
 /// across frames, reset with the slot.
 #[derive(Default)]
 pub(super) struct SecondaryPools {
-    pools: alloc::vec::Vec<(vk::CommandPool, vk::CommandBuffer)>,
+    pools: anvil_platform::vec::Vec<(vk::CommandPool, vk::CommandBuffer)>,
     used: usize,
 }
 
@@ -725,8 +716,8 @@ impl RenderPass<'_> {
         );
     }
 
-    pub fn push<T: bytemuck::Pod>(&mut self, offset: u32, v: &T) {
-        self.push_constants(offset, bytemuck::bytes_of(v));
+    pub fn push<T: anvil_base::pod::Pod>(&mut self, offset: u32, v: &T) {
+        self.push_constants(offset, anvil_base::pod::bytes_of(v));
     }
 
     pub fn set_vertex_buffer(&mut self, slot: u32, range: BufferRange) {

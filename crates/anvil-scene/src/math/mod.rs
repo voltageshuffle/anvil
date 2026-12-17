@@ -22,10 +22,10 @@ pub mod prelude {
     pub use anvil_platform::math::Float as _;
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct InvalidDirectionError;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Dir3(Vec3);
 
 impl Dir3 {
@@ -50,10 +50,7 @@ impl Dir3 {
     /// `value` as is; it must already be normalised (debug builds check).
     #[inline]
     pub fn new_unchecked(value: Vec3) -> Self {
-        debug_assert!(
-            (value.length_squared() - 1.0).abs() <= 2e-2,
-            "Dir3::new_unchecked: the vector is not normalized"
-        );
+        debug_assert!((value.length_squared() - 1.0).abs() <= 2e-2);
         Self(value)
     }
 }
@@ -115,7 +112,7 @@ impl core::ops::Mul<Dir3> for Quat {
 }
 
 /// A half-line: the point `origin` and the unit `direction`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Ray3d {
     pub origin: Vec3,
     pub direction: Dir3,
@@ -129,7 +126,7 @@ impl Ray3d {
 }
 
 /// A 2D axis-aligned rectangle by its corners (`min` ≤ `max` when built by [`Rect::new`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub struct Rect {
     pub min: Vec2,
     pub max: Vec2,
@@ -170,7 +167,7 @@ impl Rect {
 }
 
 /// One plane of a [`ViewFrustum`]: points with `normal · p + d ≥ 0` are inside. The normal is unit length.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub struct HalfSpace {
     normal_d: Vec4,
 }
@@ -196,7 +193,7 @@ impl HalfSpace {
 ///
 /// Precision: the plane tests are fused multiply-adds, so a box or sphere within about 1e-6 (relative to its
 /// distance) of a plane may land on either side of it.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 #[repr(C, align(32))]
 pub struct ViewFrustum {
     nx: [f32; 8],
@@ -206,7 +203,7 @@ pub struct ViewFrustum {
 }
 
 /// Where an oriented box lies against a frustum ([`ViewFrustum::classify_obb`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ObbClass {
     /// Fails [`ViewFrustum::intersects_obb`].
     Outside,

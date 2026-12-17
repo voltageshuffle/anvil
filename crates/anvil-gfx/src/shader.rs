@@ -5,9 +5,10 @@
 //! in the table ([`Shader::words`] decodes them) and reach the driver as they are: the bindings are the global
 //! bindless set's, not numbered per module (see `gpu::bindless`).
 
-use alloc::string::String;
-use alloc::vec;
-use alloc::vec::Vec;
+use anvil_platform::slice::SliceExt;
+use anvil_platform::string::String;
+use anvil_platform::vec;
+use anvil_platform::vec::Vec;
 use core::ops::Range;
 
 // The table stores the words little-endian; the decoder hands them to the driver as they are.
@@ -38,9 +39,9 @@ impl Shader {
         let mut words = vec![0u32; self.words];
         let packed = &self.blob[self.bytes.clone()];
         let written =
-            lz4_flex::block::decompress_into(packed, bytemuck::cast_slice_mut(&mut words))
+            anvil_codec::lz4::decompress_into(packed, anvil_base::pod::cast_slice_mut(&mut words))
                 .expect("the built shader words decode");
-        debug_assert_eq!(written, self.words * 4);
+        debug_assert!(written == self.words * 4);
         words
     }
 }
@@ -63,7 +64,13 @@ pub fn find(
         .iter()
         .find(|shader| shader.module == name && shader.flags == key)
         .ok_or_else(|| {
-            alloc::format!("no built shader `{name}` with flags [{key}]; add it to build.rs")
+            anvil_platform::format!(
+                "no built shader `",
+                name,
+                "` with flags [",
+                key,
+                "]; add it to build.rs"
+            )
         })
 }
 

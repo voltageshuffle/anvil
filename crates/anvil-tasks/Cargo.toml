@@ -5,13 +5,11 @@ name = "anvil-tasks"
 version.workspace = true
 edition = "2024"
 description = "Fork-join unit-job pool and background jobs for the engine"
-readme = "README.md"
 license = "MIT OR Apache-2.0"
 
 [lib]
-name = "anvil_tasks"
-path = "src/lib.rs"
+doctest = false
 
 [dependencies]
 anvil-base = { path = "../anvil-base" }
-anvil-platform = { path = "../../crates/anvil-platform" }
+anvil-platform = { path = "../anvil-platform" }

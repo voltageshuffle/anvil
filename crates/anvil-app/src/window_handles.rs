@@ -3,11 +3,10 @@
 //! The shell inserts [`WindowHandles`] once the OS window exists; the gfx layer opens its Vulkan surface from
 //! them and removes the resource when the renderer is up. The window itself stays owned by the shell, which
 //! clears the world (dropping the renderer and its surface) before it drops the window.
-use anvil_ecs::prelude::Resource;
 use anvil_window::RawWindow;
 
-#[derive(Resource)]
 pub struct WindowHandles(pub RawWindow);
+anvil_ecs::resources!(WindowHandles);
 
 // SAFETY: raw handles are platform-bound pointers; only the main-thread gfx setup reads them, at surface creation.
 unsafe impl Send for WindowHandles {}

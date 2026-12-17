@@ -1,7 +1,7 @@
 //! The gfx view: per-camera matrices, frustum and viewport, derived from the camera's world
 //! transform and projection.
 //!
-//! The view uniform is a scalar-layout struct (explicit padding, `bytemuck::Pod`) that `anvil_view.slang` declares again;
+//! The view uniform is a scalar-layout struct (explicit padding, `anvil_base::pod::Pod`) that `anvil_view.slang` declares again;
 //! `build.rs` checks the two agree.
 //!
 //! The world projection is reverse-Z perspective.
@@ -9,7 +9,6 @@
 //! Feature `skin-affine` stores a bone as the three rows of its affine transform ([`Bone`], 48 bytes) instead of a
 //! `Mat4`; `anvil_mesh.slang` reads three rows per bone (define `ANVIL_SKIN_AFFINE`).
 
-use anvil_ecs::component::Component;
 use anvil_scene::math::{Mat4, Vec2, Vec4};
 
 use super::gpu;
@@ -17,7 +16,7 @@ use super::gpu;
 /// The light rig of a doll view (an offscreen camera's component): gamma-space colours in `xyz`, `dir` the
 /// view-space direction to the light, `on` = 1 marks the view for the shaders (the default, all zero, is a world view).
 #[repr(C)]
-#[derive(Component, Copy, Clone, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Copy, Clone, Default, PartialEq)]
 pub struct DollRig {
     pub light: Vec4,
     pub sky: Vec4,
@@ -26,9 +25,12 @@ pub struct DollRig {
     pub on: f32,
     pub _pad: [f32; 3],
 }
+anvil_ecs::components!(DollRig);
+
+anvil_base::unsafe_pod!(DollRig);
 
 #[repr(C)]
-#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Copy, Clone)]
 pub struct ViewUniform {
     pub clip_from_world: Mat4,
     pub world_from_clip: Mat4,
@@ -43,7 +45,9 @@ pub struct ViewUniform {
     pub _pad: [f32; 3],
 }
 
-#[derive(Clone, Debug)]
+anvil_base::unsafe_pod!(ViewUniform);
+
+#[derive(Clone)]
 pub struct GfxView {
     pub uniform: ViewUniform,
     pub viewport_size: Vec2,
@@ -101,11 +105,13 @@ fn frustum_planes(clip_from_world: Mat4) -> [Vec4; 6] {
 
 /// The shaders read `time` only.
 #[repr(C)]
-#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Copy, Clone)]
 pub struct Globals {
     pub time: f32,
     pub _pad: [f32; 3],
 }
+
+anvil_base::unsafe_pod!(Globals);
 
 impl Globals {
     pub fn new(time: f32) -> Self {
@@ -166,10 +172,12 @@ pub fn bone_matrix(b: &Bone) -> Mat4 {
 /// One draw's record in the frame arena: the vertex shader reads `draws[instance]`, the draw's `firstInstance`.
 /// `bones` is the palette's address, `bone_count` [`Bone`]s (an unskinned draw: the default palette, `bone_count` 1).
 #[repr(C)]
-#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Copy, Clone)]
 pub struct DrawData {
     pub world_from_local: Mat4,
     pub bones: u64,
     pub tag: u32,
     pub bone_count: u32,
 }
+
+anvil_base::unsafe_pod!(DrawData);

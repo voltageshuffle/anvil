@@ -1,6 +1,6 @@
 use core::cell::UnsafeCell;
 
-/// An [`UnsafeCell`] that is [`Sync`] when `T` is (`std::cell::SyncUnsafeCell`); synchronization is the user's job.
+/// An [`UnsafeCell`] that is [`Sync`] when `T` is; synchronization is the user's job.
 #[repr(transparent)]
 pub struct SyncUnsafeCell<T: ?Sized> {
     value: UnsafeCell<T>,

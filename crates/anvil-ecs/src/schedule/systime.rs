@@ -4,13 +4,14 @@
 //! evaluation of its own and its sets' run conditions, also when they skip it; deferred commands applied at sync
 //! points count as `apply_deferred`.
 
-use alloc::string::String;
-use alloc::vec::Vec;
-use core::fmt::Write as _;
+use anvil_platform::fmt;
+use anvil_platform::fmt::Fixed;
+use anvil_platform::string::String;
+use anvil_platform::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use anvil_platform::log::info;
 use anvil_platform::time::Instant;
-use log::info;
 
 use super::executor::SystemSchedule;
 use crate::label;
@@ -91,18 +92,22 @@ impl SysTimes {
             let entry = schedule.systems[i as usize];
             // SAFETY: the entry's state lives at `entry.state` in `arena`.
             let name = unsafe { (entry.cold.name)(arena.add(entry.state as usize)) };
-            let _ = write!(line, " {} {t:.3}", name.shortname());
+            fmt!(line, " ", name, " ", Fixed(t, 3));
         }
         if self.deferred_ns > 0 {
             listed += self.deferred_ns;
-            let _ = write!(line, " apply_deferred {:.3}", ms(self.deferred_ns));
+            fmt!(line, " apply_deferred ", Fixed(ms(self.deferred_ns), 3));
         }
-        let _ = write!(line, " rest {:.3}", ms(total - listed));
+        fmt!(line, " rest ", Fixed(ms(total - listed), 3));
         info!(
-            "cpu ms/run {} over {} runs: total {:.3}:{line}",
+            "cpu ms/run ",
             label::schedule_name(self.label),
+            " over ",
             self.runs,
-            ms(total)
+            " runs: total ",
+            Fixed(ms(total), 3),
+            ":",
+            line
         );
         self.ns.fill(0);
         self.deferred_ns = 0;

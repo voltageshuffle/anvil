@@ -1,4 +1,4 @@
-use alloc::vec::Vec;
+use anvil_platform::vec::Vec;
 use anvil_ptr::{ConstNonNull, MovingPtr};
 use core::ptr::NonNull;
 
@@ -294,9 +294,9 @@ impl<'w> BundleInserter<'w> {
     /// - `entity` must currently exist in the source archetype for this inserter.
     /// - `location` must be `entity`'s location in the archetype.
     /// - `T` must match this [`BundleInserter`] type used to create
-    /// - If `T::Effect: !NoBundleEffect.`, then [`apply_effect`] must be called exactly once on
+    /// - If `T::Effect: !NoBundleEffect.`, then [`apply_effect`](crate::bundle::DynamicBundle::apply_effect) must be called exactly once on
     ///   `bundle` after this function before returning to user-space safe code.
-    /// - The value pointed to by `bundle` must not be accessed for anything other than [`apply_effect`]
+    /// - The value pointed to by `bundle` must not be accessed for anything other than [`apply_effect`](crate::bundle::DynamicBundle::apply_effect)
     ///   or dropped.
     #[inline]
     pub(crate) unsafe fn insert<T: DynamicBundle>(

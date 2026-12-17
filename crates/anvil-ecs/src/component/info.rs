@@ -1,14 +1,11 @@
-use alloc::vec::Vec;
-use anvil_base::hash::FixedHasher;
+use anvil_platform::vec::Vec;
 use anvil_ptr::OwningPtr;
 use anvil_utils::{TypeIdHashMap, prelude::DebugName};
 use core::{
     alloc::Layout,
     any::{Any, TypeId},
-    fmt::Debug,
     mem::needs_drop,
 };
-use indexmap::IndexSet;
 
 use crate::{
     archetype::ArchetypeFlags,
@@ -19,12 +16,13 @@ use crate::{
 };
 
 /// Stores metadata for a type of component or resource stored in a specific [`World`](crate::world::World).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ComponentInfo {
     pub(super) descriptor: ComponentDescriptor,
     pub(super) hooks: ComponentHooks,
     pub(super) required_components: RequiredComponents,
-    pub(super) required_by: IndexSet<ComponentId, FixedHasher>,
+    /// The components whose required set contains this one, in registration order.
+    pub(super) required_by: Vec<ComponentId>,
 }
 
 impl ComponentInfo {
@@ -87,7 +85,7 @@ impl ComponentInfo {
     }
 }
 
-#[derive(Debug, Copy, Clone, Hash, Ord, PartialOrd, Eq, PartialEq)]
+#[derive(Copy, Clone, Hash, Ord, PartialOrd, Eq, PartialEq)]
 pub struct ComponentId(usize);
 
 impl ComponentId {
@@ -116,29 +114,12 @@ pub struct ComponentDescriptor {
     // SAFETY: This must remain private. It must match the statically known StorageType of the
     // associated rust component type if one exists.
     storage_type: StorageType,
-    // SAFETY: This must remain private. It must only be set to "true" if this component is
-    // actually Send + Sync
-    is_send_and_sync: bool,
-    type_id: Option<TypeId>,
     // SAFETY: This must always have `size()` that is a multiple of `align()`.
     // `BlobArray` relies on that to calculate byte offsets as a multiple of `size()`.
     layout: Layout,
     // SAFETY: this function must be safe to call with pointers pointing to items of the type.
     drop: Option<for<'a> unsafe fn(OwningPtr<'a>)>,
     mutable: bool,
-}
-
-impl Debug for ComponentDescriptor {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("ComponentDescriptor")
-            .field("name", &self.name)
-            .field("storage_type", &self.storage_type)
-            .field("is_send_and_sync", &self.is_send_and_sync)
-            .field("type_id", &self.type_id)
-            .field("layout", &self.layout)
-            .field("mutable", &self.mutable)
-            .finish()
-    }
 }
 
 impl ComponentDescriptor {
@@ -156,8 +137,6 @@ impl ComponentDescriptor {
         Self {
             name: DebugName::type_name::<T>(),
             storage_type: T::STORAGE_TYPE,
-            is_send_and_sync: true,
-            type_id: Some(TypeId::of::<T>()),
             layout: Layout::new::<T>(),
             drop: needs_drop::<T>().then_some(Self::drop_ptr::<T> as _),
             mutable: T::Mutability::MUTABLE,
@@ -168,8 +147,6 @@ impl ComponentDescriptor {
         Self {
             name: DebugName::type_name::<T>(),
             storage_type,
-            is_send_and_sync: false,
-            type_id: Some(TypeId::of::<T>()),
             layout: Layout::new::<T>(),
             drop: needs_drop::<T>().then_some(Self::drop_ptr::<T> as _),
             mutable: true,
@@ -183,7 +160,7 @@ impl ComponentDescriptor {
 }
 
 /// Stores metadata associated with each kind of [`Component`] in a given [`World`](crate::world::World).
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Components {
     pub(super) components: Vec<Option<ComponentInfo>>,
     pub(super) indices: TypeIdHashMap<ComponentId>,
@@ -267,20 +244,14 @@ impl Components {
     }
 
     #[inline]
-    pub(crate) fn get_required_by(
-        &self,
-        id: ComponentId,
-    ) -> Option<&IndexSet<ComponentId, FixedHasher>> {
+    pub(crate) fn get_required_by(&self, id: ComponentId) -> Option<&Vec<ComponentId>> {
         self.components
             .get(id.0)
             .and_then(|info| info.as_ref().map(|info| &info.required_by))
     }
 
     #[inline]
-    pub(crate) fn get_required_by_mut(
-        &mut self,
-        id: ComponentId,
-    ) -> Option<&mut IndexSet<ComponentId, FixedHasher>> {
+    pub(crate) fn get_required_by_mut(&mut self, id: ComponentId) -> Option<&mut Vec<ComponentId>> {
         self.components
             .get_mut(id.0)
             .and_then(|info| info.as_mut().map(|info| &mut info.required_by))

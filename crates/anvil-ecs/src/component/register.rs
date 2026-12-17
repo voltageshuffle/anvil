@@ -1,4 +1,4 @@
-use alloc::vec::Vec;
+use anvil_platform::vec::Vec;
 use core::any::Any;
 use core::{any::TypeId, ops::Deref};
 
@@ -12,7 +12,7 @@ use crate::{
 };
 
 /// Generates [`ComponentId`]s.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct ComponentIds {
     next: usize,
 }
@@ -64,6 +64,7 @@ impl<'w> ComponentsRegistrator<'w> {
         )
     }
 
+    #[inline(never)]
     fn register_component_checked(
         &mut self,
         type_id: TypeId,
@@ -72,7 +73,7 @@ impl<'w> ComponentsRegistrator<'w> {
         update_from_component: fn(&mut ComponentHooks) -> &mut ComponentHooks,
     ) -> ComponentId {
         if let Some(&id) = self.indices.get(&type_id) {
-            enforce_no_required_components_recursion(self, &self.recursion_check_stack, id);
+            enforce_no_required_components_recursion(&self.recursion_check_stack, id);
             return id;
         }
 

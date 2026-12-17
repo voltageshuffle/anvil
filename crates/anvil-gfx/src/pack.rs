@@ -109,7 +109,7 @@ pub fn snorm10x3_2(xyz: [f32; 3], w2: u32) -> u32 {
     }
 }
 
-/// [`weights16x4`] at 8 bits: skin weights clamped to `[0, 1]` as `R8G8B8A8_UNORM` (`round(x * 255)`, abs error at most
+/// `weights16x4` at 8 bits: skin weights clamped to `[0, 1]` as `R8G8B8A8_UNORM` (`round(x * 255)`, abs error at most
 /// 1/510 per lane, x in the low byte), the packed sum of a normalized tuple held at exactly 255 by the same
 /// residual rule (within +-2, to the largest lane, the first on ties).
 #[cfg(feature = "packed-vertex")]

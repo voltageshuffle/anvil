@@ -21,7 +21,7 @@
 //! `TRANSFER_DST` -> the sampled layout. Other textures copy through the state tracker. Rows are tightly packed, so
 //! `bufferRowLength` is the row's texels; staging offsets of texture data are 16-aligned.
 
-use alloc::vec::Vec;
+use anvil_platform::vec::Vec;
 
 use anvil_vk as vk;
 
@@ -192,10 +192,7 @@ impl Uploads {
         copy_size: u64,
         fresh: bool,
     ) {
-        debug_assert!(
-            offset + copy_size <= d.buffers.cold(dst.0).size,
-            "write past the end of the buffer"
-        );
+        debug_assert!(offset + copy_size <= d.buffers.cold(dst.0).size);
         let dst_id = dst.0;
         let dst = d.buffers.hot(dst_id).raw;
         self.orders_buffers |= !fresh;
@@ -422,10 +419,7 @@ impl Uploads {
             run_src = *src;
             written.push((*mip, *layer));
             // A tracked texture is never written by the upload path (see the module docs).
-            debug_assert!(
-                t.uploaded,
-                "write_texture on a texture that was not made with data"
-            );
+            debug_assert!(t.uploaded);
             let (block_w, _) = t.format.block_dimensions();
             let mut r = vk::BufferImageCopy2::default();
             r.buffer_offset = *src_offset;
@@ -839,17 +833,14 @@ impl Device {
     /// of blocks tightly packed. `COPY_DST` is added to the usage.
     pub fn create_texture_with_data(&self, desc: &TextureDescriptor<'_>, data: &[u8]) -> Texture {
         // The whole payload is checked before anything is created or queued: the loop below relies on it.
-        assert_eq!(
+        assert!(
             checked_image_byte_len(
                 desc.size.width,
                 desc.size.height,
                 desc.size.depth_or_array_layers,
                 desc.mip_level_count,
                 desc.format
-            ),
-            Some(data.len()),
-            "texture data holds {} bytes, which does not match the descriptor's layout",
-            data.len()
+            ) == Some(data.len())
         );
         let texture = self.create_texture_impl(
             &TextureDescriptor {
@@ -869,17 +860,14 @@ impl Device {
     /// under one lock. `data.len()` must be exactly the texture's payload size.
     pub fn write_texture_data(&self, texture: Texture, data: &[u8]) {
         let t = self.0.textures.hot(texture.0);
-        assert_eq!(
+        assert!(
             checked_image_byte_len(
                 t.size.width,
                 t.size.height,
                 t.size.depth_or_array_layers,
                 t.mips,
                 t.format
-            ),
-            Some(data.len()),
-            "texture data holds {} bytes, which does not match the texture's layout",
-            data.len()
+            ) == Some(data.len())
         );
         self.queue_texture_data(texture, data);
     }

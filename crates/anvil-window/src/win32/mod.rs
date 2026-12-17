@@ -14,8 +14,8 @@ use crate::{
     Button, Config, CursorId, Error, Event, Logical, ModState, Mode, MonitorInfo, NamedKey,
     RawWindow, TextBuf,
 };
-use alloc::boxed::Box;
-use alloc::vec::Vec;
+use anvil_platform::boxed::Box;
+use anvil_platform::vec::Vec;
 use core::ffi::c_void;
 use core::mem::{size_of, zeroed};
 use core::ptr::{NonNull, null, null_mut};
@@ -903,7 +903,7 @@ impl Window {
             }
             // The 1 bpp AND mask is all zero (word-aligned rows); the alpha channel does the shaping.
             let mask_bytes = (width as usize).div_ceil(16) * 2 * height as usize;
-            let zeros = alloc::vec![0u8; mask_bytes];
+            let zeros = anvil_platform::vec![0u8; mask_bytes];
             let mask = CreateBitmap(w, h, 1, 1, zeros.as_ptr().cast());
             if mask.is_null() {
                 DeleteObject(color);
@@ -933,10 +933,13 @@ impl Window {
         unsafe {
             let c = match cursor {
                 None => (*self.state).arrow,
-                Some(cursor) => match (&(*self.state).cursors).get(cursor.0 as usize) {
-                    Some(&c) => c,
-                    None => return,
-                },
+                Some(cursor) => {
+                    let cursors = &(*self.state).cursors;
+                    match cursors.get(cursor.0 as usize) {
+                        Some(&c) => c,
+                        None => return,
+                    }
+                }
             };
             (*self.state).current = c;
             apply_cursor(self.state);

@@ -2,6 +2,7 @@ mod column;
 
 pub use column::Column;
 
+use crate::nonmax::NonMaxU32;
 use crate::{
     change_detection::{CheckChangeTicks, ComponentTicks, Tick},
     component::{ComponentId, ComponentInfo, Components},
@@ -9,18 +10,17 @@ use crate::{
     query::DebugCheckedUnwrap,
     storage::{AbortOnPanic, ImmutableSparseSet, SparseSet},
 };
-use alloc::{boxed::Box, vec, vec::Vec};
 use anvil_base::collections::HashMap;
+use anvil_platform::{vec, vec::Vec};
 use anvil_ptr::{OwningPtr, Ptr};
 use core::{
     cell::UnsafeCell,
     num::NonZeroUsize,
     ops::{Index, IndexMut},
 };
-use nonmax::NonMaxU32;
 
-/// An opaque unique ID for a [`Table`] within a [`World`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// An opaque unique ID for a [`Table`] within a [`World`](crate::world::World).
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct TableId(u32);
 
 impl TableId {
@@ -42,7 +42,7 @@ impl TableId {
 }
 
 /// An opaque newtype for rows in [`Table`]s. Specifies a single row in a specific table.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct TableRow(NonMaxU32);
 
@@ -310,7 +310,7 @@ impl Table {
 /// A collection of [`Table`] storages, indexed by [`TableId`]
 pub struct Tables {
     tables: Vec<Table>,
-    table_ids: HashMap<Box<[ComponentId]>, TableId>,
+    table_ids: HashMap<Vec<ComponentId>, TableId>,
 }
 
 impl Default for Tables {
@@ -356,22 +356,17 @@ impl Tables {
             return TableId::empty();
         }
 
-        let tables = &mut self.tables;
-        let (_key, value) = self
-            .table_ids
-            .raw_entry_mut()
-            .from_key(component_ids)
-            .or_insert_with(|| {
-                let mut table = TableBuilder::with_capacity(0, component_ids.len());
-                for component_id in component_ids {
-                    table = table
-                        .add_column(*component_id, components.get_info_unchecked(*component_id));
-                }
-                tables.push(table.build());
-                (component_ids.into(), TableId::from_usize(tables.len() - 1))
-            });
-
-        *value
+        if let Some(id) = self.table_ids.get(component_ids) {
+            return *id;
+        }
+        let mut table = TableBuilder::with_capacity(0, component_ids.len());
+        for component_id in component_ids {
+            table = table.add_column(*component_id, components.get_info_unchecked(*component_id));
+        }
+        let id = TableId::from_usize(self.tables.len());
+        self.tables.push(table.build());
+        self.table_ids.insert(component_ids.into(), id);
+        id
     }
 
     pub(crate) fn clear(&mut self) {

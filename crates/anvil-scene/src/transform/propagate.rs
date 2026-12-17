@@ -1,18 +1,18 @@
-use alloc::vec::Vec;
+use anvil_platform::vec::Vec;
 
 use crate::math::Affine3A;
 use anvil_appcore::{App, Plugin, PostStartup, PostUpdate};
 use anvil_ecs::batching::BatchingStrategy;
 use anvil_ecs::prelude::*;
-use anvil_platform::collections::HashSet;
 use anvil_platform::sync::PerThread;
 
 use super::{GlobalTransform, StaticTransform, Transform};
 
-#[derive(SystemSet, Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Eq, Hash, PartialEq)]
 pub enum TransformSystems {
     Propagate,
 }
+anvil_ecs::system_sets!(TransformSystems { Propagate });
 
 /// Runs the propagation in `PostStartup` (the first frame starts placed) and `PostUpdate`, in
 /// [`TransformSystems::Propagate`].
@@ -59,7 +59,7 @@ fn propagate(
     children: Query<&Children>,
     mut dirty: Local<Vec<Entity>>,
     mut found: Local<PerThread<Vec<Entity>>>,
-    mut removed_roots: Local<HashSet<Entity>>,
+    mut removed_roots: Local<anvil_platform::collections::IdSet<Entity>>,
 ) {
     dirty.clear();
     let shared = &*found;
@@ -96,7 +96,7 @@ fn place(
     nodes: &mut Nodes,
     children: &Query<&Children>,
     entity: Entity,
-    removed_roots: &HashSet<Entity>,
+    removed_roots: &anvil_platform::collections::IdSet<Entity>,
 ) {
     let Ok((transform, mut global, parent, _)) = nodes.get_mut(entity) else {
         return;
@@ -128,7 +128,7 @@ fn place(
 fn settled_world(
     nodes: &Nodes,
     parent: Entity,
-    removed_roots: &HashSet<Entity>,
+    removed_roots: &anvil_platform::collections::IdSet<Entity>,
 ) -> Option<Affine3A> {
     let mut world = None;
     let mut link = parent;
@@ -151,7 +151,7 @@ fn settled_world(
 }
 
 /// Recomputes the [`GlobalTransform`] of every descendant of `entity` that has a [`Transform`], from `world`.
-/// Children without a [`Transform`] (skeleton joints) are left alone, with their subtrees.
+/// Children without a [`Transform`] (posed by a system) are left alone, with their subtrees.
 fn descend(nodes: &mut Nodes, children: &Query<&Children>, entity: Entity, world: Affine3A) {
     let Ok(kids) = children.get(entity) else {
         return;

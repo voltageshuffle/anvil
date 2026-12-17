@@ -1,15 +1,19 @@
-use crate::{
-    message::{Message, MessageCursor},
-    resource::Resource,
-};
-use alloc::vec::Vec;
+use crate::message::{Message, MessageCursor};
+use anvil_platform::vec::Vec;
 use core::ops::{Deref, DerefMut};
 
-#[derive(Debug, Resource)]
 pub struct Messages<M: Message> {
     pub(crate) messages_a: MessageSequence<M>,
     pub(crate) messages_b: MessageSequence<M>,
     pub(crate) message_count: usize,
+}
+impl<M: Message> crate::component::Component for Messages<M> where
+    Self: ::core::marker::Send + ::core::marker::Sync + 'static
+{
+}
+impl<M: Message> crate::resource::Resource for Messages<M> where
+    Self: ::core::marker::Send + ::core::marker::Sync + 'static
+{
 }
 
 impl<M: Message> Default for Messages<M> {
@@ -48,9 +52,9 @@ impl<M: Message> Messages<M> {
         core::mem::swap(&mut self.messages_a, &mut self.messages_b);
         self.messages_b.clear();
         self.messages_b.start_message_count = self.message_count;
-        debug_assert_eq!(
-            self.messages_a.start_message_count + self.messages_a.len(),
-            self.messages_b.start_message_count
+        debug_assert!(
+            self.messages_a.start_message_count + self.messages_a.len()
+                == self.messages_b.start_message_count
         );
     }
 
@@ -93,7 +97,6 @@ impl<M: Message> Extend<M> for Messages<M> {
     }
 }
 
-#[derive(Debug)]
 pub(crate) struct MessageSequence<M: Message> {
     pub(crate) messages: Vec<M>,
     pub(crate) start_message_count: usize,

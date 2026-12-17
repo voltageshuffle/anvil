@@ -16,11 +16,9 @@ pub use message_writer::*;
 pub use messages::*;
 pub use update::*;
 
-pub use anvil_ecs_macros::Message;
-
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not an `Message`",
     label = "invalid `Message`",
-    note = "consider annotating `{Self}` with `#[derive(Message)]`"
+    note = "declare `{Self}` with `messages!({Self})`"
 )]
 pub trait Message: Send + Sync + 'static {}

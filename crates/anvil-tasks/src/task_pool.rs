@@ -1,8 +1,8 @@
 //! The worker threads behind [`TaskPool::run_unit`](crate::UnitScope): they drain one queue of unit jobs and park
 //! on a stack of idle parkers when it is empty. Pools live until the process exits.
 
-use alloc::{boxed::Box, format, vec::Vec};
 use anvil_base::sync::Once;
+use anvil_platform::{boxed::Box, vec::Vec};
 use anvil_platform::{
     sync::{Mutex, Parker},
     thread::{self, MAX_THREADS},
@@ -15,6 +15,7 @@ use core::{
 };
 
 use crate::unit_scope::{Packet, UnitQueue, UnitSlot};
+use anvil_platform::text;
 
 struct Queue {
     units: UnitQueue,
@@ -97,7 +98,8 @@ impl TaskPool {
         }));
         for i in 0..num_threads {
             let parker: &'static Parker = Box::leak(Box::new(Parker::new()));
-            thread::spawn(&format!("TaskPool ({i})"), move || shared.work(parker))
+            thread::spawn(&text!("TaskPool (", i, ")"), move || shared.work(parker))
+                .ok()
                 .expect("Failed to spawn thread.");
         }
         Self {

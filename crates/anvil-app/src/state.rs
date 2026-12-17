@@ -9,17 +9,23 @@ use anvil_ecs::label;
 use anvil_ecs::prelude::*;
 use anvil_ecs::schedule::{ScheduleLabel, Schedules};
 use core::any::{TypeId, type_name};
-use core::fmt::Debug;
 use core::hash::Hash;
 
-pub trait States: Copy + Debug + Eq + Hash + Send + Sync + 'static {
+pub trait States: Copy + Eq + Hash + Send + Sync + 'static {
     /// The value's index among its type's variants (`self as u32` for a fieldless enum); the [`OnEnter`] and
     /// [`OnExit`] schedule ids derive from it.
     fn index(self) -> u32;
 }
 
-#[derive(Resource)]
 pub struct State<S: States>(S);
+impl<S: States> anvil_ecs::component::Component for State<S> where
+    Self: ::core::marker::Send + ::core::marker::Sync + 'static
+{
+}
+impl<S: States> anvil_ecs::resource::Resource for State<S> where
+    Self: ::core::marker::Send + ::core::marker::Sync + 'static
+{
+}
 
 impl<S: States> State<S> {
     #[inline]
@@ -28,8 +34,15 @@ impl<S: States> State<S> {
     }
 }
 
-#[derive(Resource)]
 pub struct NextState<S: States>(Option<S>);
+impl<S: States> anvil_ecs::component::Component for NextState<S> where
+    Self: ::core::marker::Send + ::core::marker::Sync + 'static
+{
+}
+impl<S: States> anvil_ecs::resource::Resource for NextState<S> where
+    Self: ::core::marker::Send + ::core::marker::Sync + 'static
+{
+}
 
 impl<S: States> NextState<S> {
     #[inline]
@@ -54,12 +67,17 @@ impl<S: States> ScheduleLabel for OnExit<S> {
     }
 }
 
-#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct StateTransition;
+anvil_ecs::schedule_labels!(StateTransition);
 
 /// Despawned (with its descendants) when [`State`] leaves the value.
-#[derive(Component, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct DespawnOnExit<S: States>(pub S);
+impl<S: States> anvil_ecs::component::Component for DespawnOnExit<S> where
+    Self: ::core::marker::Send + ::core::marker::Sync + 'static
+{
+}
 
 pub fn in_state<S: States>(state: S) -> impl FnMut(Option<Res<State<S>>>) -> bool + Clone {
     move |current: Option<Res<State<S>>>| current.is_some_and(|c| c.0 == state)

@@ -109,163 +109,163 @@ pub type xcb_window_t = u32;
 
 // Handles.
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Buffer(pub u64);
 impl Buffer {
     pub const NULL: Self = Self(0);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct BufferView(pub u64);
 impl BufferView {
     pub const NULL: Self = Self(0);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct CommandBuffer(pub usize);
 impl CommandBuffer {
     pub const NULL: Self = Self(0);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct CommandPool(pub u64);
 impl CommandPool {
     pub const NULL: Self = Self(0);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct DebugUtilsMessengerEXT(pub u64);
 impl DebugUtilsMessengerEXT {
     pub const NULL: Self = Self(0);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct DescriptorPool(pub u64);
 impl DescriptorPool {
     pub const NULL: Self = Self(0);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct DescriptorSet(pub u64);
 impl DescriptorSet {
     pub const NULL: Self = Self(0);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct DescriptorSetLayout(pub u64);
 impl DescriptorSetLayout {
     pub const NULL: Self = Self(0);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Device(pub usize);
 impl Device {
     pub const NULL: Self = Self(0);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct DeviceMemory(pub u64);
 impl DeviceMemory {
     pub const NULL: Self = Self(0);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Fence(pub u64);
 impl Fence {
     pub const NULL: Self = Self(0);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Framebuffer(pub u64);
 impl Framebuffer {
     pub const NULL: Self = Self(0);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Image(pub u64);
 impl Image {
     pub const NULL: Self = Self(0);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct ImageView(pub u64);
 impl ImageView {
     pub const NULL: Self = Self(0);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Instance(pub usize);
 impl Instance {
     pub const NULL: Self = Self(0);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct PhysicalDevice(pub usize);
 impl PhysicalDevice {
     pub const NULL: Self = Self(0);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Pipeline(pub u64);
 impl Pipeline {
     pub const NULL: Self = Self(0);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct PipelineCache(pub u64);
 impl PipelineCache {
     pub const NULL: Self = Self(0);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct PipelineLayout(pub u64);
 impl PipelineLayout {
     pub const NULL: Self = Self(0);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct QueryPool(pub u64);
 impl QueryPool {
     pub const NULL: Self = Self(0);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Queue(pub usize);
 impl Queue {
     pub const NULL: Self = Self(0);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct RenderPass(pub u64);
 impl RenderPass {
     pub const NULL: Self = Self(0);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Sampler(pub u64);
 impl Sampler {
     pub const NULL: Self = Self(0);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Semaphore(pub u64);
 impl Semaphore {
     pub const NULL: Self = Self(0);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct ShaderModule(pub u64);
 impl ShaderModule {
     pub const NULL: Self = Self(0);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct SurfaceKHR(pub u64);
 impl SurfaceKHR {
     pub const NULL: Self = Self(0);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct SwapchainKHR(pub u64);
 impl SwapchainKHR {
     pub const NULL: Self = Self(0);
@@ -273,7 +273,7 @@ impl SwapchainKHR {
 
 // Enums.
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct AttachmentLoadOp(pub i32);
 impl AttachmentLoadOp {
     pub const CLEAR: Self = Self(1);
@@ -281,7 +281,7 @@ impl AttachmentLoadOp {
     pub const LOAD: Self = Self(0);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct AttachmentStoreOp(pub i32);
 impl AttachmentStoreOp {
     pub const DONT_CARE: Self = Self(1);
@@ -289,7 +289,7 @@ impl AttachmentStoreOp {
     pub const STORE: Self = Self(0);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct BlendFactor(pub i32);
 impl BlendFactor {
     pub const CONSTANT_ALPHA: Self = Self(12);
@@ -313,7 +313,7 @@ impl BlendFactor {
     pub const ZERO: Self = Self(0);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct BlendOp(pub i32);
 impl BlendOp {
     pub const ADD: Self = Self(0);
@@ -323,7 +323,7 @@ impl BlendOp {
     pub const SUBTRACT: Self = Self(1);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct BorderColor(pub i32);
 impl BorderColor {
     pub const FLOAT_OPAQUE_BLACK: Self = Self(2);
@@ -334,21 +334,21 @@ impl BorderColor {
     pub const INT_TRANSPARENT_BLACK: Self = Self(1);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct ColorSpaceKHR(pub i32);
 impl ColorSpaceKHR {
     pub const COLORSPACE_SRGB_NONLINEAR: Self = Self(0);
     pub const SRGB_NONLINEAR: Self = Self(0);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct CommandBufferLevel(pub i32);
 impl CommandBufferLevel {
     pub const PRIMARY: Self = Self(0);
     pub const SECONDARY: Self = Self(1);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct CompareOp(pub i32);
 impl CompareOp {
     pub const ALWAYS: Self = Self(7);
@@ -361,7 +361,7 @@ impl CompareOp {
     pub const NOT_EQUAL: Self = Self(5);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct ComponentSwizzle(pub i32);
 impl ComponentSwizzle {
     pub const A: Self = Self(6);
@@ -373,7 +373,7 @@ impl ComponentSwizzle {
     pub const ZERO: Self = Self(1);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct DescriptorType(pub i32);
 impl DescriptorType {
     pub const COMBINED_IMAGE_SAMPLER: Self = Self(1);
@@ -390,7 +390,7 @@ impl DescriptorType {
     pub const UNIFORM_TEXEL_BUFFER: Self = Self(4);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct DriverId(pub i32);
 impl DriverId {
     pub const AMD_OPEN_SOURCE: Self = Self(2);
@@ -431,7 +431,7 @@ impl DriverId {
     pub const VULKAN_SC_EMULATION_ON_VULKAN: Self = Self(27);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct DynamicState(pub i32);
 impl DynamicState {
     pub const BLEND_CONSTANTS: Self = Self(4);
@@ -460,14 +460,14 @@ impl DynamicState {
     pub const VIEWPORT_WITH_COUNT: Self = Self(1000267003);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Filter(pub i32);
 impl Filter {
     pub const LINEAR: Self = Self(1);
     pub const NEAREST: Self = Self(0);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Format(pub i32);
 impl Format {
     pub const A1R5G5B5_UNORM_PACK16: Self = Self(8);
@@ -711,14 +711,14 @@ impl Format {
     pub const X8_D24_UNORM_PACK32: Self = Self(125);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct FrontFace(pub i32);
 impl FrontFace {
     pub const CLOCKWISE: Self = Self(1);
     pub const COUNTER_CLOCKWISE: Self = Self(0);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct ImageLayout(pub i32);
 impl ImageLayout {
     pub const ATTACHMENT_OPTIMAL: Self = Self(1000314001);
@@ -741,14 +741,14 @@ impl ImageLayout {
     pub const UNDEFINED: Self = Self(0);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct ImageTiling(pub i32);
 impl ImageTiling {
     pub const LINEAR: Self = Self(1);
     pub const OPTIMAL: Self = Self(0);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct ImageType(pub i32);
 impl ImageType {
     pub const TYPE_1D: Self = Self(0);
@@ -756,7 +756,7 @@ impl ImageType {
     pub const TYPE_3D: Self = Self(2);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct ImageViewType(pub i32);
 impl ImageViewType {
     pub const CUBE: Self = Self(3);
@@ -768,20 +768,20 @@ impl ImageViewType {
     pub const TYPE_3D: Self = Self(2);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct IndexType(pub i32);
 impl IndexType {
     pub const UINT16: Self = Self(0);
     pub const UINT32: Self = Self(1);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct InternalAllocationType(pub i32);
 impl InternalAllocationType {
     pub const EXECUTABLE: Self = Self(0);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct LogicOp(pub i32);
 impl LogicOp {
     pub const AND: Self = Self(1);
@@ -802,7 +802,7 @@ impl LogicOp {
     pub const XOR: Self = Self(6);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct ObjectType(pub i32);
 impl ObjectType {
     pub const BUFFER: Self = Self(9);
@@ -839,7 +839,7 @@ impl ObjectType {
     pub const UNKNOWN: Self = Self(0);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct PhysicalDeviceType(pub i32);
 impl PhysicalDeviceType {
     pub const CPU: Self = Self(4);
@@ -849,14 +849,14 @@ impl PhysicalDeviceType {
     pub const VIRTUAL_GPU: Self = Self(3);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct PipelineBindPoint(pub i32);
 impl PipelineBindPoint {
     pub const COMPUTE: Self = Self(1);
     pub const GRAPHICS: Self = Self(0);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct PolygonMode(pub i32);
 impl PolygonMode {
     pub const FILL: Self = Self(0);
@@ -864,7 +864,7 @@ impl PolygonMode {
     pub const POINT: Self = Self(2);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct PresentModeKHR(pub i32);
 impl PresentModeKHR {
     pub const FIFO: Self = Self(2);
@@ -873,7 +873,7 @@ impl PresentModeKHR {
     pub const MAILBOX: Self = Self(1);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct PrimitiveTopology(pub i32);
 impl PrimitiveTopology {
     pub const LINE_LIST: Self = Self(1);
@@ -889,7 +889,7 @@ impl PrimitiveTopology {
     pub const TRIANGLE_STRIP_WITH_ADJACENCY: Self = Self(9);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct QueryType(pub i32);
 impl QueryType {
     pub const OCCLUSION: Self = Self(0);
@@ -897,7 +897,7 @@ impl QueryType {
     pub const TIMESTAMP: Self = Self(2);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct SamplerAddressMode(pub i32);
 impl SamplerAddressMode {
     pub const CLAMP_TO_BORDER: Self = Self(3);
@@ -907,21 +907,21 @@ impl SamplerAddressMode {
     pub const REPEAT: Self = Self(0);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct SamplerMipmapMode(pub i32);
 impl SamplerMipmapMode {
     pub const LINEAR: Self = Self(1);
     pub const NEAREST: Self = Self(0);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct SemaphoreType(pub i32);
 impl SemaphoreType {
     pub const BINARY: Self = Self(0);
     pub const TIMELINE: Self = Self(1);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct ShaderFloatControlsIndependence(pub i32);
 impl ShaderFloatControlsIndependence {
     pub const ALL: Self = Self(1);
@@ -929,14 +929,14 @@ impl ShaderFloatControlsIndependence {
     pub const TYPE_32_BIT_ONLY: Self = Self(0);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct SharingMode(pub i32);
 impl SharingMode {
     pub const CONCURRENT: Self = Self(1);
     pub const EXCLUSIVE: Self = Self(0);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct StencilOp(pub i32);
 impl StencilOp {
     pub const DECREMENT_AND_CLAMP: Self = Self(4);
@@ -949,7 +949,7 @@ impl StencilOp {
     pub const ZERO: Self = Self(1);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct StructureType(pub i32);
 impl StructureType {
     pub const ACQUIRE_NEXT_IMAGE_INFO_KHR: Self = Self(1000060010);
@@ -1191,7 +1191,7 @@ impl StructureType {
     pub const XCB_SURFACE_CREATE_INFO_KHR: Self = Self(1000005000);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct SystemAllocationScope(pub i32);
 impl SystemAllocationScope {
     pub const CACHE: Self = Self(2);
@@ -1201,14 +1201,14 @@ impl SystemAllocationScope {
     pub const OBJECT: Self = Self(1);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct VertexInputRate(pub i32);
 impl VertexInputRate {
     pub const INSTANCE: Self = Self(1);
     pub const VERTEX: Self = Self(0);
 }
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct VkResult(pub i32);
 impl VkResult {
     pub const ERROR_DEVICE_LOST: Self = Self(-4);
@@ -1278,7 +1278,7 @@ impl VkResult {
 
 // Bitmasks.
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct AccessFlags2(pub u64);
 impl AccessFlags2 {
     pub const COLOR_ATTACHMENT_READ: Self = Self(0x80);
@@ -1305,7 +1305,7 @@ impl AccessFlags2 {
 }
 flags_impl!(AccessFlags2, u64);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct BufferCreateFlags(pub u32);
 impl BufferCreateFlags {
     pub const DEVICE_ADDRESS_CAPTURE_REPLAY: Self = Self(0x10);
@@ -1316,7 +1316,7 @@ impl BufferCreateFlags {
 }
 flags_impl!(BufferCreateFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct BufferUsageFlags(pub u32);
 impl BufferUsageFlags {
     pub const INDEX_BUFFER: Self = Self(0x40);
@@ -1332,7 +1332,7 @@ impl BufferUsageFlags {
 }
 flags_impl!(BufferUsageFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct ColorComponentFlags(pub u32);
 impl ColorComponentFlags {
     pub const A: Self = Self(0x8);
@@ -1342,7 +1342,7 @@ impl ColorComponentFlags {
 }
 flags_impl!(ColorComponentFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct CommandBufferUsageFlags(pub u32);
 impl CommandBufferUsageFlags {
     pub const ONE_TIME_SUBMIT: Self = Self(0x1);
@@ -1351,7 +1351,7 @@ impl CommandBufferUsageFlags {
 }
 flags_impl!(CommandBufferUsageFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct CommandPoolCreateFlags(pub u32);
 impl CommandPoolCreateFlags {
     pub const PROTECTED: Self = Self(0x4);
@@ -1360,14 +1360,14 @@ impl CommandPoolCreateFlags {
 }
 flags_impl!(CommandPoolCreateFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct CommandPoolResetFlags(pub u32);
 impl CommandPoolResetFlags {
     pub const RELEASE_RESOURCES: Self = Self(0x1);
 }
 flags_impl!(CommandPoolResetFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct CompositeAlphaFlagsKHR(pub u32);
 impl CompositeAlphaFlagsKHR {
     pub const INHERIT: Self = Self(0x8);
@@ -1377,7 +1377,7 @@ impl CompositeAlphaFlagsKHR {
 }
 flags_impl!(CompositeAlphaFlagsKHR, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct CullModeFlags(pub u32);
 impl CullModeFlags {
     pub const BACK: Self = Self(0x2);
@@ -1387,7 +1387,7 @@ impl CullModeFlags {
 }
 flags_impl!(CullModeFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct DebugUtilsMessageSeverityFlagsEXT(pub u32);
 impl DebugUtilsMessageSeverityFlagsEXT {
     pub const ERROR: Self = Self(0x1000);
@@ -1397,7 +1397,7 @@ impl DebugUtilsMessageSeverityFlagsEXT {
 }
 flags_impl!(DebugUtilsMessageSeverityFlagsEXT, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct DebugUtilsMessageTypeFlagsEXT(pub u32);
 impl DebugUtilsMessageTypeFlagsEXT {
     pub const GENERAL: Self = Self(0x1);
@@ -1406,17 +1406,17 @@ impl DebugUtilsMessageTypeFlagsEXT {
 }
 flags_impl!(DebugUtilsMessageTypeFlagsEXT, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct DebugUtilsMessengerCallbackDataFlagsEXT(pub u32);
 impl DebugUtilsMessengerCallbackDataFlagsEXT {}
 flags_impl!(DebugUtilsMessengerCallbackDataFlagsEXT, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct DebugUtilsMessengerCreateFlagsEXT(pub u32);
 impl DebugUtilsMessengerCreateFlagsEXT {}
 flags_impl!(DebugUtilsMessengerCreateFlagsEXT, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct DependencyFlags(pub u32);
 impl DependencyFlags {
     pub const BY_REGION: Self = Self(0x1);
@@ -1425,7 +1425,7 @@ impl DependencyFlags {
 }
 flags_impl!(DependencyFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct DescriptorBindingFlags(pub u32);
 impl DescriptorBindingFlags {
     pub const PARTIALLY_BOUND: Self = Self(0x4);
@@ -1435,7 +1435,7 @@ impl DescriptorBindingFlags {
 }
 flags_impl!(DescriptorBindingFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct DescriptorPoolCreateFlags(pub u32);
 impl DescriptorPoolCreateFlags {
     pub const FREE_DESCRIPTOR_SET: Self = Self(0x1);
@@ -1443,33 +1443,33 @@ impl DescriptorPoolCreateFlags {
 }
 flags_impl!(DescriptorPoolCreateFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct DescriptorSetLayoutCreateFlags(pub u32);
 impl DescriptorSetLayoutCreateFlags {
     pub const UPDATE_AFTER_BIND_POOL: Self = Self(0x2);
 }
 flags_impl!(DescriptorSetLayoutCreateFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct DeviceCreateFlags(pub u32);
 impl DeviceCreateFlags {}
 flags_impl!(DeviceCreateFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct DeviceQueueCreateFlags(pub u32);
 impl DeviceQueueCreateFlags {
     pub const PROTECTED: Self = Self(0x1);
 }
 flags_impl!(DeviceQueueCreateFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct FenceCreateFlags(pub u32);
 impl FenceCreateFlags {
     pub const SIGNALED: Self = Self(0x1);
 }
 flags_impl!(FenceCreateFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct ImageAspectFlags(pub u32);
 impl ImageAspectFlags {
     pub const COLOR: Self = Self(0x1);
@@ -1483,7 +1483,7 @@ impl ImageAspectFlags {
 }
 flags_impl!(ImageAspectFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct ImageCreateFlags(pub u32);
 impl ImageCreateFlags {
     pub const ALIAS: Self = Self(0x400);
@@ -1501,7 +1501,7 @@ impl ImageCreateFlags {
 }
 flags_impl!(ImageCreateFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct ImageUsageFlags(pub u32);
 impl ImageUsageFlags {
     pub const COLOR_ATTACHMENT: Self = Self(0x10);
@@ -1515,17 +1515,17 @@ impl ImageUsageFlags {
 }
 flags_impl!(ImageUsageFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct ImageViewCreateFlags(pub u32);
 impl ImageViewCreateFlags {}
 flags_impl!(ImageViewCreateFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct InstanceCreateFlags(pub u32);
 impl InstanceCreateFlags {}
 flags_impl!(InstanceCreateFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct MemoryAllocateFlags(pub u32);
 impl MemoryAllocateFlags {
     pub const DEVICE_ADDRESS: Self = Self(0x2);
@@ -1534,7 +1534,7 @@ impl MemoryAllocateFlags {
 }
 flags_impl!(MemoryAllocateFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct MemoryHeapFlags(pub u32);
 impl MemoryHeapFlags {
     pub const DEVICE_LOCAL: Self = Self(0x1);
@@ -1542,12 +1542,12 @@ impl MemoryHeapFlags {
 }
 flags_impl!(MemoryHeapFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct MemoryMapFlags(pub u32);
 impl MemoryMapFlags {}
 flags_impl!(MemoryMapFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct MemoryPropertyFlags(pub u32);
 impl MemoryPropertyFlags {
     pub const DEVICE_LOCAL: Self = Self(0x1);
@@ -1559,19 +1559,19 @@ impl MemoryPropertyFlags {
 }
 flags_impl!(MemoryPropertyFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct PipelineCacheCreateFlags(pub u32);
 impl PipelineCacheCreateFlags {
     pub const EXTERNALLY_SYNCHRONIZED: Self = Self(0x1);
 }
 flags_impl!(PipelineCacheCreateFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct PipelineColorBlendStateCreateFlags(pub u32);
 impl PipelineColorBlendStateCreateFlags {}
 flags_impl!(PipelineColorBlendStateCreateFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct PipelineCreateFlags(pub u32);
 impl PipelineCreateFlags {
     pub const ALLOW_DERIVATIVES: Self = Self(0x2);
@@ -1584,37 +1584,37 @@ impl PipelineCreateFlags {
 }
 flags_impl!(PipelineCreateFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct PipelineDepthStencilStateCreateFlags(pub u32);
 impl PipelineDepthStencilStateCreateFlags {}
 flags_impl!(PipelineDepthStencilStateCreateFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct PipelineDynamicStateCreateFlags(pub u32);
 impl PipelineDynamicStateCreateFlags {}
 flags_impl!(PipelineDynamicStateCreateFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct PipelineInputAssemblyStateCreateFlags(pub u32);
 impl PipelineInputAssemblyStateCreateFlags {}
 flags_impl!(PipelineInputAssemblyStateCreateFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct PipelineLayoutCreateFlags(pub u32);
 impl PipelineLayoutCreateFlags {}
 flags_impl!(PipelineLayoutCreateFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct PipelineMultisampleStateCreateFlags(pub u32);
 impl PipelineMultisampleStateCreateFlags {}
 flags_impl!(PipelineMultisampleStateCreateFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct PipelineRasterizationStateCreateFlags(pub u32);
 impl PipelineRasterizationStateCreateFlags {}
 flags_impl!(PipelineRasterizationStateCreateFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct PipelineShaderStageCreateFlags(pub u32);
 impl PipelineShaderStageCreateFlags {
     pub const ALLOW_VARYING_SUBGROUP_SIZE: Self = Self(0x1);
@@ -1622,7 +1622,7 @@ impl PipelineShaderStageCreateFlags {
 }
 flags_impl!(PipelineShaderStageCreateFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct PipelineStageFlags2(pub u64);
 impl PipelineStageFlags2 {
     pub const ALL_COMMANDS: Self = Self(0x10000);
@@ -1654,29 +1654,29 @@ impl PipelineStageFlags2 {
 }
 flags_impl!(PipelineStageFlags2, u64);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct PipelineTessellationStateCreateFlags(pub u32);
 impl PipelineTessellationStateCreateFlags {}
 flags_impl!(PipelineTessellationStateCreateFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct PipelineVertexInputStateCreateFlags(pub u32);
 impl PipelineVertexInputStateCreateFlags {}
 flags_impl!(PipelineVertexInputStateCreateFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct PipelineViewportStateCreateFlags(pub u32);
 impl PipelineViewportStateCreateFlags {}
 flags_impl!(PipelineViewportStateCreateFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct QueryControlFlags(pub u32);
 impl QueryControlFlags {
     pub const PRECISE: Self = Self(0x1);
 }
 flags_impl!(QueryControlFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct QueryPipelineStatisticFlags(pub u32);
 impl QueryPipelineStatisticFlags {
     pub const CLIPPING_INVOCATIONS: Self = Self(0x20);
@@ -1693,12 +1693,12 @@ impl QueryPipelineStatisticFlags {
 }
 flags_impl!(QueryPipelineStatisticFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct QueryPoolCreateFlags(pub u32);
 impl QueryPoolCreateFlags {}
 flags_impl!(QueryPoolCreateFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct QueryResultFlags(pub u32);
 impl QueryResultFlags {
     pub const PARTIAL: Self = Self(0x8);
@@ -1708,7 +1708,7 @@ impl QueryResultFlags {
 }
 flags_impl!(QueryResultFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct QueueFlags(pub u32);
 impl QueueFlags {
     pub const COMPUTE: Self = Self(0x2);
@@ -1719,7 +1719,7 @@ impl QueueFlags {
 }
 flags_impl!(QueueFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct RenderingFlags(pub u32);
 impl RenderingFlags {
     pub const CONTENTS_SECONDARY_COMMAND_BUFFERS: Self = Self(0x1);
@@ -1728,7 +1728,7 @@ impl RenderingFlags {
 }
 flags_impl!(RenderingFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct ResolveModeFlags(pub u32);
 impl ResolveModeFlags {
     pub const AVERAGE: Self = Self(0x2);
@@ -1739,7 +1739,7 @@ impl ResolveModeFlags {
 }
 flags_impl!(ResolveModeFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct SampleCountFlags(pub u32);
 impl SampleCountFlags {
     pub const TYPE_1: Self = Self(0x1);
@@ -1752,29 +1752,29 @@ impl SampleCountFlags {
 }
 flags_impl!(SampleCountFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct SamplerCreateFlags(pub u32);
 impl SamplerCreateFlags {}
 flags_impl!(SamplerCreateFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct SemaphoreCreateFlags(pub u32);
 impl SemaphoreCreateFlags {}
 flags_impl!(SemaphoreCreateFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct SemaphoreWaitFlags(pub u32);
 impl SemaphoreWaitFlags {
     pub const ANY: Self = Self(0x1);
 }
 flags_impl!(SemaphoreWaitFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct ShaderModuleCreateFlags(pub u32);
 impl ShaderModuleCreateFlags {}
 flags_impl!(ShaderModuleCreateFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct ShaderStageFlags(pub u32);
 impl ShaderStageFlags {
     pub const ALL: Self = Self(0x7fffffff);
@@ -1788,14 +1788,14 @@ impl ShaderStageFlags {
 }
 flags_impl!(ShaderStageFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct SubmitFlags(pub u32);
 impl SubmitFlags {
     pub const PROTECTED: Self = Self(0x1);
 }
 flags_impl!(SubmitFlags, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct SurfaceTransformFlagsKHR(pub u32);
 impl SurfaceTransformFlagsKHR {
     pub const HORIZONTAL_MIRROR: Self = Self(0x10);
@@ -1810,7 +1810,7 @@ impl SurfaceTransformFlagsKHR {
 }
 flags_impl!(SurfaceTransformFlagsKHR, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct SwapchainCreateFlagsKHR(pub u32);
 impl SwapchainCreateFlagsKHR {
     pub const PROTECTED: Self = Self(0x2);
@@ -1818,17 +1818,17 @@ impl SwapchainCreateFlagsKHR {
 }
 flags_impl!(SwapchainCreateFlagsKHR, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct WaylandSurfaceCreateFlagsKHR(pub u32);
 impl WaylandSurfaceCreateFlagsKHR {}
 flags_impl!(WaylandSurfaceCreateFlagsKHR, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Win32SurfaceCreateFlagsKHR(pub u32);
 impl Win32SurfaceCreateFlagsKHR {}
 flags_impl!(Win32SurfaceCreateFlagsKHR, u32);
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct XcbSurfaceCreateFlagsKHR(pub u32);
 impl XcbSurfaceCreateFlagsKHR {}
 flags_impl!(XcbSurfaceCreateFlagsKHR, u32);

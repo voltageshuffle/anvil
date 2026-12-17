@@ -20,10 +20,9 @@ use crate::{
     storage::{ComponentSparseSet, Table, TableRow},
     world::{World, unsafe_world_cell::UnsafeWorldCell},
 };
+use anvil_base::all_tuples;
 use anvil_ptr::{ThinSlicePtr, UnsafeCellDeref};
-use anvil_utils::prelude::DebugName;
 use core::{cell::UnsafeCell, marker::PhantomData};
-use variadics_please::all_tuples;
 
 /// Types that filter the results of a [`Query`](crate::system::Query): [`With`], [`Without`], [`Added`], [`Changed`],
 /// # Safety
@@ -290,19 +289,7 @@ macro_rules! impl_or_query_filter {
 
             fn update_component_access(state: &Self::State, access: &mut FilteredAccess) {
                 let ($($filter,)*) = state;
-
-                let mut new_access = FilteredAccess::matches_nothing();
-
-                $(
-                    let mut intermediate = access.clone();
-                    $filter::update_component_access($filter, &mut intermediate);
-                    new_access.append_or(&intermediate);
-                    new_access.extend_access(&intermediate);
-                )*
-
-                new_access.required = core::mem::take(&mut access.required);
-
-                *access = new_access;
+                access.or_of(&[$(&|a: &mut FilteredAccess| $filter::update_component_access($filter, a),)*]);
             }
 
             fn init_state(world: &mut World) -> Self::State {
@@ -519,13 +506,7 @@ unsafe impl<T: Component> WorldQuery for Added<T> {
 
     #[inline]
     fn update_component_access(&id: &ComponentId, access: &mut FilteredAccess) {
-        if access.access().has_write(id) {
-            panic!(
-                "Added<{}> conflicts with a previous access in this query. Shared access cannot coincide with exclusive access.",
-                DebugName::type_name::<T>()
-            );
-        }
-        access.add_read(id);
+        access.add_read_unique(id);
     }
 
     fn init_state(world: &mut World) -> ComponentId {
@@ -669,13 +650,7 @@ unsafe impl<T: Component> WorldQuery for Changed<T> {
 
     #[inline]
     fn update_component_access(&id: &ComponentId, access: &mut FilteredAccess) {
-        if access.access().has_write(id) {
-            panic!(
-                "Changed<{}> conflicts with a previous access in this query. Shared access cannot coincide with exclusive access.",
-                DebugName::type_name::<T>()
-            );
-        }
-        access.add_read(id);
+        access.add_read_unique(id);
     }
 
     fn init_state(world: &mut World) -> ComponentId {

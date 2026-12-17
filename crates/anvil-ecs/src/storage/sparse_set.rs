@@ -1,3 +1,4 @@
+use crate::nonmax::NonMaxU32;
 use crate::{
     change_detection::{AtomicTick, CheckChangeTicks, ComponentTickCells, ComponentTicks, Tick},
     component::{ComponentId, ComponentInfo},
@@ -5,20 +6,17 @@ use crate::{
     query::DebugCheckedUnwrap,
     storage::{AbortOnPanic, Column, TableRow, VecExtensions},
 };
-use alloc::{boxed::Box, vec::Vec};
+use anvil_platform::vec::Vec;
 use anvil_ptr::{OwningPtr, Ptr};
 use core::{cell::UnsafeCell, hash::Hash, marker::PhantomData, num::NonZero};
-use nonmax::{NonMaxU32, NonMaxUsize};
 
-#[derive(Debug)]
 pub(crate) struct SparseArray<I, V = I> {
     values: Vec<Option<V>>,
     marker: PhantomData<I>,
 }
 
-#[derive(Debug)]
 pub(crate) struct ImmutableSparseArray<I, V = I> {
-    values: Box<[Option<V>]>,
+    values: Vec<Option<V>>,
     marker: PhantomData<I>,
 }
 
@@ -87,14 +85,13 @@ impl<I: SparseSetIndex, V> SparseArray<I, V> {
 
     pub(crate) fn into_immutable(self) -> ImmutableSparseArray<I, V> {
         ImmutableSparseArray {
-            values: self.values.into_boxed_slice(),
+            values: self.values,
             marker: PhantomData,
         }
     }
 }
 
 /// A sparse data structure of [`Component`](crate::component::Component)s.
-#[derive(Debug)]
 pub struct ComponentSparseSet {
     dense: Column,
     #[cfg(not(debug_assertions))]
@@ -132,7 +129,7 @@ impl ComponentSparseSet {
 
     /// Inserts the `entity` key and component `value` pair into this sparse
     /// # Safety
-    /// The `value` pointer must point to a valid address that matches the [`Layout`](std::alloc::Layout)
+    /// The `value` pointer must point to a valid address that matches the [`Layout`](core::alloc::Layout)
     /// inside the [`ComponentInfo`] given when constructing this sparse set.
     pub(crate) unsafe fn insert(
         &mut self,
@@ -142,7 +139,7 @@ impl ComponentSparseSet {
     ) {
         if let Some(&dense_index) = self.sparse.get(entity.index()) {
             #[cfg(debug_assertions)]
-            assert_eq!(entity, self.entities[dense_index.index()]);
+            assert!(entity == self.entities[dense_index.index()]);
             self.dense.replace(dense_index, value, change_tick);
         } else {
             let dense_index = self.entities.len();
@@ -179,7 +176,7 @@ impl ComponentSparseSet {
     pub fn get(&self, entity: Entity) -> Option<Ptr<'_>> {
         self.sparse.get(entity.index()).map(|&dense_index| {
             #[cfg(debug_assertions)]
-            assert_eq!(entity, self.entities[dense_index.index()]);
+            assert!(entity == self.entities[dense_index.index()]);
             // SAFETY: if the sparse index points to something in the dense vec, it exists
             unsafe { self.dense.get_data_unchecked(dense_index) }
         })
@@ -189,7 +186,7 @@ impl ComponentSparseSet {
     pub fn get_with_ticks(&self, entity: Entity) -> Option<(Ptr<'_>, ComponentTickCells<'_>)> {
         let dense_index = *self.sparse.get(entity.index())?;
         #[cfg(debug_assertions)]
-        assert_eq!(entity, self.entities[dense_index.index()]);
+        assert!(entity == self.entities[dense_index.index()]);
         // SAFETY: if the sparse index points to something in the dense vec, it exists
         unsafe {
             Some((
@@ -207,7 +204,7 @@ impl ComponentSparseSet {
     pub fn get_added_tick(&self, entity: Entity) -> Option<&UnsafeCell<Tick>> {
         let dense_index = *self.sparse.get(entity.index())?;
         #[cfg(debug_assertions)]
-        assert_eq!(entity, self.entities[dense_index.index()]);
+        assert!(entity == self.entities[dense_index.index()]);
         // SAFETY: if the sparse index points to something in the dense vec, it exists
         unsafe { Some(self.dense.get_added_tick_unchecked(dense_index)) }
     }
@@ -216,7 +213,7 @@ impl ComponentSparseSet {
     pub fn get_changed_tick(&self, entity: Entity) -> Option<&UnsafeCell<Tick>> {
         let dense_index = *self.sparse.get(entity.index())?;
         #[cfg(debug_assertions)]
-        assert_eq!(entity, self.entities[dense_index.index()]);
+        assert!(entity == self.entities[dense_index.index()]);
         // SAFETY: if the sparse index points to something in the dense vec, it exists
         unsafe { Some(self.dense.get_changed_tick_unchecked(dense_index)) }
     }
@@ -225,7 +222,7 @@ impl ComponentSparseSet {
     pub fn get_ticks(&self, entity: Entity) -> Option<ComponentTicks> {
         let dense_index = *self.sparse.get(entity.index())?;
         #[cfg(debug_assertions)]
-        assert_eq!(entity, self.entities[dense_index.index()]);
+        assert!(entity == self.entities[dense_index.index()]);
         // SAFETY: if the sparse index points to something in the dense vec, it exists
         unsafe { Some(self.dense.get_ticks_unchecked(dense_index)) }
     }
@@ -245,11 +242,11 @@ impl ComponentSparseSet {
     pub(crate) fn remove_and_forget(&mut self, entity: Entity) -> Option<OwningPtr<'_>> {
         self.sparse.remove(entity.index()).map(|dense_index| {
             #[cfg(debug_assertions)]
-            assert_eq!(entity, self.entities[dense_index.index()]);
+            assert!(entity == self.entities[dense_index.index()]);
             let last = self.entities.len() - 1;
             if dense_index.index() >= last {
                 #[cfg(debug_assertions)]
-                assert_eq!(dense_index.index(), last);
+                assert!(dense_index.index() == last);
                 // SAFETY: This is strictly decreasing the length, so it cannot outgrow
                 // it also cannot underflow as an item was just removed from the sparse array.
                 unsafe { self.entities.set_len(last) };
@@ -294,11 +291,11 @@ impl ComponentSparseSet {
             .remove(entity.index())
             .map(|dense_index| {
                 #[cfg(debug_assertions)]
-                assert_eq!(entity, self.entities[dense_index.index()]);
+                assert!(entity == self.entities[dense_index.index()]);
                 let last = self.entities.len() - 1;
                 if dense_index.index() >= last {
                     #[cfg(debug_assertions)]
-                    assert_eq!(dense_index.index(), last);
+                    assert!(dense_index.index() == last);
                     // SAFETY: This is strictly decreasing the length, so it cannot outgrow
                     // it also cannot underflow as an item was just removed from the sparse array.
                     unsafe { self.entities.set_len(last) };
@@ -353,22 +350,20 @@ impl Drop for ComponentSparseSet {
 }
 
 /// A map from `I` to `V` that combines dense and sparse storage.
-#[derive(Debug)]
 pub struct SparseSet<I, V: 'static> {
     dense: Vec<V>,
 
     indices: Vec<I>,
 
-    sparse: SparseArray<I, NonMaxUsize>,
+    sparse: SparseArray<I, NonMaxU32>,
 }
 
-#[derive(Debug)]
 pub(crate) struct ImmutableSparseSet<I, V: 'static> {
-    dense: Box<[V]>,
+    dense: Vec<V>,
 
-    indices: Box<[I]>,
+    indices: Vec<I>,
 
-    sparse: ImmutableSparseArray<I, NonMaxUsize>,
+    sparse: ImmutableSparseArray<I, NonMaxU32>,
 }
 
 macro_rules! impl_sparse_set {
@@ -382,7 +377,7 @@ macro_rules! impl_sparse_set {
             pub fn get(&self, index: I) -> Option<&V> {
                 self.sparse.get(index).map(|dense_index| {
                     // SAFETY: if the sparse index points to something in the dense vec, it exists
-                    unsafe { self.dense.get_unchecked(dense_index.get()) }
+                    unsafe { self.dense.get_unchecked(dense_index.get() as usize) }
                 })
             }
 
@@ -390,7 +385,7 @@ macro_rules! impl_sparse_set {
                 let dense = &mut self.dense;
                 self.sparse.get(index).map(move |dense_index| {
                     // SAFETY: if the sparse index points to something in the dense vec, it exists
-                    unsafe { dense.get_unchecked_mut(dense_index.get()) }
+                    unsafe { dense.get_unchecked_mut(dense_index.get() as usize) }
                 })
             }
 
@@ -440,7 +435,7 @@ impl<I: SparseSetIndex, V> SparseSet<I, V> {
         // SAFETY: caller guarantees presence, so the sparse slot is `Some` and points into `dense`.
         unsafe {
             let dense_index = self.sparse.get(index).unwrap_unchecked();
-            self.dense.get_unchecked(dense_index.get())
+            self.dense.get_unchecked(dense_index.get() as usize)
         }
     }
 
@@ -456,11 +451,12 @@ impl<I: SparseSetIndex, V> SparseSet<I, V> {
         if let Some(dense_index) = self.sparse.get(index.clone()).cloned() {
             // SAFETY: dense indices stored in self.sparse always exist
             unsafe {
-                *self.dense.get_unchecked_mut(dense_index.get()) = value;
+                *self.dense.get_unchecked_mut(dense_index.get() as usize) = value;
             }
         } else {
-            self.sparse
-                .insert(index.clone(), NonMaxUsize::new(self.dense.len()).unwrap());
+            // SAFETY: a dense index is a length of a `Vec` of at most `u32::MAX - 1` items.
+            let dense_index = unsafe { NonMaxU32::new_unchecked(self.dense.len() as u32) };
+            self.sparse.insert(index.clone(), dense_index);
             self.indices.push(index);
             self.dense.push(value);
         }
@@ -469,12 +465,13 @@ impl<I: SparseSetIndex, V> SparseSet<I, V> {
     pub fn get_or_insert_with(&mut self, index: I, func: impl FnOnce() -> V) -> &mut V {
         if let Some(dense_index) = self.sparse.get(index.clone()).cloned() {
             // SAFETY: dense indices stored in self.sparse always exist
-            unsafe { self.dense.get_unchecked_mut(dense_index.get()) }
+            unsafe { self.dense.get_unchecked_mut(dense_index.get() as usize) }
         } else {
             let value = func();
             let dense_index = self.dense.len();
-            self.sparse
-                .insert(index.clone(), NonMaxUsize::new(dense_index).unwrap());
+            // SAFETY: as in `insert`.
+            let sparse_index = unsafe { NonMaxU32::new_unchecked(dense_index as u32) };
+            self.sparse.insert(index.clone(), sparse_index);
             self.indices.push(index);
             self.dense.push(value);
             // SAFETY: dense index was just populated above
@@ -495,8 +492,8 @@ impl<I: SparseSetIndex, V> SparseSet<I, V> {
 
     pub(crate) fn into_immutable(self) -> ImmutableSparseSet<I, V> {
         ImmutableSparseSet {
-            dense: self.dense.into_boxed_slice(),
-            indices: self.indices.into_boxed_slice(),
+            dense: self.dense,
+            indices: self.indices,
             sparse: self.sparse.into_immutable(),
         }
     }

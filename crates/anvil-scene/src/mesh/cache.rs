@@ -6,8 +6,8 @@
 //! Key ([`Mesh::prepare_key`]): a 128-bit content hash ([`KeyHasher`]) of [`ALGO_VERSION`], the [`Prepare`]
 //! parameters and every input array the passes read (each attribute's length and bits, the index width, count and
 //! values), never the asset's path or time, so a file replaced under the same path is a new key. [`KeyHasher`] is
-//! foldhash under two fixed seeds; foldhash promises no stability across its versions, so a dependency update can
-//! turn every entry into a miss (rebuilt and rewritten), not into a wrong hit.
+//! the engine's hasher under two fixed seeds; the hash carries no stability promise across engine versions, so a
+//! change to it turns every entry into a miss (rebuilt and rewritten), not into a wrong hit.
 //!
 //! Entry, native byte order (little-endian on every target the engine builds for), unaligned:
 //! - 7 × u32: the input's vertex count `n` and index count, the kept vertex count `m`, the index count, the shadow
@@ -26,8 +26,9 @@
 //! returns `None` with the mesh untouched, and the caller runs the passes. A well-formed entry with other in-range
 //! numbers is not detectable here: that is the caller's checksum.
 
-use alloc::vec::Vec;
-use core::hash::{BuildHasher, Hasher};
+use anvil_platform::hash::FastHasher;
+use anvil_platform::vec::Vec;
+use core::hash::Hasher;
 
 use super::{Indices, Mesh, MeshScratch};
 
@@ -38,22 +39,19 @@ pub const ALGO_VERSION: u32 = 2;
 
 /// The passes [`Mesh::prepare`] runs: [`Mesh::optimize`] with `order_free`, then [`Mesh::generate_shadow`] with
 /// `shadow_error` when set.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Prepare {
     pub order_free: bool,
     pub shadow_error: Option<f32>,
 }
 
-/// A 128-bit content hash for cache keys: foldhash under two fixed seeds (module doc).
+/// A 128-bit content hash for cache keys: the engine's hasher under two fixed seeds (module doc).
 #[derive(Clone)]
-pub struct KeyHasher([foldhash::fast::FoldHasher<'static>; 2]);
+pub struct KeyHasher([FastHasher; 2]);
 
 impl Default for KeyHasher {
     fn default() -> Self {
-        Self(
-            [0x6d65_7368_6b65_7931, 0x9e37_79b9_7f4a_7c15]
-                .map(|s| foldhash::fast::FixedState::with_seed(s).build_hasher()),
-        )
+        Self([0x6d65_7368_6b65_7931, 0x9e37_79b9_7f4a_7c15].map(FastHasher::with_seed))
     }
 }
 
@@ -193,11 +191,7 @@ impl Mesh {
             self.generate_shadow(error, scratch);
             let MeshScratch { order, sources, .. } = &*scratch;
             let sv = order.len();
-            debug_assert_eq!(
-                sv,
-                self.shadow.vertices.len(),
-                "one source per shadow vertex"
-            );
+            debug_assert!(sv == self.shadow.vertices.len());
             put_list(
                 entry,
                 order.iter().map(|&w| sources[w as usize]),

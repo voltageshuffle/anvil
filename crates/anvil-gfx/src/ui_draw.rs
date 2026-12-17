@@ -1,18 +1,12 @@
-//! The UI pass on the gfx layer: the engine's quad batch drawn through its own pipelines over a
-//! target the caller hands in.
+//! The UI pass: the extracted quads ([`ExtractedUi`], collected CPU-side in `ui::pass`) drawn through four pipelines
+//! (over / additive / masked / gradient, matching `shaders/ui.slang`) over a target the caller hands in.
 //!
-//! The CPU side (layout + extract → `ExtractedUi`, in `ui::pass`) is CPU-only; this module keeps the extracted quads' vertices
-//! and indices in one persistent [`gpu::StreamBuffer`] per frame slot (rewritten into a slot's buffer only when the
-//! stream changed since that slot last drew it, never copied while the UI is still) and records the batches into a
-//! caller-provided encoder + target view. Textures
-//! are read through their bindless indices (`UiPush`), re-pushed per batch; the render targets the batches
-//! sample are moved to the sampled layout in the pass's own barrier (`begin_rendering_with_reads`).
-//!
-//! Note: gamma-space blending (the engine's UNORM convention), raw texture sampling. The four
-//! pipelines (over / additive / masked / gradient) match `shaders/ui.slang`; they draw straight
-//! into the UNORM swapchain, so the hardware blends gamma bytes.
+//! The quads' vertices and indices live in one persistent [`gpu::StreamBuffer`] per frame slot, rewritten only when
+//! the stream changed since that slot last drew it. Textures are read through their bindless indices (`UiPush`),
+//! re-pushed per batch; the render targets the batches sample move to the sampled layout in the pass's own barrier
+//! (`begin_rendering_with_reads`).
 
-use alloc::vec::Vec;
+use anvil_platform::vec::Vec;
 
 use anvil_platform::collections::HashSet;
 use anvil_scene::assets::AssetId;
@@ -30,7 +24,7 @@ use crate::ui::pass::{ExtractedUi, QuadKind};
 /// them to the shader's `float4`): the tint is clamped to [0, 1] and quantised to 8 bits (abs error <= 1/510, half a
 /// step of the 8-bit swapchain it is blended into; a tint above 1 does not brighten the texture).
 #[repr(C)]
-#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Copy, Clone)]
 struct UiVertex {
     position: [f32; 2],
     uv: [f32; 2],
@@ -39,10 +33,12 @@ struct UiVertex {
     bottom: u32,
 }
 
+anvil_base::unsafe_pod!(UiVertex);
+
 /// The push constants of `ui.slang`: the physical viewport size (px) in `viewport.xy`, then the bindless
 /// texture and mask indices (re-pushed per batch) and the sampler.
 #[repr(C)]
-#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Copy, Clone)]
 pub(super) struct UiPush {
     pub(super) viewport: [f32; 4],
     pub(super) tex: u32,
@@ -50,6 +46,8 @@ pub(super) struct UiPush {
     pub(super) smp: u32,
     pub(super) _pad: u32,
 }
+
+anvil_base::unsafe_pod!(UiPush);
 
 /// One draw: a run of indices with one texture, mask, pipeline kind and scissor `[x, y, width, height]`. `mask` is
 /// 0 for the pipelines that do not read it.
@@ -224,7 +222,7 @@ impl UiFrame {
         if self.batches.is_empty() {
             return;
         }
-        let bytes: &[u8] = bytemuck::cast_slice(&self.stream);
+        let bytes: &[u8] = anvil_base::pod::cast_slice(&self.stream);
         let slot = &mut self.slots[arena.slot()];
         if slot
             .buffer
@@ -264,7 +262,7 @@ impl UiFrame {
         let mut stream = core::mem::take(&mut self.stream);
         stream.resize((self.vertex_bytes + index_bytes) / size_of::<u32>(), 0);
         let (vertices, indices) =
-            bytemuck::cast_slice_mut::<u32, u8>(&mut stream).split_at_mut(self.vertex_bytes);
+            anvil_base::pod::cast_slice_mut::<u32, u8>(&mut stream).split_at_mut(self.vertex_bytes);
         self.build(quads, vertices, indices, |id| {
             textures
                 .get(id)

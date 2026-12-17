@@ -6,7 +6,7 @@
 //! Storage layouts for ECS data.
 //! # Safety
 //! To avoid trivially unsound use of the APIs in this module, it is explicitly impossible to get a mutable
-//! reference to [`Storages`] from [`World`], and none of the types publicly expose a mutable interface.
+//! reference to [`Storages`] from [`World`](crate::world::World), and none of the types publicly expose a mutable interface.
 
 mod blob_array;
 mod non_send;
@@ -21,7 +21,7 @@ pub use sparse_set::*;
 pub use table::*;
 
 use crate::component::{ComponentId, ComponentInfo, StorageType};
-use alloc::vec::Vec;
+use anvil_platform::vec::Vec;
 
 /// The raw data stores of a [`World`](crate::world::World)
 #[derive(Default)]
@@ -47,7 +47,7 @@ struct AbortOnPanic;
 
 impl Drop for AbortOnPanic {
     fn drop(&mut self) {
-        panic!("Aborting due to allocator error");
+        panic!();
     }
 }
 

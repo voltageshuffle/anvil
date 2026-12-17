@@ -1,4 +1,5 @@
-//! Win32 declarations this crate calls (kernel32 and the synchronization import library).
+//! Win32 declarations this crate calls. Imports are `raw-dylib` (the DLL named directly, no import library), so
+//! a Windows build links without the Windows SDK and without the C runtime.
 #![allow(
     non_snake_case,
     clippy::upper_case_acronyms,
@@ -17,6 +18,12 @@ pub const ALL_PROCESSOR_GROUPS: u16 = 0xFFFF;
 pub const STACK_SIZE_PARAM_IS_A_RESERVATION: DWORD = 0x0001_0000;
 pub const CREATE_WAITABLE_TIMER_HIGH_RESOLUTION: DWORD = 0x0000_0002;
 pub const TIMER_ALL_ACCESS: DWORD = 0x001F_0003;
+pub const MEM_COMMIT: DWORD = 0x1000;
+pub const MEM_RESERVE: DWORD = 0x2000;
+pub const MEM_DECOMMIT: DWORD = 0x4000;
+pub const MEM_RELEASE: DWORD = 0x8000;
+pub const PAGE_NOACCESS: DWORD = 0x01;
+pub const PAGE_READWRITE: DWORD = 0x04;
 
 pub const GENERIC_READ: DWORD = 0x8000_0000;
 pub const GENERIC_WRITE: DWORD = 0x4000_0000;
@@ -30,6 +37,10 @@ pub const FIND_EX_INFO_BASIC: i32 = 1;
 pub const FIND_EX_SEARCH_NAME_MATCH: i32 = 0;
 pub const FIND_FIRST_EX_LARGE_FETCH: DWORD = 2;
 pub const GET_FILE_EX_INFO_STANDARD: i32 = 0;
+pub const STARTF_USESTDHANDLES: DWORD = 0x100;
+pub const HANDLE_FLAG_INHERIT: DWORD = 1;
+pub const DUPLICATE_SAME_ACCESS: DWORD = 2;
+pub const STD_OUTPUT_HANDLE: DWORD = 0xFFFF_FFF5;
 pub const STD_ERROR_HANDLE: DWORD = 0xFFFF_FFF4;
 pub const ERROR_HANDLE_EOF: DWORD = 38;
 pub const ERROR_NO_MORE_FILES: DWORD = 18;
@@ -50,6 +61,19 @@ pub const FILE_SYNCHRONOUS_IO_NONALERT: DWORD = 0x20;
 pub const FILE_DISPOSITION_INFO: i32 = 4;
 pub const FILE_ATTRIBUTE_TAG_INFO: i32 = 9;
 pub const FILE_FULL_DIRECTORY_RESTART_INFO: i32 = 15;
+
+#[repr(C)]
+#[derive(Default)]
+pub struct SYSTEMTIME {
+    pub year: u16,
+    pub month: u16,
+    pub day_of_week: u16,
+    pub day: u16,
+    pub hour: u16,
+    pub minute: u16,
+    pub second: u16,
+    pub milliseconds: u16,
+}
 
 #[repr(C)]
 pub struct FileAttributeTagInfo {
@@ -101,12 +125,12 @@ pub struct IoStatusBlock {
     pub information: usize,
 }
 
-#[link(name = "pathcch")]
+#[link(name = "api-ms-win-core-path-l1-1-0", kind = "raw-dylib")]
 unsafe extern "system" {
     pub fn PathCchSkipRoot(path: *const u16, root_end: *mut *const u16) -> i32;
 }
 
-#[link(name = "ntdll")]
+#[link(name = "ntdll", kind = "raw-dylib")]
 unsafe extern "system" {
     pub fn NtOpenFile(
         out: *mut HANDLE,
@@ -168,10 +192,47 @@ pub struct WIN32_FILE_ATTRIBUTE_DATA {
     pub size_low: DWORD,
 }
 
+#[repr(C)]
+pub struct SECURITY_ATTRIBUTES {
+    pub length: DWORD,
+    pub descriptor: *mut c_void,
+    pub inherit: BOOL,
+}
+
+#[repr(C)]
+pub struct STARTUPINFOW {
+    pub cb: DWORD,
+    pub reserved: *mut u16,
+    pub desktop: *mut u16,
+    pub title: *mut u16,
+    pub x: DWORD,
+    pub y: DWORD,
+    pub x_size: DWORD,
+    pub y_size: DWORD,
+    pub x_count_chars: DWORD,
+    pub y_count_chars: DWORD,
+    pub fill_attribute: DWORD,
+    pub flags: DWORD,
+    pub show_window: u16,
+    pub reserved2: u16,
+    pub reserved2_ptr: *mut u8,
+    pub std_input: HANDLE,
+    pub std_output: HANDLE,
+    pub std_error: HANDLE,
+}
+
+#[repr(C)]
+pub struct PROCESS_INFORMATION {
+    pub process: HANDLE,
+    pub thread: HANDLE,
+    pub process_id: DWORD,
+    pub thread_id: DWORD,
+}
+
 pub type ThreadStart = unsafe extern "system" fn(*mut c_void) -> DWORD;
 pub type CtrlHandler = unsafe extern "system" fn(DWORD) -> BOOL;
 
-#[link(name = "kernel32")]
+#[link(name = "kernel32", kind = "raw-dylib")]
 unsafe extern "system" {
     pub fn QueryPerformanceCounter(count: *mut i64) -> BOOL;
     pub fn QueryPerformanceFrequency(freq: *mut i64) -> BOOL;
@@ -275,26 +336,53 @@ unsafe extern "system" {
     pub fn LocalFree(mem: *mut c_void) -> *mut c_void;
     pub fn GetModuleFileNameW(module: HANDLE, buf: *mut u16, size: DWORD) -> DWORD;
     pub fn GetCurrentDirectoryW(size: DWORD, buf: *mut u16) -> DWORD;
+    pub fn CreateProcessW(
+        application: *const u16,
+        command_line: *mut u16,
+        process_attrs: *const c_void,
+        thread_attrs: *const c_void,
+        inherit_handles: BOOL,
+        flags: DWORD,
+        environment: *const c_void,
+        current_dir: *const u16,
+        startup: *const STARTUPINFOW,
+        info: *mut PROCESS_INFORMATION,
+    ) -> BOOL;
+    pub fn CreatePipe(
+        read: *mut HANDLE,
+        write: *mut HANDLE,
+        attrs: *const SECURITY_ATTRIBUTES,
+        size: DWORD,
+    ) -> BOOL;
+    pub fn SetHandleInformation(handle: HANDLE, mask: DWORD, flags: DWORD) -> BOOL;
+    pub fn DuplicateHandle(
+        source_process: HANDLE,
+        source: HANDLE,
+        target_process: HANDLE,
+        target: *mut HANDLE,
+        access: DWORD,
+        inherit: BOOL,
+        options: DWORD,
+    ) -> BOOL;
+    pub fn GetExitCodeProcess(process: HANDLE, code: *mut DWORD) -> BOOL;
+    pub fn GetCurrentProcessId() -> DWORD;
     pub fn ExitProcess(code: DWORD) -> !;
     pub fn TerminateProcess(process: HANDLE, code: DWORD) -> BOOL;
     pub fn GetCurrentProcess() -> HANDLE;
     pub fn GetStdHandle(which: DWORD) -> HANDLE;
     pub fn GetSystemTimePreciseAsFileTime(out: *mut FILETIME);
+    pub fn GetLocalTime(out: *mut SYSTEMTIME);
+    pub fn VirtualAlloc(addr: *mut c_void, size: usize, kind: DWORD, protect: DWORD)
+    -> *mut c_void;
+    pub fn VirtualFree(addr: *mut c_void, size: usize, kind: DWORD) -> BOOL;
 }
 
-#[link(name = "shell32")]
+#[link(name = "shell32", kind = "raw-dylib")]
 unsafe extern "system" {
     pub fn CommandLineToArgvW(cmd: *const u16, argc: *mut i32) -> *mut *mut u16;
 }
 
-// The C runtime behind the allocator; `libc` links `msvcrt` for the rest.
-#[link(name = "msvcrt")]
-unsafe extern "C" {
-    pub fn _aligned_malloc(size: usize, align: usize) -> *mut c_void;
-    pub fn _aligned_free(ptr: *mut c_void);
-}
-
-#[link(name = "synchronization")]
+#[link(name = "api-ms-win-core-synch-l1-2-0", kind = "raw-dylib")]
 unsafe extern "system" {
     pub fn WaitOnAddress(
         address: *const c_void,
@@ -303,4 +391,5 @@ unsafe extern "system" {
         ms: DWORD,
     ) -> BOOL;
     pub fn WakeByAddressSingle(address: *const c_void);
+    pub fn WakeByAddressAll(address: *const c_void);
 }

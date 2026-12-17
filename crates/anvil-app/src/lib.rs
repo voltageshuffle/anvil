@@ -3,15 +3,19 @@
 //! ([`state`]), keyboard / mouse input messages ([`input`]), the raw window handles handed to the renderer
 //! ([`window_handles`]) and the window shell ([`shell`]).
 //!
-//! Features (none on by default): `shell` (the window shell over `anvil-window`), `logger` (the dev stderr logger, with
-//! `shell`), and the window backends `wayland` / `x11` (Linux; forwarded to `anvil-window`).
+//! Features (none on by default): `shell` (the window shell over `anvil-window`) and the window
+//! backends `wayland` / `x11` (Linux; forwarded to `anvil-window`).
 //!
 //! A single component goes onto an entity with [`EntityPut`] (`put` / `try_put` / `try_strip`), not `insert::<C>`: the ECS
 //! instantiates the whole archetype move for every bundle type.
 #![no_std]
-extern crate alloc;
-#[cfg(test)]
-extern crate std;
+#![cfg_attr(
+    test,
+    no_main,
+    feature(custom_test_frameworks),
+    reexport_test_harness_main = "test_main"
+)]
+#![cfg_attr(test, test_runner(anvil_platform::test::runner))]
 
 pub mod frame;
 pub mod input;
@@ -26,13 +30,13 @@ pub mod prelude {
     pub use anvil_appcore::prelude::*;
     pub use anvil_base::prelude::*;
     pub use anvil_ecs::prelude::*;
+    pub use anvil_platform::log::{debug, error, info, warn};
     pub use anvil_platform::math::Float as _;
     pub use anvil_scene::math::prelude::*;
     pub use anvil_scene::prelude::*;
     pub use anvil_scene::transform::prelude::*;
     pub use anvil_scene::window::Window;
     pub use anvil_utils::prelude::*;
-    pub use log::{debug, error, info, warn};
 }
 
 /// `init_resource` for a `Default` resource, without the per-type `FromWorld` plumbing `init_resource::<T>`
@@ -114,7 +118,7 @@ impl<C: anvil_ecs::component::Component> anvil_ecs::system::Command for Put<C> {
     fn apply(self, world: &mut anvil_ecs::world::World) {
         if !alive(world, self.entity) {
             if self.strict {
-                missing(self.entity);
+                missing();
             }
             return;
         }
@@ -143,8 +147,8 @@ fn alive(world: &anvil_ecs::world::World, entity: anvil_ecs::entity::Entity) -> 
 }
 
 #[inline(never)]
-fn missing(entity: anvil_ecs::entity::Entity) {
-    panic!("cannot insert a component: {entity} does not exist");
+fn missing() {
+    panic!();
 }
 
 /// `entity` is alive and `ptr` points at the component `id` was registered for.
@@ -169,3 +173,6 @@ fn strip_by_id(
         e.remove_by_id(id);
     }
 }
+
+#[cfg(test)]
+anvil_platform::test_entry!();

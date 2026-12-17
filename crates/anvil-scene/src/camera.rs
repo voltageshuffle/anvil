@@ -25,8 +25,7 @@ use crate::primitives::Frustum;
 use crate::transform::{GlobalTransform, Transform};
 use crate::window::Window;
 
-#[derive(Component, Clone, Debug)]
-#[require(Transform, RenderTarget, Projection, Frustum, CachedProjection)]
+#[derive(Clone)]
 pub struct Camera {
     pub is_active: bool,
     pub order: isize,
@@ -37,6 +36,20 @@ pub struct Camera {
     pub target_scale: f32,
     /// The window camera's projection matrix at `target_size`, written by the plugin.
     pub clip_from_view: Mat4,
+}
+impl anvil_ecs::component::Component for Camera {
+    fn register_required_components(
+        _requiree: anvil_ecs::component::ComponentId,
+        r: &mut anvil_ecs::component::RequiredComponentsRegistrator,
+    ) {
+        r.register_required::<Transform>(<Transform as ::core::default::Default>::default);
+        r.register_required::<RenderTarget>(<RenderTarget as ::core::default::Default>::default);
+        r.register_required::<Projection>(<Projection as ::core::default::Default>::default);
+        r.register_required::<Frustum>(<Frustum as ::core::default::Default>::default);
+        r.register_required::<CachedProjection>(
+            <CachedProjection as ::core::default::Default>::default,
+        );
+    }
 }
 
 impl Default for Camera {
@@ -53,7 +66,7 @@ impl Default for Camera {
 }
 
 /// A screen-space query that has no answer.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum ViewportConversionError {
     /// The target's size is not known yet.
     NoTargetSize,
@@ -87,7 +100,7 @@ impl Camera {
 
 /// A camera's world ↔ screen mapping at one transform, from [`Camera::screen_projection`]. An image camera's (zero
 /// `clip_from_view`) maps every point to `None` / [`ViewportConversionError::NoTargetSize`].
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct ScreenProjection {
     /// `clip_from_view * view_from_world`.
     clip_from_world: Mat4,
@@ -143,22 +156,24 @@ impl ScreenProjection {
 }
 
 /// Where a [`Camera`] draws.
-#[derive(Component, Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Default, Eq, PartialEq)]
 pub enum RenderTarget {
     #[default]
     PrimaryWindow,
     Image(Handle<Image>),
 }
+anvil_ecs::components!(RenderTarget);
 
 /// The camera's perspective: vertical field of view (radians), aspect (width / height) and the near plane;
 /// the matrix is reverse-Z with an infinite far plane, `far` bounds only the [`Frustum`] and the shadows.
-#[derive(Component, Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Projection {
     pub fov: f32,
     pub aspect_ratio: f32,
     pub near: f32,
     pub far: f32,
 }
+anvil_ecs::components!(Projection);
 
 impl Default for Projection {
     fn default() -> Self {
@@ -182,19 +197,16 @@ impl Projection {
     pub fn update(&mut self, width: f32, height: f32) {
         self.aspect_ratio = width / height;
     }
-
-    pub fn compute_frustum(&self, camera_transform: &GlobalTransform) -> Frustum {
-        frustum_from_cached_clip(self.get_clip_from_view(), camera_transform, self.far)
-    }
 }
 
 /// The projection matrix of the camera's [`Projection`], rebuilt only when `fov`, `aspect_ratio` or `near` change
 /// (`far` is not part of it).
-#[derive(Component, Default)]
+#[derive(Default)]
 pub(crate) struct CachedProjection {
     key: Option<[f32; 3]>,
     clip_from_view: Mat4,
 }
+anvil_ecs::components!(CachedProjection);
 
 fn cached_clip(cache: &mut Mut<'_, CachedProjection>, projection: &Projection) -> Mat4 {
     let key = [projection.fov, projection.aspect_ratio, projection.near];
@@ -206,7 +218,7 @@ fn cached_clip(cache: &mut Mut<'_, CachedProjection>, projection: &Projection) -
     cache.clip_from_view
 }
 
-fn frustum_from_cached_clip(
+pub(crate) fn frustum_from_cached_clip(
     clip_from_view: Mat4,
     camera_transform: &GlobalTransform,
     far: f32,
@@ -219,10 +231,11 @@ fn frustum_from_cached_clip(
 }
 
 /// An image camera's exposure; a marker view may use it with `ev100` 0.
-#[derive(Component, Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Exposure {
     pub ev100: f32,
 }
+anvil_ecs::components!(Exposure);
 
 impl Exposure {
     pub fn exposure(&self) -> f32 {

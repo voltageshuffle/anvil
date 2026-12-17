@@ -7,9 +7,9 @@ use crate::{
     world::{DeferredWorld, World, WorldId, unsafe_world_cell::UnsafeWorldCell},
 };
 
+use anvil_base::all_tuples;
 use anvil_utils::prelude::DebugName;
 use core::marker::PhantomData;
-use variadics_please::all_tuples;
 
 use super::{IntoSystem, ReadOnlySystem, SystemStateFlags};
 
@@ -61,6 +61,12 @@ where
     system_meta: SystemMeta,
     is_exclusive: bool,
     marker: PhantomData<fn(In) -> (Marker, Out)>,
+}
+
+// ANVIL-PATCH: non-generic world check, shared by all system types.
+#[inline(never)]
+fn assert_same_world(built: WorldId, world: WorldId) {
+    assert!(built == world);
 }
 
 struct FunctionSystemState<P: SystemParam> {
@@ -121,7 +127,7 @@ where
 fn initialized<P: SystemParam>(
     state: &mut Option<FunctionSystemState<P>>,
 ) -> &mut FunctionSystemState<P> {
-    debug_assert!(state.is_some(), "system run before it was initialized");
+    debug_assert!(state.is_some());
     // SAFETY: see above.
     unsafe { state.as_mut().unwrap_unchecked() }
 }
@@ -167,7 +173,7 @@ where
         let input = F::In::from_inner(input);
 
         let state = initialized(&mut self.state);
-        debug_assert_eq!(state.world_id, world.id());
+        debug_assert!(state.world_id == world.id());
 
         let (change_tick, _guard) = if self.is_exclusive {
             // SAFETY: an exclusive system has sole access to the world.
@@ -219,11 +225,7 @@ where
     #[inline]
     fn initialize(&mut self, world: &mut World) -> SystemAccess {
         if let Some(state) = &self.state {
-            assert_eq!(
-                state.world_id,
-                world.id(),
-                "System built with a different world than the one it was added to.",
-            );
+            assert_same_world(state.world_id, world.id());
         }
         let state = self.state.get_or_insert_with(|| FunctionSystemState {
             param: F::Param::init_state(world),

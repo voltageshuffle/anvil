@@ -16,7 +16,7 @@
 //!   `roundss` / `roundsd` for a lone call), `mul_add` (one FMA). `rem_euclid` / `div_euclid` use one division and
 //!   one FMA, with std's result, for quotients below 2^22 / 2^51; larger ones use an exact integer long division.
 //! - **`f32`, default** (`math/approx.rs`): native-`f32` FMA polynomial kernels with no data-dependent branches, so
-//!   a loop over a slice runs eight AVX2 lanes (4-11x the [`Precise`] kernels per element in a 4096-element loop).
+//!   a loop over a slice runs eight AVX2 lanes.
 //!   Outside its domain a kernel gives an unspecified finite value or NaN (never a trap); NaN, infinities, zeros
 //!   as arguments and the like are the domain of [`Precise`]. Maximum error measured against `f64`:
 //!
@@ -34,35 +34,34 @@
 //! - **`f32`, [`Precise`]**: `exp`, `exp2`, `ln`, `log2`, `log`, `powf` evaluate 128-entry table kernels in `f64` and
 //!   round once; `sin`, `cos`, `sin_cos`, `tan`, `asin`, `acos`, `atan`, `atan2` evaluate `f64` polynomials after an
 //!   `f64` reduction (Payne-Hanek in `f64` arithmetic beyond `|x| >= 1e5`) and round once; `hypot` is a plain `f64`
-//!   square root. Error measured against 200-bit mpmath references on 20 000 samples per domain; ours (glibc in
-//!   brackets: its worst case is 0.50-0.56 ulp for `f32`):
+//!   square root. Maximum error measured against 200-bit mpmath references:
 //!
 //!   | method | error (ulp) |
 //!   |---|---|
-//!   | `sin`, `cos` | 0.500 (0.56) |
-//!   | `tan` | 0.501 (0.50) |
-//!   | `asin`, `acos`, `atan`, `atan2`, `hypot` | 0.500 (0.50) |
-//!   | `exp`, `exp2` | 0.52 (0.50) |
-//!   | `ln`, `log2`, `log` | 0.500 (0.76, 0.55, 2.2) |
-//!   | `powf` | 0.515 (0.50) |
+//!   | `sin`, `cos` | 0.500 |
+//!   | `tan` | 0.501 |
+//!   | `asin`, `acos`, `atan`, `atan2`, `hypot` | 0.500 |
+//!   | `exp`, `exp2` | 0.52 |
+//!   | `ln`, `log2`, `log` | 0.500 |
+//!   | `powf` | 0.515 |
 //!
 //!   Special values (NaN, infinities, zeros, negative bases, overflow and subnormal results) go to the `f64`
 //!   functions below and agree with std.
 //! - **`f64`** (`math/double.rs`): FMA kernels with tables (fdlibm-derived coefficients for the trig and inverse
 //!   functions, glibc-style table logarithm and exponential with correction terms, Payne-Hanek reduction for
-//!   `|x| >= 1e6`); special values match std. Maximum error, ours (glibc in brackets):
+//!   `|x| >= 1e6`); special values match std. Maximum error:
 //!
 //!   | method | error (ulp) |
 //!   |---|---|
-//!   | `sin`, `cos` | 0.54 (0.51) |
-//!   | `tan` | 0.52 (0.52) |
-//!   | `asin`, `acos` | 0.53 (0.51) |
-//!   | `atan`, `atan2` | 0.50 (0.505) |
-//!   | `exp`, `exp2` | 0.51 (0.505) |
-//!   | `ln`, `log2` | 0.50 (0.50) |
-//!   | `log` | 2.1 (2.1): `ln x / ln base` |
-//!   | `powf` | 0.51 (0.50) |
-//!   | `hypot` | 0.50 (0.52), no intermediate overflow or underflow |
+//!   | `sin`, `cos` | 0.54 |
+//!   | `tan` | 0.52 |
+//!   | `asin`, `acos` | 0.53 |
+//!   | `atan`, `atan2` | 0.50 |
+//!   | `exp`, `exp2` | 0.51 |
+//!   | `ln`, `log2` | 0.50 |
+//!   | `log` | 2.1: `ln x / ln base` |
+//!   | `powf` | 0.51 |
+//!   | `hypot` | 0.50, no intermediate overflow or underflow |
 //!
 //!   Not provided (the engine does not use them): `cbrt`, the hyperbolic functions and their inverses, `exp_m1`,
 //!   `ln_1p`, `log10`.
@@ -74,6 +73,20 @@
 mod approx;
 mod double;
 mod fast;
+
+/// `fmod` / `fmodf`, which the compiler calls for a float `%`. Windows links no C runtime and its
+/// `compiler_builtins` lacks them (Linux takes `compiler_builtins`' own): the exact kernels below.
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+pub extern "C" fn fmod(x: f64, y: f64) -> f64 {
+    fast::fmod_f64(x, y)
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+pub extern "C" fn fmodf(x: f32, y: f32) -> f32 {
+    fast::fmod_f32(x, y)
+}
 
 /// The std-only methods of `f32` and `f64`, with std's names and signatures.
 pub trait Float: Copy {

@@ -1,12 +1,13 @@
 use crate::{
     message::{Message, Messages},
-    system::{ResMut, SystemParam},
+    system::ResMut,
 };
 
+crate::system_param! {
 /// Writes [`Message`]s of type `T`.
-#[derive(SystemParam)]
 pub struct MessageWriter<'w, M: Message> {
     messages: ResMut<'w, Messages<M>>,
+}
 }
 
 impl<'w, M: Message> MessageWriter<'w, M> {
