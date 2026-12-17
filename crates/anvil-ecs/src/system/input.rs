@@ -12,7 +12,6 @@ pub trait SystemInput: Sized {
 }
 
 /// A [`SystemInput`] marking the first parameter of a function system as the value its caller passes in.
-#[derive(Debug)]
 pub struct In<T>(pub T);
 
 impl<T: 'static> SystemInput for In<T> {

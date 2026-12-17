@@ -1,13 +1,12 @@
 use core::{
     cell::UnsafeCell,
-    fmt::{self, Debug, Formatter},
     sync::atomic::{AtomicU32, Ordering},
 };
 
 use crate::change_detection::MAX_CHANGE_AGE;
 
 /// A value that tracks when a system ran relative to other systems.
-#[derive(Copy, Clone, Default, Debug, Eq, Hash, PartialEq)]
+#[derive(Copy, Clone, Default, Eq, Hash, PartialEq)]
 pub struct Tick {
     tick: u32,
 }
@@ -85,15 +84,7 @@ impl AtomicTick {
     }
 }
 
-impl Debug for AtomicTick {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.debug_struct("AtomicTick")
-            .field("tick", &self.get().get())
-            .finish()
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct CheckChangeTicks(pub(crate) Tick);
 
 impl CheckChangeTicks {
@@ -103,7 +94,7 @@ impl CheckChangeTicks {
 }
 
 /// Interior-mutable access to the [`Tick`]s of a single component or resource.
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone)]
 pub struct ComponentTickCells<'a> {
     pub added: &'a UnsafeCell<Tick>,
     pub changed: &'a UnsafeCell<Tick>,
@@ -111,7 +102,7 @@ pub struct ComponentTickCells<'a> {
 }
 
 /// Records when a component or resource was added and when it was last mutably dereferenced (or added).
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone)]
 pub struct ComponentTicks {
     pub added: Tick,
 

@@ -5,13 +5,16 @@
 //! Assumes: one fixed vertex layout and triangle lists, 2D / array / cube textures with a linear
 //! sampler, one reverse-Z perspective camera, point lights as data. Each module's doc states its assumptions.
 //! [`ScenePlugin`] registers the assets and the systems that keep the derived components current; everything a
-//! drawer needs to cull itself (frusta, boxes, visibility) is a plain component. A leaf crate: it names no
-//! workspace crate.
+//! drawer needs to cull itself (frusta, boxes, visibility) is a plain component. It depends only on the
+//! ECS stack and `anvil-platform`.
 #![no_std]
-
-extern crate alloc;
-#[cfg(test)]
-extern crate std;
+#![cfg_attr(
+    test,
+    no_main,
+    feature(custom_test_frameworks),
+    reexport_test_harness_main = "test_main"
+)]
+#![cfg_attr(test, test_runner(anvil_platform::test::runner))]
 
 pub mod assets;
 pub mod camera;
@@ -95,3 +98,6 @@ impl Plugin for ScenePlugin {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+anvil_platform::test_entry!();

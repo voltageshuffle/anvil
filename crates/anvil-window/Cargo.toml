@@ -7,16 +7,13 @@ edition = "2024"
 description = "Window layer: one window on Wayland, X11 or Win32, its input events, monitors and cursors"
 license = "MIT"
 
+[lib]
+doctest = false
+
 [features]
-# Linux backends: libwayland-client / libxcb, opened at run time..
-wayland = ["dep:anvil-platform", "dep:libc"]
-x11 = ["dep:anvil-platform", "dep:libc"]
+# Linux backends: libwayland-client / libxcb, opened at run time.
+wayland = []
+x11 = []
 
 [dependencies]
-anvil-platform = { path = "../anvil-platform", optional = true }
-
-[target.'cfg(windows)'.dependencies]
 anvil-platform = { path = "../anvil-platform" }
-
-[target.'cfg(unix)'.dependencies]
-libc = { workspace = true, optional = true }

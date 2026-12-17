@@ -1,5 +1,5 @@
-use alloc::{vec, vec::Vec};
-use variadics_please::all_tuples;
+use anvil_base::all_tuples;
+use anvil_platform::{vec, vec::Vec};
 
 use crate::{
     schedule::{
@@ -31,10 +31,7 @@ impl Schedulable for ErasedSystem {
 
 impl Schedulable for u32 {
     fn into_config(self) -> ScheduleConfig<Self> {
-        assert!(
-            !is_system_type_set(self),
-            "configuring system type sets is not allowed"
-        );
+        assert!(!is_system_type_set(self));
 
         ScheduleConfig {
             node: self,
@@ -140,10 +137,7 @@ impl<T: Schedulable> IntoScheduleConfigs<T, ()> for ScheduleConfigs<T> {
     #[track_caller]
     fn in_set(mut self, set: impl SystemSet) -> Self {
         let set = set.set_id();
-        assert!(
-            !is_system_type_set(set),
-            "adding arbitrary systems to a system type set is not allowed"
-        );
+        assert!(!is_system_type_set(set));
 
         self.in_set_inner(set);
 

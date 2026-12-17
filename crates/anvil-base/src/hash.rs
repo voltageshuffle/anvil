@@ -1,9 +1,9 @@
-//! Hashing for the ECS: the engine's fixed-seed [`foldhash`] state and a pass-through hasher.
+//! Hashing for the ECS: the engine's fixed-seed hasher state and a pass-through hasher.
 
 use core::hash::{BuildHasher, Hasher};
 
 /// The deterministic hasher state of every engine map (the same seed as `anvil_platform::collections`).
-pub type FixedHasher = foldhash::fast::FixedState;
+pub type FixedHasher = anvil_platform::hash::FixedState;
 
 /// [`BuildHasher`] for types that already contain a high-quality hash.
 #[derive(Clone, Default)]

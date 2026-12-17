@@ -18,9 +18,10 @@ use crate::xkb::{EVDEV_OFFSET, Keymap, State, Xkb};
 use crate::{
     Button, Config, CursorId, Error, Event, Logical, ModState, Mode, MonitorInfo, RawWindow,
 };
-use alloc::boxed::Box;
-use alloc::vec::Vec;
+use anvil_platform::boxed::Box;
+use anvil_platform::os::linux;
 use anvil_platform::time::Instant;
+use anvil_platform::vec::Vec;
 use core::ffi::{c_int, c_void};
 use core::ptr::{NonNull, null, null_mut};
 use core::time::Duration;
@@ -602,7 +603,7 @@ impl Inner {
         self.write_title(&config.title);
         self.prop32(self.atoms.wm_protocols, ATOM_ATOM, &[self.atoms.wm_delete]);
         // WM_CLASS: instance and class name.
-        let class = alloc::format!("{0}\0{0}\0", config.app_id);
+        let class = anvil_platform::format!(config.app_id, "\0", config.app_id, "\0");
         let class = class.as_bytes();
         self.change_prop(
             self.window,
@@ -612,8 +613,7 @@ impl Inner {
             class.len(),
             class.as_ptr().cast(),
         );
-        // SAFETY: getpid has no preconditions.
-        let pid = unsafe { libc::getpid() } as u32;
+        let pid = anvil_platform::process::id();
         self.prop32(self.atoms.net_wm_pid, ATOM_CARDINAL, &[pid]);
         // XSizeHints: flags (PMinSize), four obsolete words, then min width / height.
         let mut hints = [0u32; 18];
@@ -654,7 +654,7 @@ impl Inner {
         xc!(self, xcb_flush());
         let start = Instant::now();
         let limit = Duration::from_secs(2);
-        let mut batch = alloc::vec![Event::Focused(false)];
+        let mut batch = anvil_platform::vec![Event::Focused(false)];
         while !self.exposed {
             self.drain(&mut |event| batch.push(event));
             let left = limit.saturating_sub(start.elapsed());
@@ -892,11 +892,11 @@ impl Inner {
 
     fn root_monitor(&self) -> Vec<MonitorInfo> {
         let size = self.screen_size;
-        alloc::vec![MonitorInfo {
+        anvil_platform::vec![MonitorInfo {
             size,
             position: (0, 0),
             primary: true,
-            modes: alloc::vec![(size.0, size.1, 0)]
+            modes: anvil_platform::vec![(size.0, size.1, 0)]
         }]
     }
 
@@ -1024,18 +1024,8 @@ impl Inner {
     }
 
     fn wait_fd(&self, timeout: Option<Duration>) {
-        let mut pfd = libc::pollfd {
-            fd: xc!(self, xcb_get_file_descriptor()),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        let ms = match timeout {
-            None => -1,
-            Some(d) => i32::try_from(d.as_millis() + u128::from(d.subsec_nanos() % 1_000_000 != 0))
-                .unwrap_or(i32::MAX),
-        };
-        // SAFETY: one valid pollfd; an EINTR return just ends the wait early.
-        unsafe { libc::poll(&mut pfd, 1, ms) };
+        // A signal just ends the wait early.
+        linux::poll_one(xc!(self, xcb_get_file_descriptor()), linux::POLLIN, timeout);
     }
 
     pub fn pump(&mut self, timeout: Option<Duration>, sink: &mut impl FnMut(Event)) {

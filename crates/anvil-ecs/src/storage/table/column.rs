@@ -10,7 +10,6 @@ use core::{cell::UnsafeCell, mem::needs_drop, num::NonZeroUsize};
 ///
 /// `summary_tick` bounds every row's added and changed tick from above; the rules that keep it so are in
 /// [`change_detection`](crate::change_detection).
-#[derive(Debug)]
 pub struct Column {
     data: BlobArray,
     added_ticks: ThinArrayPtr<UnsafeCell<Tick>>,
@@ -95,7 +94,7 @@ impl Column {
         data
     }
 
-    /// Call [`realloc`](std::alloc::realloc) to expand / shrink the memory allocation for this [`Column`]
+    /// Call [`realloc`](anvil_platform::heap::realloc) to expand / shrink the memory allocation for this [`Column`]
     /// # Safety
     /// - `current_capacity` must be the current capacity of this column (the capacity of `self.data`, `self.added_ticks`, `self.changed_tick`)
     /// -   The caller should make sure their saved `capacity` value is updated to `new_capacity` after this operation.

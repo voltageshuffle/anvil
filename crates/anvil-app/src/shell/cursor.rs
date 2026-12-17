@@ -12,11 +12,12 @@ pub struct CursorImage {
 
 /// Every cursor image the game decoded; a [`WantedCursor`] index points into it. Clearing it (a new session may
 /// mount other cursor textures) invalidates the indices handed out before.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct CursorImages {
     images: Vec<CursorImage>,
     generation: u32,
 }
+anvil_ecs::resources!(CursorImages);
 
 impl CursorImages {
     /// Files `image` and returns its index.
@@ -40,5 +41,6 @@ impl CursorImages {
 }
 
 /// The [`CursorImages`] index the OS pointer should show; `None` keeps the system arrow.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct WantedCursor(pub Option<u32>);
+anvil_ecs::resources!(WantedCursor);

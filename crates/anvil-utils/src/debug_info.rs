@@ -1,10 +1,7 @@
-#[cfg(feature = "debug")]
-use alloc::borrow::Cow;
-use alloc::fmt;
+use anvil_platform::fmt::{Fmt, Sink};
 #[cfg(feature = "debug")]
 use core::any::type_name;
 use core::ops::Deref;
-use disqualified::ShortName;
 
 #[cfg(not(feature = "debug"))]
 const FEATURE_DISABLED: &str = "<Enable the debug feature to see the name>";
@@ -14,18 +11,12 @@ const FEATURE_DISABLED: &str = "<Enable the debug feature to see the name>";
 #[derive(Clone, PartialEq, Eq)]
 pub struct DebugName {
     #[cfg(feature = "debug")]
-    name: Cow<'static, str>,
+    name: &'static str,
 }
 
-impl fmt::Display for DebugName {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{}", &**self)
-    }
-}
-
-impl fmt::Debug for DebugName {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{:?}", &**self)
+impl Fmt for DebugName {
+    fn fmt<S: Sink + ?Sized>(&self, out: &mut S) {
+        out.put(self);
     }
 }
 
@@ -37,7 +28,7 @@ impl DebugName {
     pub const fn borrowed(value: &'static str) -> Self {
         DebugName {
             #[cfg(feature = "debug")]
-            name: Cow::Borrowed(value),
+            name: value,
         }
     }
 
@@ -45,15 +36,8 @@ impl DebugName {
     pub fn type_name<T>() -> Self {
         DebugName {
             #[cfg(feature = "debug")]
-            name: Cow::Borrowed(type_name::<T>()),
+            name: type_name::<T>(),
         }
-    }
-
-    pub fn shortname(&self) -> ShortName<'_> {
-        #[cfg(feature = "debug")]
-        return ShortName(self.name.as_ref());
-        #[cfg(not(feature = "debug"))]
-        return ShortName(FEATURE_DISABLED);
     }
 }
 
@@ -62,7 +46,7 @@ impl Deref for DebugName {
 
     fn deref(&self) -> &Self::Target {
         #[cfg(feature = "debug")]
-        return &self.name;
+        return self.name;
         #[cfg(not(feature = "debug"))]
         return FEATURE_DISABLED;
     }

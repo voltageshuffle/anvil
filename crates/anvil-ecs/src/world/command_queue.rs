@@ -3,14 +3,13 @@ use crate::{
     world::{DeferredWorld, World},
 };
 
-use alloc::vec::Vec;
+use anvil_platform::log::warn;
+use anvil_platform::vec::Vec;
 use anvil_ptr::{OwningPtr, Unaligned};
 use core::{
-    fmt::Debug,
     mem::{MaybeUninit, size_of},
     ptr::NonNull,
 };
-use log::warn;
 
 struct CommandMeta {
     /// SAFETY: The `value` must point to a value of type `T: Command`,
@@ -35,14 +34,6 @@ impl Default for CommandQueue {
             bytes: Default::default(),
             warn_on_unapplied: true,
         }
-    }
-}
-
-impl Debug for CommandQueue {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("CommandQueue")
-            .field("len_bytes", &self.bytes.len())
-            .finish_non_exhaustive()
     }
 }
 

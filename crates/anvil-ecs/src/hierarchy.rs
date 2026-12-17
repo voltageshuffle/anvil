@@ -1,14 +1,12 @@
 //! The canonical "parent-child" [`Relationship`](crate::relationship::Relationship) for entities.
 
-use crate::{component::Component, entity::Entity, system::EntityCommands, world::EntityWorldMut};
-use alloc::vec::Vec;
+use crate::{entity::Entity, system::EntityCommands, world::EntityWorldMut};
+use anvil_platform::vec::Vec;
 use core::ops::Deref;
 use core::slice;
 
 /// Stores the parent entity of this child entity with this component.
-#[derive(Component, Clone, PartialEq, Eq, Debug)]
-#[relationship(relationship_target = Children)]
-#[component(summary_tick)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ChildOf(pub Entity);
 
 impl ChildOf {
@@ -19,9 +17,9 @@ impl ChildOf {
 }
 
 /// Tracks which entities are children of this parent entity.
-#[derive(Component, Default, Debug, PartialEq, Eq)]
-#[relationship_target(relationship = ChildOf, linked_spawn)]
+#[derive(Default, PartialEq, Eq)]
 pub struct Children(Vec<Entity>);
+crate::relationship!(ChildOf.0 => Children.0, linked_spawn; summary_tick);
 
 impl<'a> IntoIterator for &'a Children {
     type Item = <Self::IntoIter as Iterator>::Item;

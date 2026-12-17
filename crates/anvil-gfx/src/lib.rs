@@ -18,19 +18,18 @@
 //! # Contracts
 //! - `Image` is CPU-authoritative and re-uploadable per frame (video frames, procedural images);
 //!   GPU-only targets (no CPU data) are created once.
-//! - `DollRig`, `Visibility` (Hidden = not drawn), `NoFrustumCulling`.
 //!
-//! Features (none on by default): `ui` (the quad UI and its shader), `gputime` (GPU timestamps), and the window
-//! system surfaces `wayland` / `x11` (Linux; forwarded to `anvil-window`). The rest switch an algorithm or a layout
-//! at compile time: `frames3` runs three frames in flight instead of two (`gpu::FRAMES`; more CPU run-ahead and
-//! latency, fewer CPU stalls); `upload-rebar` writes `create_buffer_init` data straight into host-visible
-//! device-local memory where the device has a resizable BAR or unified memory (no staging copy or barrier; staged
-//! otherwise); `sync-timeline` tracks frame completion with one device timeline semaphore instead of a fence per
-//! frame slot (needs `timelineSemaphore`); `packed-vertex` shrinks the mesh vertex stream from 68 to 56 bytes
-//! (10-bit snorm normal and tangent, 8-bit unorm skin weights; `mesh`); `skin-affine` stores a bone as a 3x4 affine
-//! matrix, 48 instead of 64 bytes (`view::Bone`, shader define `ANVIL_SKIN_AFFINE`).
+//! Features (none on by default) are documented in `Cargo.toml`: `ui`, `gputime`, the window surfaces `wayland` /
+//! `x11`, and the compile-time algorithm/layout switches `frames3`, `upload-rebar`, `sync-timeline`,
+//! `packed-vertex`, `skin-affine`.
 #![no_std]
-extern crate alloc;
+#![cfg_attr(
+    test,
+    no_main,
+    feature(custom_test_frameworks),
+    reexport_test_harness_main = "test_main"
+)]
+#![cfg_attr(test, test_runner(anvil_platform::test::runner))]
 
 /// The ECS and scene surface the UI layer uses.
 pub mod prelude {
@@ -38,6 +37,7 @@ pub mod prelude {
     pub use anvil_appcore::prelude::*;
     pub use anvil_base::prelude::*;
     pub use anvil_ecs::prelude::*;
+    pub use anvil_platform::log::{debug, error, info, warn};
     pub use anvil_platform::math::Float as _;
     pub use anvil_scene::color::{Color, LinearRgba, Srgba};
     pub use anvil_scene::math::prelude::*;
@@ -45,7 +45,6 @@ pub mod prelude {
     pub use anvil_scene::transform::prelude::*;
     pub use anvil_scene::window::Window;
     pub use anvil_utils::prelude::*;
-    pub use log::{debug, error, info, warn};
 }
 
 pub mod buffer;
@@ -63,3 +62,6 @@ pub mod ui;
 #[cfg(feature = "ui")]
 pub mod ui_draw;
 pub mod view;
+
+#[cfg(test)]
+anvil_platform::test_entry!();

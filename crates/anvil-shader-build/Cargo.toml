@@ -4,9 +4,12 @@ lints.workspace = true
 name = "anvil-shader-build"
 version.workspace = true
 edition = "2024"
-description = "Build-script library: compiles Slang shaders to an LZ4 SPIR-V table with a layout check (std, never linked into the game)"
+description = "Build-script library: compiles Slang shaders to an LZ4 SPIR-V table with a layout check (no_std on anvil-platform, never linked into the game)"
 license = "MIT"
 
+[lib]
+test = false
+doctest = false
+
 [dependencies]
-lz4-sys.workspace = true
-serde_json.workspace = true
+anvil-platform = { path = "../anvil-platform" }

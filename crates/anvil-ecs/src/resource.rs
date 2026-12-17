@@ -4,13 +4,11 @@
 //! live in one slot of the world's dense [`Resources`](crate::storage::Resources) store, found by a `u32` index
 //! that `Res` / `ResMut` cache in their param state. A resource is never an entity or a component value.
 
-pub use anvil_ecs_macros::Resource;
-
 use crate::component::Component;
 
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a `Resource`",
     label = "invalid `Resource`",
-    note = "consider annotating `{Self}` with `#[derive(Resource)]`"
+    note = "declare `{Self}` with `resources!({Self})`"
 )]
 pub trait Resource: Component {}

@@ -1,9 +1,9 @@
 mod single_threaded;
 
-use alloc::vec::Vec;
+use crate::bitset::BitSet;
+use anvil_platform::vec::Vec;
 use anvil_utils::prelude::DebugName;
 use core::ops::Range;
-use fixedbitset::FixedBitSet;
 
 pub(super) use self::single_threaded::Executor;
 
@@ -24,9 +24,9 @@ pub(super) struct SystemSchedule {
     pub(super) system_ids: Vec<SystemKey>,
     pub(super) systems: Vec<Entry>,
     pub(super) system_conditions: Vec<Range<usize>>,
-    pub(super) sync_points: FixedBitSet,
+    pub(super) sync_points: BitSet,
     /// Systems with deferred parameters; only those can have anything to apply.
-    pub(super) deferred: FixedBitSet,
+    pub(super) deferred: BitSet,
     /// CSR: system `i`'s conditioned ancestor sets (indices into `set_ids`) are
     /// `system_set_ids[system_set_offsets[i]..system_set_offsets[i + 1]]`, ascending.
     pub(super) system_set_offsets: Vec<u32>,
@@ -34,7 +34,7 @@ pub(super) struct SystemSchedule {
     pub(super) set_ids: Vec<SystemSetKey>,
     pub(super) set_conditions: Vec<Range<usize>>,
     /// Per conditioned set, a bitmask row of its member systems, `systems_in_sets_words` words each.
-    pub(super) systems_in_sets_with_conditions: Vec<usize>,
+    pub(super) systems_in_sets_with_conditions: Vec<u64>,
     pub(super) systems_in_sets_words: usize,
     pub(super) condition_entries: Vec<Entry>,
 }

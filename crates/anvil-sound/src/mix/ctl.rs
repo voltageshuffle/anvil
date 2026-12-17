@@ -30,7 +30,7 @@ static USED: [AtomicU64; VOICES / 64] = [const { AtomicU64::new(0) }; VOICES / 6
 static SLOTS: [Ctl; VOICES] = unsafe { core::mem::zeroed() };
 
 /// A voice's control slot and the generation it was handed out at (the slot's count plus one, so 0 is never live).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct VoiceId {
     slot: u32,
     generation: u32,

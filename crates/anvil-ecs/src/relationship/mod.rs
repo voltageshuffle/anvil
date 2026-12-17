@@ -12,8 +12,8 @@ use crate::{
     system::{EntityCommand, Missing},
     world::{DeferredWorld, EntityWorldMut},
 };
-use alloc::vec::Vec;
-use log::warn;
+use anvil_platform::log::warn;
+use anvil_platform::vec::Vec;
 
 pub trait Relationship: Component + Sized {
     type RelationshipTarget: RelationshipTarget<Relationship = Self>;
@@ -29,14 +29,19 @@ pub trait Relationship: Component + Sized {
                     relationship_target.collection_mut_risky().push(entity);
                 } else {
                     target.insert(Self::RelationshipTarget::from_collection_risky(
-                        alloc::vec![entity],
+                        anvil_platform::vec![entity],
                     ));
                 }
             });
         } else {
             warn!(
-                "The {}({target_entity:?}) relationship on entity {entity:?} relates to an entity that does not exist. The invalid {} relationship has been removed.",
+                "The ",
                 DebugName::type_name::<Self>(),
+                "(",
+                target_entity,
+                ") relationship on entity ",
+                entity,
+                " relates to an entity that does not exist. The invalid ",
                 DebugName::type_name::<Self>()
             );
             world.commands().entity(entity).remove::<Self>();
@@ -88,7 +93,14 @@ pub trait RelationshipTarget: Component<Mutability = Mutable> + Sized {
 
     fn on_discard(mut world: DeferredWorld, HookContext { entity, .. }: HookContext) {
         let (entities, mut commands) = world.entities_and_commands();
-        let relationship_target = entities.get(entity).unwrap().get::<Self>().unwrap();
+        // SAFETY: the hook runs on a live entity that still holds `Self`.
+        let relationship_target = unsafe {
+            entities
+                .get(entity)
+                .unwrap_unchecked()
+                .get::<Self>()
+                .unwrap_unchecked()
+        };
         for &source_entity in relationship_target.collection() {
             commands
                 .entity(source_entity)
@@ -98,7 +110,14 @@ pub trait RelationshipTarget: Component<Mutability = Mutable> + Sized {
 
     fn on_despawn(mut world: DeferredWorld, HookContext { entity, .. }: HookContext) {
         let (entities, mut commands) = world.entities_and_commands();
-        let relationship_target = entities.get(entity).unwrap().get::<Self>().unwrap();
+        // SAFETY: as in `on_discard`.
+        let relationship_target = unsafe {
+            entities
+                .get(entity)
+                .unwrap_unchecked()
+                .get::<Self>()
+                .unwrap_unchecked()
+        };
         for &source_entity in relationship_target.collection() {
             commands.entity(source_entity).try_despawn();
         }

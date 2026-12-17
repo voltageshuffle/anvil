@@ -5,8 +5,13 @@
 //! `anvil_platform` threads and futex parkers, never touching `std`; there are no `catch_unwind` paths (every
 //! profile aborts on panic).
 #![no_std]
-
-extern crate alloc;
+#![cfg_attr(
+    test,
+    no_main,
+    feature(custom_test_frameworks),
+    reexport_test_harness_main = "test_main"
+)]
+#![cfg_attr(test, test_runner(anvil_platform::test::runner))]
 
 mod job;
 mod task_pool;
@@ -15,3 +20,6 @@ mod unit_scope;
 pub use job::{Job, start_jobs};
 pub use task_pool::{ComputeTaskPool, TaskPool};
 pub use unit_scope::{UnitScope, UnitSlot};
+
+#[cfg(test)]
+anvil_platform::test_entry!();

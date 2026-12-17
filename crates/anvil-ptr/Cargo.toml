@@ -5,9 +5,10 @@ name = "anvil-ptr"
 version.workspace = true
 edition = "2024"
 description = "Type-encoded untyped pointers for the engine ECS"
-readme = "README.md"
 license = "MIT OR Apache-2.0"
 
 [lib]
-name = "anvil_ptr"
-path = "src/lib.rs"
+doctest = false
+
+[dev-dependencies]
+anvil-platform = { path = "../anvil-platform" }

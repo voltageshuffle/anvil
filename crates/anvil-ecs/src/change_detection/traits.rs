@@ -136,20 +136,3 @@ macro_rules! impl_methods {
 }
 
 pub(crate) use impl_methods;
-
-macro_rules! impl_debug {
-    ($name:ident < $( $generics:tt ),+ >, $($traits:path)?) => {
-        impl<$($generics),* : ?Sized $(+ $traits)?> core::fmt::Debug for $name<$($generics),*>
-            where T: core::fmt::Debug
-        {
-            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-                f.debug_tuple(stringify!($name))
-                    .field(&self.value)
-                    .finish()
-            }
-        }
-
-    };
-}
-
-pub(crate) use impl_debug;

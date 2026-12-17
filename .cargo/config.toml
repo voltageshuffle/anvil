@@ -1,9 +1,70 @@
+# Every build cross-compiles to the host triple, so core is rebuilt for `immediate-abort` (`-Zbuild-std` needs a
+# `--target`) and `[target]` flags skip build scripts, which take `[host]` flags instead.
+[build]
+target = "host-tuple"
+
+# Nightly Cargo features:
+# - `build-std`: core rebuilt with the profile's panic strategy; nothing links `alloc`.
+# - `host-config` (needs `target-applies-to-host`): the `[host]` tables below.
+# - `embed-metadata = false`: libraries write their metadata once, to `.rmeta`, instead of also into the `.rlib`.
+# - `profile-rustflags`: compiler flags per profile.
+# - `panic-abort-tests`: test binaries keep the profile's panic strategy (Cargo forces `unwind` on them otherwise).
+[unstable]
+build-std = ["core", "compiler_builtins"]
+host-config = true
+target-applies-to-host = true
+embed-metadata = false
+profile-rustflags = true
+panic-abort-tests = true
+
 # The baseline is x86-64-v3 (AVX2, FMA, BMI1/2, LZCNT, MOVBE: Intel Haswell 2013+, AMD Excavator 2015 / Zen 2017+).
-# `RUSTFLAGS` replaces these: a game's own release build repeats the flag.
+# A game's own `.cargo/config.toml` holds its build flags; these apply to the engine's standalone builds and tests.
+# Every profile: no panic locations, and `core`'s own Debug impls stay empty (our code has none: `anvil_platform::fmt`).
+# `-nostartfiles`: binaries and tests enter at `anvil_platform::entry`'s own `_start`, not glibc's start files.
 [target.x86_64-unknown-linux-gnu]
-rustflags = ["-Ctarget-cpu=x86-64-v3"]
+rustflags = ["-Ctarget-cpu=x86-64-v3", "-Zlocation-detail=none", "-Zfmt-debug=none", "-Clink-arg=-nostartfiles"]
 
 # rust-lld ships in the rustup sysroot and links far faster than MSVC's link.exe.
+# `/NODEFAULTLIB`: no C runtime; binaries and tests enter at `anvil_platform::entry!`'s own `mainCRTStartup`.
 [target.x86_64-pc-windows-msvc]
 linker = "rust-lld.exe"
-rustflags = ["-Ctarget-cpu=x86-64-v3"]
+rustflags = ["-Ctarget-cpu=x86-64-v3", "-Zlocation-detail=none", "-Zfmt-debug=none", "-Clink-arg=/NODEFAULTLIB"]
+
+# Build scripts run only here: the native CPU. Cargo builds them with `panic = "unwind"` whatever the profile says,
+# so the strategy goes in here. Host units link the prebuilt core (`-Zbuild-std` does not reach them), which refuses
+# `immediate-abort`; build-std's own build scripts use std, so no `-nostartfiles` / `/NODEFAULTLIB`.
+[host.x86_64-unknown-linux-gnu]
+rustflags = [
+  "-Ctarget-cpu=native",
+  "-Cpanic=abort",
+  "-Zlocation-detail=none",
+  "-Zfmt-debug=none",
+  "-Cforce-unwind-tables=no",
+  "-Zmerge-functions=aliases",
+  "-Crelocation-model=static",
+  "-Clink-arg=-fuse-ld=mold",
+  "-Clink-arg=-no-pie",
+  "-Clink-arg=-Wl,-z,pack-relative-relocs",
+  "-Clink-arg=-Wl,--no-eh-frame-hdr",
+  "-Clink-arg=-Wl,--icf=all",
+  "-Clink-arg=-Wl,-z,norelro",
+  "-Clink-arg=-Wl,--build-id=none",
+  "-Clink-arg=-Wl,--hash-style=gnu",
+]
+
+[host.x86_64-pc-windows-msvc]
+linker = "rust-lld.exe"
+rustflags = ["-Ctarget-cpu=native", "-Cpanic=abort", "-Zlocation-detail=none", "-Zfmt-debug=none"]
+
+[profile.dev]
+panic = "immediate-abort"
+
+# Non-members, `core` and `compiler_builtins` included, run optimised without debug assertions, as in a game's builds.
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
+debug-assertions = false
+overflow-checks = false
+
+[profile.release]
+panic = "immediate-abort"

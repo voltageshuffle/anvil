@@ -20,9 +20,10 @@
 //! recorded (the next one submitted; [`Surface::end_frame`] closes it); [`Surface::begin_frame`] destroys what the
 //! slot's previous frame can no longer use.
 
-use alloc::boxed::Box;
-use alloc::string::String;
-use alloc::vec::Vec;
+use anvil_platform::boxed::Box;
+use anvil_platform::slice::SliceExt;
+use anvil_platform::string::String;
+use anvil_platform::vec::Vec;
 use core::ffi::c_void;
 use core::ptr::null;
 use core::sync::atomic::{AtomicBool, AtomicUsize};
@@ -50,11 +51,14 @@ use super::upload::Uploads;
 /// Panics when a command that cannot fail short of device loss or memory exhaustion did.
 #[track_caller]
 pub(super) fn check(r: vk::VkResult, what: &str) {
-    assert!(r == vk::VkResult::SUCCESS, "{what} failed: {}", r.name());
+    if r != vk::VkResult::SUCCESS {
+        anvil_platform::error!(what, " failed: ", r.name());
+        panic!();
+    }
 }
 
 /// Opens Vulkan for `window`: the instance, its surface, the adapter (`adapter_name` from the device option, or
-/// the best by rank) and the device. With `validation`, the Khronos validation layer reports through `log`. With
+/// the best by rank) and the device. With `validation`, the Khronos validation layer reports through `anvil_platform::log`. With
 /// `cache_file`, the pipeline cache is loaded from and saved to that file (`pipeline` module doc).
 pub fn create(
     adapter_name: Option<&str>,
@@ -193,9 +197,9 @@ fn open_device(
         None => candidates.first().ok_or(InitError::NoAdapter)?,
     };
     let (phys, family) = (picked.2, picked.3);
-    log::info!("gpu: adapter '{}'", picked.1);
+    anvil_platform::info!("gpu: adapter '", picked.1, "'");
 
-    let mut exts = alloc::vec![vk::KHR_SWAPCHAIN_NAME.as_ptr()];
+    let mut exts = anvil_platform::vec![vk::KHR_SWAPCHAIN_NAME.as_ptr()];
     // Optional: memory priority (and pageable device-local memory, which builds on it), chained after `f13`.
     let support = instance.priority_support(phys);
     let mut f_pageable = vk::PhysicalDevicePageableDeviceLocalMemoryFeaturesEXT::default();
@@ -521,7 +525,15 @@ impl DeviceInner {
     ) -> Buffer {
         match self.try_new_buffer(size, usage, flags, place, force_dedicated, label) {
             Ok(buffer) => buffer,
-            Err(e) => panic!("out of GPU memory for a {size}-byte buffer: {}", e.name()),
+            Err(e) => {
+                anvil_platform::error!(
+                    "out of GPU memory for a ",
+                    size,
+                    "-byte buffer: ",
+                    e.name()
+                );
+                panic!()
+            }
         }
     }
 
@@ -730,10 +742,7 @@ impl Device {
             desc.size.height,
             desc.size.depth_or_array_layers,
         );
-        assert!(
-            w > 0 && h > 0 && layers > 0 && desc.mip_level_count > 0,
-            "empty texture"
-        );
+        assert!(w > 0 && h > 0 && layers > 0 && desc.mip_level_count > 0);
         let mut info = vk::ImageCreateInfo::default();
         if w == h && layers >= 6 {
             info.flags = vk::ImageCreateFlags::CUBE_COMPATIBLE;
@@ -786,10 +795,17 @@ impl Device {
             Err(e) => {
                 // SAFETY: the image is unused.
                 unsafe { (d.fns.destroy_image)(d.handle, raw, null()) };
-                panic!(
-                    "out of GPU memory for a {w}x{h}x{layers} texture: {}",
+                anvil_platform::error!(
+                    "out of GPU memory for a ",
+                    w,
+                    "x",
+                    h,
+                    "x",
+                    layers,
+                    " texture: ",
                     e.name()
                 );
+                panic!();
             }
         };
         // SAFETY: the memory fits the requirements; the image is unbound.

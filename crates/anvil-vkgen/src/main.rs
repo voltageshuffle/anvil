@@ -11,16 +11,37 @@
 //!
 //! Only the types reachable from the selected commands (and `ALWAYS_TYPES`) are emitted, each with the full
 //! value set contributed by the selected versions and extensions.
-extern crate alloc;
+#![no_std]
+#![cfg_attr(
+    test,
+    no_main,
+    feature(custom_test_frameworks),
+    reexport_test_harness_main = "test_main"
+)]
+#![cfg_attr(test, test_runner(anvil_platform::test::runner))]
+#![cfg_attr(not(test), no_main)]
+#![cfg_attr(
+    test,
+    allow(dead_code, reason = "the test build has the runner and no tests")
+)]
 
-use alloc::collections::{BTreeMap, BTreeSet};
-use anyhow::{Context, bail};
-use core::fmt::Write as _;
-use roxmltree::{Document, Node};
+use anvil_platform::boxed::Box;
+use anvil_platform::collections::{SortedMap, SortedSet};
+use anvil_platform::fmt::Hex;
+use anvil_platform::fmtln;
+use anvil_platform::format;
+use anvil_platform::slice::SliceExt;
+use anvil_platform::string::StrExt;
+use anvil_platform::string::{String, ToString as _};
+use anvil_platform::vec::Vec;
+use anvil_platform::{eprintln, fs, io};
+use xml::{Doc, Node};
+
+mod xml;
 
 macro_rules! wl {
     ($($t:tt)*) => {
-        writeln!($($t)*).expect("writing to a String")
+        fmtln!($($t)*)
     };
 }
 
@@ -71,20 +92,35 @@ const KEYWORDS: &[&str] = &[
     "priv", "typeof", "unsized", "virtual", "yield", "try", "gen",
 ];
 
-fn main() -> anyhow::Result<()> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+#[cfg(not(test))]
+anvil_platform::entry!(start);
+#[cfg(test)]
+anvil_platform::test_entry!();
+
+fn start() -> i32 {
+    match run() {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("error: ", e);
+            1
+        }
+    }
+}
+
+fn run() -> Result<(), String> {
+    let args: Vec<String> = anvil_platform::env::args().into_iter().skip(1).collect();
     let [xml_path, subset_path] = args.as_slice() else {
-        bail!("usage: anvil-vkgen <vk.xml> <subset.txt>");
+        return Err("usage: anvil-vkgen <vk.xml> <subset.txt>".into());
     };
-    let xml = std::fs::read_to_string(xml_path).with_context(|| format!("reading {xml_path}"))?;
+    let xml = fs::read_to_string(xml_path).map_err(|e| format!("reading ", xml_path, ": ", e))?;
     let subset_text =
-        std::fs::read_to_string(subset_path).with_context(|| format!("reading {subset_path}"))?;
-    let doc = Document::parse(&xml)?;
+        fs::read_to_string(subset_path).map_err(|e| format!("reading ", subset_path, ": ", e))?;
+    let doc = Doc::parse(&xml)?;
     let subset = Subset::parse(&subset_text)?;
     let mut reg = Registry::load(&doc);
     reg.apply_extensions(&subset);
     let out = Generator::new(&reg, &subset).generate();
-    print!("{out}");
+    io::write_stdout(out.as_bytes());
     Ok(())
 }
 
@@ -93,16 +129,16 @@ fn main() -> anyhow::Result<()> {
 
 struct Subset {
     version: (u32, u32),
-    commands: BTreeSet<String>,
+    commands: SortedSet<String>,
     required: Vec<String>,
     optional: Vec<String>,
 }
 
 impl Subset {
-    fn parse(text: &str) -> anyhow::Result<Subset> {
+    fn parse(text: &str) -> Result<Subset, String> {
         let mut s = Subset {
             version: (1, 0),
-            commands: BTreeSet::new(),
+            commands: SortedSet::new(),
             required: Vec::new(),
             optional: Vec::new(),
         };
@@ -113,7 +149,7 @@ impl Subset {
             }
             let (key, value) = line
                 .split_once(char::is_whitespace)
-                .with_context(|| format!("line {}", n + 1))?;
+                .ok_or_else(|| format!("line ", n + 1, ": entry without a value"))?;
             let value = value.trim();
             match key {
                 "command" => {
@@ -122,9 +158,10 @@ impl Subset {
                 "extension" => s.required.push(value.to_string()),
                 "extension?" => s.optional.push(value.to_string()),
                 "version" => {
-                    s.version = parse_version(value).with_context(|| format!("line {}", n + 1))?
+                    s.version = parse_version(value)
+                        .ok_or_else(|| format!("line ", n + 1, ": bad version `", value, "`"))?
                 }
-                _ => bail!("line {}: unknown entry `{key}`", n + 1),
+                _ => return Err(format!("line ", n + 1, ": unknown entry `", key, "`")),
             }
         }
         Ok(s)
@@ -149,16 +186,16 @@ enum Kind<'a> {
         bits: Option<String>,
         wide: bool,
     },
-    Struct(Node<'a, 'a>),
-    Union(Node<'a, 'a>),
-    Func(Node<'a, 'a>),
-    Base(Node<'a, 'a>),
+    Struct(Node<'a>),
+    Union(Node<'a>),
+    Func(Node<'a>),
+    Base(Node<'a>),
     Platform,
 }
 
 #[derive(Clone)]
 enum Val {
-    Num(i128),
+    Num(i64),
     Alias(String),
 }
 
@@ -170,42 +207,42 @@ struct EnumBlock {
 }
 
 struct Registry<'a> {
-    tags: BTreeSet<String>,
+    tags: SortedSet<String>,
     header_version: String,
     /// (C name, C type, value expression)
     constants: Vec<(String, String, String)>,
-    aliases: BTreeMap<String, String>,
-    kinds: BTreeMap<String, Kind<'a>>,
-    enums: BTreeMap<String, EnumBlock>,
-    commands: BTreeMap<String, Node<'a, 'a>>,
-    command_aliases: BTreeMap<String, String>,
-    features: Vec<(String, (u32, u32), Node<'a, 'a>)>,
-    extensions: BTreeMap<String, Node<'a, 'a>>,
+    aliases: SortedMap<String, String>,
+    kinds: SortedMap<String, Kind<'a>>,
+    enums: SortedMap<String, EnumBlock>,
+    commands: SortedMap<String, Node<'a>>,
+    command_aliases: SortedMap<String, String>,
+    features: Vec<(String, (u32, u32), Node<'a>)>,
+    extensions: SortedMap<String, Node<'a>>,
 }
 
-fn api_ok(n: Node) -> bool {
+fn api_ok(n: Node<'_>) -> bool {
     n.attribute("api")
         .is_none_or(|a| a.split(',').any(|x| x == "vulkan"))
 }
 
-fn attr<'a>(n: Node<'a, '_>, name: &str) -> &'a str {
+fn attr<'a>(n: Node<'a>, name: &str) -> &'a str {
     n.attribute(name).unwrap_or("")
 }
 
-fn child_text<'a>(n: Node<'a, '_>, tag: &str) -> Option<&'a str> {
+fn child_text<'a>(n: Node<'a>, tag: &str) -> Option<&'a str> {
     n.children()
         .find(|c| c.has_tag_name(tag))
         .and_then(|c| c.text())
 }
 
 /// The node's text with `<comment>` elements dropped.
-fn flat(n: Node) -> String {
+fn flat(n: Node<'_>) -> String {
     let mut s = String::new();
     flat_into(n, &mut s);
     s
 }
 
-fn flat_into(n: Node, out: &mut String) {
+fn flat_into(n: Node<'_>, out: &mut String) {
     for c in n.children() {
         if c.is_text() {
             out.push_str(c.text().unwrap_or(""));
@@ -215,33 +252,44 @@ fn flat_into(n: Node, out: &mut String) {
     }
 }
 
-fn parse_int(s: &str) -> i128 {
+fn parse_int(s: &str) -> i64 {
     let s = s.trim().trim_end_matches(['U', 'L']);
     let (neg, s) = s.strip_prefix('-').map_or((false, s), |r| (true, r));
     let v = match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
-        Some(h) => i128::from_str_radix(h, 16),
+        Some(h) => i64::from_str_radix(h, 16),
         None => s.parse(),
     }
-    .unwrap_or_else(|_| panic!("bad integer `{s}`"));
+    .unwrap_or_else(|_| panic!());
     if neg { -v } else { v }
 }
 
+/// The value an `<enum>` element gives itself: an alias, a bit position or a number; `None` for an extension offset.
+fn enum_val(e: Node<'_>) -> Option<Val> {
+    if let Some(a) = e.attribute("alias") {
+        Some(Val::Alias(a.to_string()))
+    } else if let Some(b) = e.attribute("bitpos") {
+        Some(Val::Num(1i64 << parse_int(b)))
+    } else {
+        e.attribute("value").map(|v| Val::Num(parse_int(v)))
+    }
+}
+
 impl<'a> Registry<'a> {
-    fn load(doc: &'a Document<'a>) -> Registry<'a> {
+    fn load(doc: &'a Doc<'a>) -> Registry<'a> {
         let mut r = Registry {
-            tags: BTreeSet::new(),
+            tags: SortedSet::new(),
             header_version: String::new(),
             constants: Vec::new(),
-            aliases: BTreeMap::new(),
-            kinds: BTreeMap::new(),
-            enums: BTreeMap::new(),
-            commands: BTreeMap::new(),
-            command_aliases: BTreeMap::new(),
+            aliases: SortedMap::new(),
+            kinds: SortedMap::new(),
+            enums: SortedMap::new(),
+            commands: SortedMap::new(),
+            command_aliases: SortedMap::new(),
             features: Vec::new(),
-            extensions: BTreeMap::new(),
+            extensions: SortedMap::new(),
         };
-        for section in doc.root_element().children().filter(Node::is_element) {
-            match section.tag_name().name() {
+        for section in doc.root_element().children().filter(|n| n.is_element()) {
+            match section.name() {
                 "tags" => {
                     for t in section.children().filter(|c| c.has_tag_name("tag")) {
                         r.tags.insert(attr(t, "name").to_string());
@@ -269,7 +317,7 @@ impl<'a> Registry<'a> {
         r
     }
 
-    fn load_types(&mut self, section: Node<'a, 'a>) {
+    fn load_types(&mut self, section: Node<'a>) {
         for t in section.children().filter(|c| c.has_tag_name("type")) {
             if !api_ok(t) {
                 continue;
@@ -326,7 +374,7 @@ impl<'a> Registry<'a> {
         }
     }
 
-    fn load_enums(&mut self, block: Node<'a, 'a>) {
+    fn load_enums(&mut self, block: Node<'a>) {
         let name = attr(block, "name");
         if name == "API Constants" {
             for e in block.children().filter(|c| c.has_tag_name("enum")) {
@@ -350,20 +398,12 @@ impl<'a> Registry<'a> {
                 continue;
             }
             let n = attr(e, "name").to_string();
-            let v = if let Some(a) = e.attribute("alias") {
-                Val::Alias(a.to_string())
-            } else if let Some(b) = e.attribute("bitpos") {
-                Val::Num(1i128 << parse_int(b))
-            } else if let Some(v) = e.attribute("value") {
-                Val::Num(parse_int(v))
-            } else {
-                continue;
-            };
+            let Some(v) = enum_val(e) else { continue };
             eb.values.push((n, v));
         }
     }
 
-    fn load_commands(&mut self, section: Node<'a, 'a>) {
+    fn load_commands(&mut self, section: Node<'a>) {
         for c in section.children().filter(|c| c.has_tag_name("command")) {
             if !api_ok(c) {
                 continue;
@@ -393,7 +433,7 @@ impl<'a> Registry<'a> {
 
     /// Adds the values selected features and extensions contribute to enums.
     fn apply_extensions(&mut self, subset: &Subset) {
-        let mut blocks: Vec<(Node<'a, 'a>, Option<i128>)> = Vec::new();
+        let mut blocks: Vec<(Node<'a>, Option<i64>)> = Vec::new();
         for (_, number, f) in &self.features {
             if *number <= subset.version {
                 blocks.extend(
@@ -404,10 +444,7 @@ impl<'a> Registry<'a> {
             }
         }
         for name in subset.required.iter().chain(&subset.optional) {
-            let e = *self
-                .extensions
-                .get(name)
-                .unwrap_or_else(|| panic!("extension {name} not in vk.xml"));
+            let e = *self.extensions.get(name).unwrap_or_else(|| panic!());
             let num = parse_int(attr(e, "number"));
             blocks.extend(
                 e.children()
@@ -425,13 +462,7 @@ impl<'a> Registry<'a> {
             {
                 let target = self.res(attr(e, "extends")).to_string();
                 let name = attr(e, "name").to_string();
-                let v = if let Some(a) = e.attribute("alias") {
-                    Val::Alias(a.to_string())
-                } else if let Some(b) = e.attribute("bitpos") {
-                    Val::Num(1i128 << parse_int(b))
-                } else if let Some(v) = e.attribute("value") {
-                    Val::Num(parse_int(v))
-                } else {
+                let v = enum_val(e).unwrap_or_else(|| {
                     let number = e
                         .attribute("extnumber")
                         .map(parse_int)
@@ -440,7 +471,7 @@ impl<'a> Registry<'a> {
                     let off = parse_int(attr(e, "offset"));
                     let v = 1_000_000_000 + (number - 1) * 1000 + off;
                     Val::Num(if attr(e, "dir") == "-" { -v } else { v })
-                };
+                });
                 let eb = self.enums.entry(target.clone()).or_default();
                 eb.bitmask |= target.contains("FlagBits");
                 eb.values.push((name, v));
@@ -448,10 +479,10 @@ impl<'a> Registry<'a> {
         }
     }
 
-    /// Names of the features and extensions (in the subset) that define a command.
+    /// Whether a selected feature or required extension defines `command`, and whether an optional extension does.
     fn providers(&self, command: &str, subset: &Subset) -> (bool, bool) {
         let (mut required, mut optional) = (false, false);
-        let mentions = |req: Node| {
+        let mentions = |req: Node<'_>| {
             req.children()
                 .any(|c| c.has_tag_name("command") && self.cmd_res(attr(c, "name")) == command)
         };
@@ -541,10 +572,10 @@ fn parse_decl(text: &str) -> Decl {
                 base = Some(t.to_string());
                 break;
             }
-            _ => panic!("bad declaration `{text}`"),
+            _ => panic!(),
         }
     }
-    let mut ty = Ty::Path(base.unwrap_or_else(|| panic!("no type in `{text}`")));
+    let mut ty = Ty::Path(base.unwrap_or_else(|| panic!()));
     let mut name = None;
     while i < toks.len() {
         let t = toks[i].as_str();
@@ -559,7 +590,7 @@ fn parse_decl(text: &str) -> Decl {
                 name = Some(t.to_string());
                 break;
             }
-            _ => panic!("bad declaration `{text}`"),
+            _ => panic!(),
         }
     }
     let mut dims = Vec::new();
@@ -575,8 +606,14 @@ fn parse_decl(text: &str) -> Decl {
                 dims.push(len);
                 i += 1;
             }
-            ":" => panic!("bitfield member in `{text}`"),
-            t => panic!("unexpected `{t}` in declaration `{text}`"),
+            ":" => {
+                anvil_platform::eprintln!("bitfield member in `", text, "`");
+                panic!()
+            }
+            t => {
+                anvil_platform::eprintln!("unexpected `", t, "` in declaration `", text, "`");
+                panic!()
+            }
         }
     }
     for len in dims.into_iter().rev() {
@@ -595,7 +632,7 @@ struct Field {
     s_type: Option<String>,
 }
 
-fn struct_fields(node: Node) -> Vec<Field> {
+fn struct_fields(node: Node<'_>) -> Vec<Field> {
     let mut v = Vec::new();
     for m in node
         .children()
@@ -621,7 +658,7 @@ struct Command {
     params: Vec<Ty>,
 }
 
-fn command_sig(node: Node) -> Command {
+fn command_sig(node: Node<'_>) -> Command {
     let proto = node
         .children()
         .find(|c| c.has_tag_name("proto"))
@@ -642,7 +679,7 @@ fn command_sig(node: Node) -> Command {
 }
 
 /// A function pointer typedef: return type and parameter types.
-fn funcpointer_sig(node: Node) -> Command {
+fn funcpointer_sig(node: Node<'_>) -> Command {
     if node.children().any(|c| c.has_tag_name("proto")) {
         return command_sig(node);
     }
@@ -697,7 +734,7 @@ fn field_name(s: &str) -> String {
     if n == "type" {
         "ty".to_string()
     } else if KEYWORDS.contains(&n.as_str()) {
-        format!("{n}_")
+        format!(n, "_")
     } else {
         n
     }
@@ -712,7 +749,7 @@ fn int_ty(c: &str) -> &'static str {
         "uint32_t" => "u32",
         "uint64_t" => "u64",
         "float" => "f32",
-        _ => panic!("constant type {c}"),
+        _ => panic!(),
     }
 }
 
@@ -731,10 +768,52 @@ fn const_expr(v: &str) -> String {
 struct Generator<'r, 'a> {
     r: &'r Registry<'a>,
     subset: &'r Subset,
-    wanted: BTreeSet<String>,
+    wanted: SortedSet<String>,
     /// Resolved names of the commands to emit with their table and optionality.
-    commands: BTreeMap<String, (Table, bool)>,
-    pfn_only: BTreeSet<String>,
+    commands: SortedMap<String, (Table, bool)>,
+    pfn_only: SortedSet<String>,
+}
+
+/// Turns the C names of one enum's values into Rust constant names.
+struct ValueNamer<'r> {
+    tags: &'r SortedSet<String>,
+    /// The vendor tag of the enum's own name.
+    tag: Option<String>,
+    flags: bool,
+    /// The `VK_<TYPE>_` prefix every value of the enum carries.
+    prefix: String,
+}
+
+impl ValueNamer<'_> {
+    fn name(&self, v: &str) -> String {
+        let mut n = v
+            .strip_prefix(self.prefix.as_str())
+            .or_else(|| v.strip_prefix("VK_"))
+            .unwrap_or(v)
+            .to_string();
+        // A vendor suffix after `_BIT`.
+        let mut vendor = None;
+        if let Some((head, last)) = n.rsplit_once('_')
+            && self.tags.contains(last)
+        {
+            vendor = Some(last.to_string());
+            n = head.to_string();
+        }
+        if self.flags
+            && let Some(h) = n.strip_suffix("_BIT")
+        {
+            n = h.to_string();
+        }
+        if let Some(t) = vendor
+            && self.tag.as_deref() != Some(t.as_str())
+        {
+            n = format!(n, "_", t);
+        }
+        if n.starts_with(|c: char| c.is_ascii_digit()) {
+            n = format!("TYPE_", n);
+        }
+        n.to_uppercase()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -749,9 +828,9 @@ impl<'r, 'a> Generator<'r, 'a> {
         Generator {
             r,
             subset,
-            wanted: BTreeSet::new(),
-            commands: BTreeMap::new(),
-            pfn_only: BTreeSet::new(),
+            wanted: SortedSet::new(),
+            commands: SortedMap::new(),
+            pfn_only: SortedSet::new(),
         }
     }
 
@@ -776,6 +855,13 @@ impl<'r, 'a> Generator<'r, 'a> {
         n
     }
 
+    fn want_sig(&mut self, sig: &Command) {
+        self.want_ty(&sig.ret);
+        for p in &sig.params {
+            self.want_ty(p);
+        }
+    }
+
     fn want_ty(&mut self, ty: &Ty) {
         match ty {
             Ty::Path(p) => self.want(p),
@@ -792,7 +878,7 @@ impl<'r, 'a> Generator<'r, 'a> {
             return;
         }
         let Some(kind) = self.r.kinds.get(&n) else {
-            panic!("unknown type {name}")
+            panic!()
         };
         match kind {
             Kind::Struct(node) | Kind::Union(node) => {
@@ -800,13 +886,7 @@ impl<'r, 'a> Generator<'r, 'a> {
                     self.want_ty(&f.ty);
                 }
             }
-            Kind::Func(node) => {
-                let sig = funcpointer_sig(*node);
-                self.want_ty(&sig.ret);
-                for p in &sig.params {
-                    self.want_ty(p);
-                }
-            }
+            Kind::Func(node) => self.want_sig(&funcpointer_sig(*node)),
             Kind::Bitmask { bits: Some(b), .. } => {
                 let b = self.r.res(b).to_string();
                 if self.r.kinds.contains_key(&b) {
@@ -839,31 +919,17 @@ impl<'r, 'a> Generator<'r, 'a> {
     fn select_commands(&mut self) {
         for c in &self.subset.commands {
             let name = self.r.cmd_res(c).to_string();
-            let node = *self
-                .r
-                .commands
-                .get(&name)
-                .unwrap_or_else(|| panic!("command {c} not in vk.xml"));
+            let node = *self.r.commands.get(&name).unwrap_or_else(|| panic!());
             let (required, optional) = self.r.providers(&name, self.subset);
-            assert!(
-                required || optional,
-                "command {c} is provided by no selected version or extension"
-            );
+            assert!(required || optional);
             let sig = command_sig(node);
             let table = self.table_of(&sig, &name);
-            self.want_ty(&sig.ret);
-            for p in &sig.params {
-                self.want_ty(p);
-            }
+            self.want_sig(&sig);
             self.commands.insert(name, (table, !required));
         }
         for c in ALWAYS_PFN {
-            let node = self.r.commands[*c];
-            let sig = command_sig(node);
-            self.want_ty(&sig.ret);
-            for p in &sig.params {
-                self.want_ty(p);
-            }
+            let sig = command_sig(self.r.commands[*c]);
+            self.want_sig(&sig);
             self.pfn_only.insert((*c).to_string());
         }
         for t in ALWAYS_TYPES {
@@ -893,7 +959,7 @@ impl<'r, 'a> Generator<'r, 'a> {
         match self.r.kinds.get(&n) {
             Some(Kind::Func(_) | Kind::Platform) => n,
             Some(_) => self.rust_name(&n),
-            None => panic!("unknown type {c}"),
+            None => panic!(),
         }
     }
 
@@ -901,17 +967,18 @@ impl<'r, 'a> Generator<'r, 'a> {
         match t {
             Ty::Path(p) => self.type_path(p),
             Ty::Ptr(c, inner) => format!(
-                "*{} {}",
+                "*",
                 if *c { "const" } else { "mut" },
+                " ",
                 self.render(inner)
             ),
             Ty::Array(inner, len) => {
                 let len = if len.chars().all(|c| c.is_ascii_digit()) {
                     len.clone()
                 } else {
-                    format!("{} as usize", const_name(len))
+                    format!(const_name(len), " as usize")
                 };
-                format!("[{}; {}]", self.render(inner), len)
+                format!("[", self.render(inner), "; ", len, "]")
             }
         }
     }
@@ -921,9 +988,9 @@ impl<'r, 'a> Generator<'r, 'a> {
         let ret = if is_void(&sig.ret) {
             String::new()
         } else {
-            format!(" -> {}", self.render(&sig.ret))
+            format!(" -> ", self.render(&sig.ret))
         };
-        format!("unsafe extern \"system\" fn({}){}", params.join(", "), ret)
+        format!("unsafe extern \"system\" fn(", params.join(", "), ")", ret)
     }
 
     // ---- enum values ----
@@ -944,50 +1011,30 @@ impl<'r, 'a> Generator<'r, 'a> {
             .map(|t| &name[name.len() - t.len()..])
     }
 
-    /// Rust constant name of a value of the enum / flag-bits type `ty_c` (a `Vk...` name).
-    fn value_name(&self, ty_c: &str, v: &str) -> String {
+    /// The naming rules of the values of the enum / flag-bits type `ty_c` (a `Vk...` name), worked out once.
+    fn value_namer(&self, ty_c: &str) -> ValueNamer<'r> {
         let base = ty_c.strip_prefix("Vk").unwrap_or(ty_c);
         let tag = self.tag_of(base);
         let no_tag = tag.map_or(base, |t| &base[..base.len() - t.len()]);
-        let flags = no_tag.contains("FlagBits");
         let prefix = match no_tag.split_once("FlagBits") {
-            Some((head, "")) => format!("VK_{}_", snake(head).to_uppercase()),
-            Some((head, rest)) => format!("VK_{}_{}_", snake(head).to_uppercase(), rest),
-            None => format!("VK_{}_", snake(no_tag).to_uppercase()),
+            Some((head, "")) => format!("VK_", snake(head).to_uppercase(), "_"),
+            Some((head, rest)) => format!("VK_", snake(head).to_uppercase(), "_", rest, "_"),
+            None => format!("VK_", snake(no_tag).to_uppercase(), "_"),
         };
-        let mut n = v
-            .strip_prefix(prefix.as_str())
-            .or_else(|| v.strip_prefix("VK_"))
-            .unwrap_or(v)
-            .to_string();
-        // A vendor suffix after `_BIT`.
-        let mut vendor = None;
-        if let Some((head, last)) = n.rsplit_once('_')
-            && self.r.tags.contains(last)
-        {
-            vendor = Some(last.to_string());
-            n = head.to_string();
+        ValueNamer {
+            tags: &self.r.tags,
+            tag: tag.map(str::to_string),
+            flags: no_tag.contains("FlagBits"),
+            prefix,
         }
-        if flags && let Some(h) = n.strip_suffix("_BIT") {
-            n = h.to_string();
-        }
-        if let Some(t) = vendor
-            && tag != Some(t.as_str())
-        {
-            n = format!("{n}_{t}");
-        }
-        if n.starts_with(|c: char| c.is_ascii_digit()) {
-            n = format!("TYPE_{n}");
-        }
-        n.to_uppercase()
     }
 
     /// Resolved `(rust const name, value, C name)` of a block, sorted by name. Aliases are folded to numbers.
-    fn block_values(&self, block_c: &str) -> Vec<(String, i128, String)> {
+    fn block_values(&self, block_c: &str) -> Vec<(String, i64, String)> {
         let Some(eb) = self.r.enums.get(block_c) else {
             return Vec::new();
         };
-        let numeric: BTreeMap<&str, i128> = eb
+        let numeric: SortedMap<&str, i64> = eb
             .values
             .iter()
             .filter_map(|(n, v)| {
@@ -998,7 +1045,7 @@ impl<'r, 'a> Generator<'r, 'a> {
                 }
             })
             .collect();
-        let aliases: BTreeMap<&str, &str> = eb
+        let aliases: SortedMap<&str, &str> = eb
             .values
             .iter()
             .filter_map(|(n, v)| {
@@ -1009,7 +1056,8 @@ impl<'r, 'a> Generator<'r, 'a> {
                 }
             })
             .collect();
-        let mut out: BTreeMap<String, (i128, String)> = BTreeMap::new();
+        let namer = self.value_namer(block_c);
+        let mut out: SortedMap<String, (i64, String)> = SortedMap::new();
         for (n, v) in &eb.values {
             let val = match v {
                 Val::Num(x) => *x,
@@ -1024,10 +1072,10 @@ impl<'r, 'a> Generator<'r, 'a> {
                     }
                 }
             };
-            let rn = self.value_name(block_c, n);
+            let rn = namer.name(n);
             match out.get(&rn) {
                 Some((old, _)) if *old != val => {
-                    panic!("{block_c}: {rn} has two values ({old} and {val})")
+                    panic!()
                 }
                 Some(_) => {}
                 None => {
@@ -1046,15 +1094,16 @@ impl<'r, 'a> Generator<'r, 'a> {
         let mut o = String::new();
         wl!(
             o,
-            "// Generated by anvil-vkgen from vk.xml VK_HEADER_VERSION {}. Do not edit.",
-            r.header_version
+            "// Generated by anvil-vkgen from vk.xml VK_HEADER_VERSION ",
+            r.header_version,
+            ". Do not edit."
         );
         o.push_str(HEADER);
 
         // Constants.
-        wl!(o, "pub const HEADER_VERSION: u32 = {};", r.header_version);
+        wl!(o, "pub const HEADER_VERSION: u32 = ", r.header_version, ";");
         o.push_str("pub const TRUE: Bool32 = 1;\npub const FALSE: Bool32 = 0;\n");
-        let mut consts: BTreeMap<String, String> = BTreeMap::new();
+        let mut consts: SortedMap<String, String> = SortedMap::new();
         for (n, t, v) in &r.constants {
             if n == "VK_TRUE" || n == "VK_FALSE" {
                 continue;
@@ -1062,10 +1111,13 @@ impl<'r, 'a> Generator<'r, 'a> {
             consts.insert(
                 const_name(n),
                 format!(
-                    "pub const {}: {} = {};\n",
+                    "pub const ",
                     const_name(n),
+                    ": ",
                     int_ty(t),
-                    const_expr(v)
+                    " = ",
+                    const_expr(v),
+                    ";\n"
                 ),
             );
         }
@@ -1073,18 +1125,18 @@ impl<'r, 'a> Generator<'r, 'a> {
             o.push_str(line);
         }
         for ext in self.subset.required.iter().chain(&self.subset.optional) {
-            let n = format!("{}_NAME", const_name(ext).to_uppercase());
-            wl!(o, "pub const {n}: &CStr = c\"{ext}\";");
+            let n = format!(const_name(ext).to_uppercase(), "_NAME");
+            wl!(o, "pub const ", n, ": &CStr = c\"", ext, "\";");
         }
 
         // Group wanted types by emission kind, sorted by Rust name.
-        let mut handles = BTreeMap::new();
-        let mut enums = BTreeMap::new();
-        let mut flags: BTreeMap<String, (String, Option<String>, bool)> = BTreeMap::new();
-        let mut structs = BTreeMap::new();
-        let mut funcs = BTreeMap::new();
-        let mut bases = BTreeMap::new();
-        let mut platform = BTreeMap::new();
+        let mut handles = SortedMap::new();
+        let mut enums = SortedMap::new();
+        let mut flags: SortedMap<String, (Option<String>, bool)> = SortedMap::new();
+        let mut structs = SortedMap::new();
+        let mut funcs = SortedMap::new();
+        let mut bases = SortedMap::new();
+        let mut platform = SortedSet::new();
         for n in &self.wanted {
             let Some(kind) = r.kinds.get(n) else { continue };
             // A bits enum with a flags typedef is emitted through the typedef.
@@ -1097,7 +1149,7 @@ impl<'r, 'a> Generator<'r, 'a> {
                 }
                 Kind::Enum if self.is_flag_bits(n) => {
                     let wide = r.enums.get(n).is_some_and(|e| e.wide);
-                    flags.insert(self.rust_name(n), (n.clone(), Some(n.clone()), wide));
+                    flags.insert(self.rust_name(n), (Some(n.clone()), wide));
                 }
                 Kind::Enum => {
                     enums.insert(self.rust_name(n), n.clone());
@@ -1111,7 +1163,7 @@ impl<'r, 'a> Generator<'r, 'a> {
                         || bits
                             .as_ref()
                             .is_some_and(|b| r.enums.get(b).is_some_and(|e| e.wide));
-                    flags.insert(self.rust_name(n), (n.clone(), bits, wide));
+                    flags.insert(self.rust_name(n), (bits, wide));
                 }
                 Kind::Struct(node) => {
                     structs.insert(self.rust_name(n), (n.clone(), *node, false));
@@ -1126,30 +1178,33 @@ impl<'r, 'a> Generator<'r, 'a> {
                     bases.insert(self.rust_name(n), *node);
                 }
                 Kind::Platform => {
-                    platform.insert(n.clone(), ());
+                    platform.insert(n.clone());
                 }
             }
         }
 
         o.push_str("\n// Base and platform types.\n");
         for (name, node) in &bases {
-            let t = child_text(*node, "type")
-                .unwrap_or_else(|| panic!("base type {name} has no <type>"));
+            let t = child_text(*node, "type").unwrap_or_else(|| panic!());
             let ptr = flat(*node).contains('*');
             let rt = self.type_path(t);
             wl!(
                 o,
-                "pub type {name} = {}{rt};",
-                if ptr { "*mut " } else { "" }
+                "pub type ",
+                name,
+                " = ",
+                if ptr { "*mut " } else { "" },
+                rt,
+                ";"
             );
         }
-        for name in platform.keys() {
+        for name in &platform {
             let def = PLATFORM
                 .iter()
                 .find(|(n, _)| n == name)
-                .unwrap_or_else(|| panic!("platform type {name}"))
+                .unwrap_or_else(|| panic!())
                 .1;
-            wl!(o, "pub type {name} = {def};");
+            wl!(o, "pub type ", name, " = ", def, ";");
         }
 
         o.push_str("\n// Handles.\n");
@@ -1157,7 +1212,16 @@ impl<'r, 'a> Generator<'r, 'a> {
             let inner = if *dispatchable { "usize" } else { "u64" };
             wl!(
                 o,
-                "#[repr(transparent)]\n#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]\npub struct {name}(pub {inner});\nimpl {name} {{\n    pub const NULL: Self = Self(0);\n}}"
+                "#[repr(transparent)]\n#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]\npub struct ",
+                name,
+                "(pub ",
+                inner,
+                ");\nimpl ",
+                name,
+                " ",
+                '{',
+                "\n    pub const NULL: Self = Self(0);\n",
+                '}'
             );
         }
 
@@ -1165,34 +1229,32 @@ impl<'r, 'a> Generator<'r, 'a> {
         for (name, c) in &enums {
             wl!(
                 o,
-                "#[repr(transparent)]\n#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]\npub struct {name}(pub i32);\nimpl {name} {{"
+                "#[repr(transparent)]\n#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]\npub struct ",
+                name,
+                "(pub i32);\nimpl ",
+                name,
+                " ",
+                '{'
             );
             for (vn, val, _) in self.block_values(c) {
-                assert!(
-                    i32::try_from(val).is_ok(),
-                    "{c}::{vn} = {val} does not fit i32"
-                );
-                wl!(o, "    pub const {vn}: Self = Self({val});");
+                assert!(i32::try_from(val).is_ok());
+                wl!(o, "    pub const ", vn, ": Self = Self(", val, ");");
             }
             if name == "VkResult" {
                 o.push_str(
                     "    pub const fn name(self) -> &'static str {\n        match self.0 {\n",
                 );
-                let mut by_value: BTreeMap<i128, String> = BTreeMap::new();
+                let mut by_value: SortedMap<i64, &str> = SortedMap::new();
                 if let Some(eb) = r.enums.get(c) {
                     // The first non-alias definition names a value.
-                    let mut canonical: Vec<(&str, i128)> = Vec::new();
                     for (n, v) in &eb.values {
                         if let Val::Num(x) = v {
-                            canonical.push((n, *x));
+                            by_value.entry(*x).or_insert(n);
                         }
-                    }
-                    for (n, x) in canonical {
-                        by_value.entry(x).or_insert_with(|| n.to_string());
                     }
                 }
                 for (v, n) in by_value {
-                    wl!(o, "            {v} => \"{n}\",");
+                    wl!(o, "            ", v, " => \"", n, "\",");
                 }
                 o.push_str("            _ => \"unknown\",\n        }\n    }\n");
             }
@@ -1200,57 +1262,100 @@ impl<'r, 'a> Generator<'r, 'a> {
         }
 
         o.push_str("\n// Bitmasks.\n");
-        for (name, (_, bits, wide)) in &flags {
+        for (name, (bits, wide)) in &flags {
             let inner = if *wide { "u64" } else { "u32" };
             wl!(
                 o,
-                "#[repr(transparent)]\n#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]\npub struct {name}(pub {inner});\nimpl {name} {{"
+                "#[repr(transparent)]\n#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]\npub struct ",
+                name,
+                "(pub ",
+                inner,
+                ");\nimpl ",
+                name,
+                " ",
+                '{'
             );
             if let Some(b) = bits {
                 for (vn, val, _) in self.block_values(b) {
-                    wl!(o, "    pub const {vn}: Self = Self({val:#x});");
+                    wl!(
+                        o,
+                        "    pub const ",
+                        vn,
+                        ": Self = Self(",
+                        "0x",
+                        Hex(val),
+                        ");"
+                    );
                 }
             }
-            wl!(o, "}}\nflags_impl!({name}, {inner});");
+            wl!(o, '}', "\nflags_impl!(", name, ", ", inner, ");");
         }
 
         o.push_str("\n// Function pointer types.\n");
         for (name, node) in &funcs {
             let sig = funcpointer_sig(*node);
-            wl!(o, "pub type {name} = Option<{}>;", self.render_sig(&sig));
+            wl!(
+                o,
+                "pub type ",
+                name,
+                " = Option<",
+                self.render_sig(&sig),
+                ">;"
+            );
         }
 
         o.push_str("\n// Structs and unions.\n");
-        for (name, (c, node, union)) in &structs {
+        let s_types: SortedSet<String> = self
+            .block_values("VkStructureType")
+            .into_iter()
+            .map(|(n, ..)| n)
+            .collect();
+        let s_type_namer = self.value_namer("VkStructureType");
+        for (name, (_, node, union)) in &structs {
             let fields = struct_fields(*node);
             let kw = if *union { "union" } else { "struct" };
-            wl!(o, "#[repr(C)]\n#[derive(Clone, Copy)]\npub {kw} {name} {{");
+            wl!(
+                o,
+                "#[repr(C)]\n#[derive(Clone, Copy)]\npub ",
+                kw,
+                " ",
+                name,
+                " ",
+                '{'
+            );
             for f in &fields {
                 wl!(
                     o,
-                    "    pub {}: {},",
+                    "    pub ",
                     field_name(&f.name),
-                    self.render(&f.ty)
+                    ": ",
+                    self.render(&f.ty),
+                    ","
                 );
             }
             wl!(
                 o,
-                "}}\nimpl Default for {name} {{\n    fn default() -> Self {{"
+                '}',
+                "\nimpl Default for ",
+                name,
+                " ",
+                '{',
+                "\n    fn default() -> Self ",
+                '{'
             );
             let s_type = fields.iter().find_map(|f| f.s_type.as_deref());
             if let Some(st) = s_type {
-                let vn = self.value_name("VkStructureType", st);
-                let known = self
-                    .block_values("VkStructureType")
-                    .iter()
-                    .any(|(n, _, _)| *n == vn);
-                assert!(
-                    known,
-                    "{c}: structure type {st} is not provided by the selected extensions"
-                );
+                let vn = s_type_namer.name(st);
+                assert!(s_types.contains(&vn));
                 wl!(
                     o,
-                    "        let mut s: Self = unsafe {{ core::mem::zeroed() }};\n        s.s_type = StructureType::{vn};\n        s"
+                    "        let mut s: Self = unsafe ",
+                    '{',
+                    " core::mem::zeroed() ",
+                    '}',
+                    ";\n        s.s_type = StructureType::",
+                    vn,
+                    ";\n        s"
                 );
             } else {
                 o.push_str("        unsafe { core::mem::zeroed() }\n");
@@ -1259,12 +1364,12 @@ impl<'r, 'a> Generator<'r, 'a> {
         }
 
         o.push_str("\n// Commands.\n");
-        let mut pfns: BTreeMap<String, String> = BTreeMap::new();
+        let mut pfns: SortedMap<String, String> = SortedMap::new();
         for name in self.commands.keys().chain(&self.pfn_only) {
             let sig = command_sig(r.commands[name]);
             pfns.insert(
-                format!("PFN_{name}"),
-                format!("pub type PFN_{name} = {};\n", self.render_sig(&sig)),
+                format!("PFN_", name),
+                format!("pub type PFN_", name, " = ", self.render_sig(&sig), ";\n"),
             );
         }
         for line in pfns.values() {
@@ -1283,33 +1388,67 @@ impl<'r, 'a> Generator<'r, 'a> {
                 .map(|(n, (_, opt))| (n, *opt))
                 .collect();
             let field = |n: &str| snake(n.strip_prefix("vk").unwrap_or(n));
-            wl!(o, "\n#[derive(Clone, Copy)]\npub struct {title} {{");
+            wl!(o, "\n#[derive(Clone, Copy)]\npub struct ", title, " ", '{');
             for (n, opt) in &members {
                 let ty = if *opt {
-                    format!("Option<PFN_{n}>")
+                    format!("Option<PFN_", n, ">")
                 } else {
-                    format!("PFN_{n}")
+                    format!("PFN_", n)
                 };
-                wl!(o, "    pub {}: {ty},", field(n));
+                wl!(o, "    pub ", field(n), ": ", ty, ",");
             }
             wl!(
                 o,
-                "}}\nimpl {title} {{\n    /// # Safety\n    /// `get` must return pointers of the commands' real signatures.\n    pub unsafe fn load(mut get: impl FnMut(&CStr) -> PFN_vkVoidFunction) -> core::result::Result<Self, &'static CStr> {{\n        Ok(Self {{"
+                '}',
+                "\nimpl ",
+                title,
+                " ",
+                '{',
+                "\n    /// # Safety\n    /// `get` must return pointers of the commands' real signatures.\n    pub unsafe fn load(mut get: impl FnMut(&CStr) -> PFN_vkVoidFunction) -> core::result::Result<Self, &'static CStr> ",
+                '{',
+                "\n        Ok(Self ",
+                '{'
             );
             for (n, opt) in &members {
-                let cast =
-                    format!("core::mem::transmute::<unsafe extern \"system\" fn(), PFN_{n}>(f)");
+                let cast = format!(
+                    "core::mem::transmute::<unsafe extern \"system\" fn(), PFN_",
+                    n, ">(f)"
+                );
                 if *opt {
                     wl!(
                         o,
-                        "            {}: get(c\"{n}\").map(|f| unsafe {{ {cast} }}),",
-                        field(n)
+                        "            ",
+                        field(n),
+                        ": get(c\"",
+                        n,
+                        "\").map(|f| unsafe ",
+                        '{',
+                        " ",
+                        cast,
+                        " ",
+                        '}',
+                        "),"
                     );
                 } else {
                     wl!(
                         o,
-                        "            {}: match get(c\"{n}\") {{\n                Some(f) => unsafe {{ {cast} }},\n                None => return Err(c\"{n}\"),\n            }},",
-                        field(n)
+                        "            ",
+                        field(n),
+                        ": match get(c\"",
+                        n,
+                        "\") ",
+                        '{',
+                        "\n                Some(f) => unsafe ",
+                        '{',
+                        " ",
+                        cast,
+                        " ",
+                        '}',
+                        ",\n                None => return Err(c\"",
+                        n,
+                        "\"),\n            ",
+                        '}',
+                        ","
                     );
                 }
             }

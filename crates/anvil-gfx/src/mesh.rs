@@ -20,7 +20,7 @@
 //! not bounded by 256), positions stay `f32`; so does the 20-byte shadow stream. The format is not mandatory
 //! for vertex buffers in Vulkan; the desktop GPUs this engine targets support it.
 
-use alloc::vec::Vec;
+use anvil_platform::vec::Vec;
 use core::mem::offset_of;
 
 use anvil_scene::assets::{AssetEvent, AssetId, AssetTable, Assets};
@@ -31,17 +31,13 @@ use super::gpu;
 use super::pack;
 
 /// The fixed vertex stride: pos f32x3 (12), normal snorm16x4 (8, w unused), uv0 f32x2 (8), uv1 f32x2 (8),
-/// tangent snorm16x4 (8), color f16x4 (8), joints u16x4 (8), weights unorm16x4 (8) = 68. The shaders read
-/// float inputs, so the hardware widens the packed attributes. The MeshTag rides in a per-draw uniform, not the
-/// vertex buffer.
+/// tangent snorm16x4 (8), color f16x4 (8), joints u16x4 (8), weights unorm16x4 (8) = 68; the shaders read float
+/// inputs, so the hardware widens them. The MeshTag rides in a per-draw record, not the vertex buffer.
 ///
-/// Precision against the CPU mesh's `f32` (the packing is a documented trade for 29% less vertex bandwidth):
-/// normals and tangents are rounded to 16-bit snorm (abs error <= 1/65534 per component, exact for 0 and +-1; a
-/// non-unit normal is clamped to [-1, 1] per component), colors to half floats (relative error <= 2^-11, range up
-/// to 65504), joint weights to 16-bit unorm (abs error <= 1/131070 per weight, so a weight sum is within 3e-5 of
-/// 1, and the packed lanes of a normalized tuple sum to exactly 65535, see [`pack::weights16x4`]; weights outside [0, 1]
-/// clamp). Positions and uvs stay `f32`. With `packed-vertex`: normal and tangent are one `u32` each, the weights
-/// one `u32`, 56 bytes (module doc).
+/// Precision against the CPU mesh's `f32`: normals and tangents 16-bit snorm (abs error <= 1/65534, a non-unit
+/// normal clamps per component), colors half floats (relative error <= 2^-11, up to 65504), joint weights 16-bit
+/// unorm (abs error <= 1/131070; a normalized tuple's lanes sum to exactly 65535, see [`pack::weights16x4`]; weights
+/// outside [0, 1] clamp). Positions and uvs stay `f32`. With `packed-vertex`: 56 bytes (module doc).
 #[cfg(not(feature = "packed-vertex"))]
 const VERTEX_STRIDE: u64 = 68;
 #[cfg(feature = "packed-vertex")]
@@ -96,7 +92,7 @@ fn pack_weights(w: &[f32; 4]) -> Weights {
 
 /// One packed vertex, the layout [`vertex_layout`] describes.
 #[repr(C)]
-#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Copy, Clone)]
 struct Vertex {
     position: [f32; 3],
     normal: Dir,
@@ -107,6 +103,8 @@ struct Vertex {
     joints: [u16; 4],
     weights: Weights,
 }
+
+anvil_base::unsafe_pod!(Vertex);
 
 const _: () = assert!(size_of::<Vertex>() as u64 == VERTEX_STRIDE);
 
@@ -322,14 +320,14 @@ fn upload_mesh(
     };
     let welded = &mesh.shadow;
     let shadow_bytes: &[u8] = if welded.is_empty() {
-        bytemuck::cast_slice(shadow)
+        anvil_base::pod::cast_slice(shadow)
     } else {
-        bytemuck::cast_slice(&welded.vertices)
+        anvil_base::pod::cast_slice(&welded.vertices)
     };
     let index_count = mesh.indices.len() as u32;
     let (index_bytes, index_format): (&[u8], _) = match &mesh.indices {
-        Indices::U16(v) => (bytemuck::cast_slice(v), gpu::vk::IndexType::UINT16),
-        Indices::U32(v) => (bytemuck::cast_slice(v), gpu::vk::IndexType::UINT32),
+        Indices::U16(v) => (anvil_base::pod::cast_slice(v), gpu::vk::IndexType::UINT16),
+        Indices::U32(v) => (anvil_base::pod::cast_slice(v), gpu::vk::IndexType::UINT32),
     };
     let index_buffer = fill_buffer(
         gfx,
@@ -346,8 +344,8 @@ fn upload_mesh(
             (index_buffer, index_format, index_count, (0, index_count))
         } else {
             let (bytes, format): (&[u8], _) = match &welded.indices {
-                Indices::U16(v) => (bytemuck::cast_slice(v), gpu::vk::IndexType::UINT16),
-                Indices::U32(v) => (bytemuck::cast_slice(v), gpu::vk::IndexType::UINT32),
+                Indices::U16(v) => (anvil_base::pod::cast_slice(v), gpu::vk::IndexType::UINT16),
+                Indices::U32(v) => (anvil_base::pod::cast_slice(v), gpu::vk::IndexType::UINT32),
             };
             let buffer = fill_buffer(
                 gfx,
@@ -367,7 +365,7 @@ fn upload_mesh(
         old_vertices,
         "anvil_gfx_mesh_vertices",
         gpu::BufferUsages::VERTEX | gpu::BufferUsages::COPY_DST,
-        bytemuck::cast_slice(vertices),
+        anvil_base::pod::cast_slice(vertices),
     );
     let shadow_buffer = fill_buffer(
         gfx,

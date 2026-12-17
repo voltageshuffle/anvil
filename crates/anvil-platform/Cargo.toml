@@ -7,8 +7,11 @@ edition = "2024"
 description = "OS primitives without std: files, paths, environment, time, threads, futex locks, per-thread slots, dynamic libraries, the allocator and float maths"
 license = "MIT"
 
-# libc is the C runtime on Windows too (msvcrt: malloc).
-[dependencies]
-libc.workspace = true
-foldhash.workspace = true
-hashbrown = { workspace = true, features = ["inline-more"] }
+[lib]
+doctest = false
+
+[features]
+# `error::Error` carries its message and `Context` chains it (dev builds, tests, tools); off, `Error` is zero-sized.
+error-text = []
+# Log calls stay in every crate, including those built without debug assertions (`log` module).
+log = []

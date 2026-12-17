@@ -21,8 +21,8 @@
 //! vertex entry point declares as inputs ([`vertex_inputs`]). Unread attributes cost nothing on the GPU, but
 //! validation reports each one.
 
-use alloc::string::String;
-use alloc::vec::Vec;
+use anvil_platform::string::String;
+use anvil_platform::vec::Vec;
 use core::ffi::c_void;
 use core::ptr::null;
 use core::sync::atomic::Ordering;
@@ -188,7 +188,7 @@ const CACHE_MAGIC: [u8; 8] = *b"ANVILPC1";
 
 /// The header in front of the driver's bytes in a cache file (module doc).
 #[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Clone, Copy)]
 struct CacheFileHeader {
     magic: [u8; 8],
     vendor: u32,
@@ -199,6 +199,8 @@ struct CacheFileHeader {
     len: u64,
     hash: u64,
 }
+
+anvil_base::unsafe_pod!(CacheFileHeader);
 
 const HEADER_LEN: usize = size_of::<CacheFileHeader>();
 
@@ -225,7 +227,7 @@ fn load_cache_file(path: &str, key: &CacheKey) -> Option<Vec<u8>> {
     if bytes.len() < HEADER_LEN {
         return None;
     }
-    let h: CacheFileHeader = bytemuck::pod_read_unaligned(&bytes[..HEADER_LEN]);
+    let h: CacheFileHeader = anvil_base::pod::pod_read_unaligned(&bytes[..HEADER_LEN]);
     let data = &bytes[HEADER_LEN..];
     let found = CacheKey {
         vendor: h.vendor,
@@ -238,7 +240,11 @@ fn load_cache_file(path: &str, key: &CacheKey) -> Option<Vec<u8>> {
         || h.len != data.len() as u64
         || h.hash != payload_hash(data)
     {
-        log::info!("pipeline cache {path}: stale or damaged, starting empty");
+        anvil_platform::info!(
+            "pipeline cache ",
+            path,
+            ": stale or damaged, starting empty"
+        );
         return None;
     }
     Some(bytes)
@@ -298,7 +304,7 @@ impl super::device::DeviceInner {
         if r != vk::VkResult::SUCCESS || size == self.cache_saved.load(Ordering::Relaxed) {
             return;
         }
-        let mut bytes = alloc::vec![0u8; HEADER_LEN + size];
+        let mut bytes = anvil_platform::vec![0u8; HEADER_LEN + size];
         // SAFETY: `size` bytes are writable after the header; the driver lowers `size` to what it wrote.
         let r = unsafe {
             (self.fns.get_pipeline_cache_data)(
@@ -324,12 +330,12 @@ impl super::device::DeviceInner {
             len: size as u64,
             hash: payload_hash(&bytes[HEADER_LEN..]),
         };
-        bytes[..HEADER_LEN].copy_from_slice(bytemuck::bytes_of(&header));
+        bytes[..HEADER_LEN].copy_from_slice(anvil_base::pod::bytes_of(&header));
         if let Some(dir) = path::parent(file)
             && !dir.is_empty()
             && let Err(e) = fs::create_dir_all(dir)
         {
-            log::warn!("pipeline cache: cannot create {dir}: {e}");
+            anvil_platform::warn!("pipeline cache: cannot create ", dir, ": ", e);
             return;
         }
         let mut tmp = String::with_capacity(file.len() + 4);
@@ -337,7 +343,7 @@ impl super::device::DeviceInner {
         tmp.push_str(".tmp");
         match fs::write(&tmp, &bytes).and_then(|()| fs::rename(&tmp, file)) {
             Ok(()) => self.cache_saved.store(size, Ordering::Relaxed),
-            Err(e) => log::warn!("pipeline cache: cannot write {file}: {e}"),
+            Err(e) => anvil_platform::warn!("pipeline cache: cannot write ", file, ": ", e),
         }
     }
 }

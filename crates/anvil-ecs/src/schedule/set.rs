@@ -1,7 +1,5 @@
 use core::marker::PhantomData;
 
-pub use anvil_ecs_macros::{ScheduleLabel, SystemSet};
-
 use crate::{
     label::{self, ANONYMOUS, SYSTEM_TYPE},
     system::{FromInput, IsFunctionSystem, SystemParamFunction},
@@ -9,15 +7,13 @@ use crate::{
 
 /// A schedule's identity: values map to a `u32` id (see [`crate::label`]), which indexes
 /// [`Schedules`](crate::schedule::Schedules).
-#[diagnostic::on_unimplemented(
-    note = "consider annotating `{Self}` with `#[derive(ScheduleLabel)]`"
-)]
+#[diagnostic::on_unimplemented(note = "declare `{Self}` with `schedule_labels!`")]
 pub trait ScheduleLabel: 'static {
     fn schedule_id(&self) -> u32;
 }
 
 /// A group of systems to order or gate together; values map to a `u32` id (see [`crate::label`]).
-#[diagnostic::on_unimplemented(note = "consider annotating `{Self}` with `#[derive(SystemSet)]`")]
+#[diagnostic::on_unimplemented(note = "declare `{Self}` with `system_sets!`")]
 pub trait SystemSet: 'static {
     fn set_id(&self) -> u32;
 }

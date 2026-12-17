@@ -2,29 +2,26 @@
 //! and drawn by [`crate::ui_draw`] over the finished gamma frame. Every rect is
 //! precomputed by the game; this module only lays out, batches, stacks and clips quads.
 //!
-//! Components are named after a retained-mode UI's ([`Node`], [`ImageNode`], [`BackgroundColor`], [`GlobalZIndex`], [`ZIndex`],
-//! [`UiTransform`]; [`Visibility`] is the scene's); `layout` resolves them to screen rects ([`ComputedNode`]) with the
-//! engine's rules: absolute `Val::Px` children, `Val::Percent` against the parent, `Auto` sizes from the children's
-//! extent plus padding (labels sized by their text), right/bottom anchoring, one clip rect per `Overflow::Clip` ancestor,
-//! `UiTransform` (translation/scale/rotation) about the node's centre, `Display::None` and `Visibility::Hidden`
-//! hiding the subtree.
+//! Components ([`Node`], [`ImageNode`], [`BackgroundColor`], [`GlobalZIndex`], [`ZIndex`], [`UiTransform`];
+//! [`Visibility`] is the scene's) are resolved by `layout` to screen rects ([`ComputedNode`]): absolute `Val::Px`
+//! children, `Val::Percent` against the parent, `Auto` sizes from the children's extent plus padding (labels sized by
+//! their text), children placed in the padded content box, right/bottom anchoring, one clip rect per `Overflow::Clip`
+//! ancestor, `UiTransform` (translation/scale/rotation) about the node's centre, `Display::None` and
+//! `Visibility::Hidden` hiding the subtree.
 //!
-//! Blending is gamma-space (the engine's UNORM back buffer): vertex colours are sRGB, and every
-//! texture is the engine's UNORM texture, sampled raw, so the texel is the stored gamma byte —
-//! the engine's colour × texel product, no decode/re-encode anywhere. The frame's final
+//! Blending is gamma-space (see the crate doc): vertex colours are sRGB, textures sampled raw. The frame's final
 //! `ui_to_linear` ramp covers the UI too.
 //!
-//! Draw order: the tree in depth-first spawn order, roots sorted by (`GlobalZIndex`, local `ZIndex`,
-//! [`UiSeq`]) — the engine's window stack. "Spawn order" is the explicit [`UiSeq`] counter stamped
-//! at spawn, NOT the entity index: the entity free list is LIFO, so a rebuild reuses freed
-//! indices in reverse and index order flips. Nodes without a [`UiSeq`] sort before sequenced ones
-//! (key 0), tie-broken by entity index; `Entity`'s own `Ord` never orders UI (it compares the raw
-//! bits, whose index half is bit-inverted by `NonMaxU32`, so it runs newest-first). Batches break on
-//! texture, blend mode or scissor; each batch is one indexed quad range in the frame's vertex/index buffers.
+//! Draw order: the tree in depth-first spawn order, roots sorted by (`GlobalZIndex`, local `ZIndex`, [`UiSeq`]).
+//! Spawn order is the explicit [`UiSeq`] counter, not the entity index (the entity free list is LIFO, so a rebuild
+//! reuses freed indices in reverse). Nodes without a [`UiSeq`] sort before sequenced ones (key 0), tie-broken by
+//! entity index; `Entity`'s own `Ord` never orders UI (its index half is bit-inverted, so it runs newest-first).
+//! Batches break on texture, blend mode or scissor; each batch is one indexed quad range in the frame's vertex/index
+//! buffers.
 use crate::prelude::*;
 use anvil_scene::assets::AssetId;
 
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
+#[derive(Clone, Copy, PartialEq, Default)]
 pub enum Val {
     #[default]
     Auto,
@@ -42,21 +39,21 @@ impl Val {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Display {
     #[default]
     Flex,
     None,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Overflow {
     #[default]
     Visible,
     Clip,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
+#[derive(Clone, Copy, PartialEq, Default)]
 pub struct UiRect {
     pub left: Val,
     pub top: Val,
@@ -75,11 +72,10 @@ impl UiRect {
     }
 }
 
-/// A UI node: an absolute rect in physical px under its parent. `Auto` width/height size to the
-/// children's extent plus padding; `right`/`bottom` anchor to the parent's far edge when the
-/// matching size is `Auto` or the near edge is unset.
-#[derive(Component, Clone, Debug, PartialEq, Default)]
-#[require(Visibility)]
+/// A UI node: an absolute rect in physical px under its parent's content box (its rect minus `padding`).
+/// `Auto` width/height size to the children's extent plus padding; `right`/`bottom` anchor to the content
+/// box's far edge when the matching size is `Auto` or the near edge is unset.
+#[derive(Clone, PartialEq, Default)]
 pub struct Node {
     pub display: Display,
     pub overflow: Overflow,
@@ -92,15 +88,24 @@ pub struct Node {
     pub padding: UiRect,
     pub border: UiRect,
 }
+impl anvil_ecs::component::Component for Node {
+    fn register_required_components(
+        _requiree: anvil_ecs::component::ComponentId,
+        r: &mut anvil_ecs::component::RequiredComponentsRegistrator,
+    ) {
+        r.register_required::<Visibility>(<Visibility as ::core::default::Default>::default);
+    }
+}
 
 /// A textured quad: `image` sampled over `rect` (texels of the image, any size including 1x1; `None` = the whole
 /// texture), tinted `color` (sRGB).
-#[derive(Component, Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct ImageNode {
     pub image: Handle<Image>,
     pub color: Color,
     pub rect: Option<Rect>,
 }
+anvil_ecs::components!(ImageNode);
 
 impl Default for ImageNode {
     fn default() -> Self {
@@ -118,37 +123,39 @@ impl ImageNode {
     }
 }
 
-#[derive(Component, Clone, Copy, Debug, PartialEq, Default)]
+#[derive(Clone, Copy, PartialEq, Default)]
 pub struct BackgroundColor(pub Color);
+anvil_ecs::components!(BackgroundColor);
 
 /// A vertical two-colour gradient (sRGB), top to bottom.
-#[derive(Component, Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct BackgroundGradient {
     pub top: Color,
     pub bottom: Color,
 }
+anvil_ecs::components!(BackgroundGradient);
 
-#[derive(Component, Clone, Copy, Debug, PartialEq, Default)]
+#[derive(Clone, Copy, PartialEq, Default)]
 pub struct BorderColor(pub Color);
+anvil_ecs::components!(BorderColor);
 
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub struct GlobalZIndex(pub i32);
+anvil_ecs::components!(GlobalZIndex);
 
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub struct ZIndex(pub i32);
+anvil_ecs::components!(ZIndex);
 
-/// A node's spawn sequence, stamped from [`UiSeqCounter`] at spawn: the draw-order tie-break
-/// among siblings and roots. The entity index is NOT spawn order — the ECS's LIFO free list hands
-/// a rebuild the freed indices in reverse.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// A node's spawn sequence, stamped from [`UiSeqCounter`] at spawn: the draw-order tie-break among siblings and roots.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct UiSeq(pub u64);
+anvil_ecs::components!(UiSeq);
 
-/// The global UI spawn-sequence counter: one monotonically increasing number per spawned node
-/// ([`UiSeq`]). Global order is enough for the sibling tie-break: parents always spawn before
-/// their children and earlier siblings before later ones. Lives here, below the game's own UI layer, which
-/// depends on this crate; spawn helpers thread it through [`UiSeq`] stamping.
-#[derive(Resource, Default)]
+/// The global UI spawn-sequence counter: one increasing number per spawned node ([`UiSeq`]).
+#[derive(Default)]
 pub struct UiSeqCounter(pub u64);
+anvil_ecs::resources!(UiSeqCounter);
 
 impl UiSeqCounter {
     pub fn tick(&mut self) -> u64 {
@@ -159,12 +166,13 @@ impl UiSeqCounter {
 
 /// A 2D affine transform applied about the node's centre: pan (translation, px), zoom (scale) and
 /// rotation (radians, magnitude at most 8192) — a pannable view, a dial, markers.
-#[derive(Component, Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct UiTransform {
     pub translation: Vec2,
     pub scale: Vec2,
     pub rotation: f32,
 }
+anvil_ecs::components!(UiTransform);
 
 impl Default for UiTransform {
     fn default() -> Self {
@@ -236,7 +244,7 @@ impl Xf {
 
 /// The node's resolved screen quad (physical px), its clip rect and its draw key — written by
 /// `layout`, read by the pass and by consumers that place against a laid-out node (anchored labels).
-#[derive(Component, Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct ComputedNode {
     /// The node's axis-aligned bounds in screen px (after transforms); hit tests and sizing use it.
     pub rect: Rect,
@@ -249,6 +257,7 @@ pub struct ComputedNode {
     pub visible: bool,
     pub order: u32,
 }
+anvil_ecs::components!(ComputedNode);
 
 impl ComputedNode {
     pub fn size(&self) -> Vec2 {
@@ -270,11 +279,12 @@ impl Plugin for UiPlugin {
 
 /// The UI layout set: consumers that project world positions into nodes run before it; consumers that
 /// toggle roots run before [`UiSystems::Prepare`] (the collection boundary).
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub enum UiSystems {
     Layout,
     Prepare,
 }
+anvil_ecs::system_sets!(UiSystems { Layout, Prepare });
 
 /// Whether `r` saw a removal since it last looked, and marks them all seen.
 fn drain<T: Component>(r: &mut RemovedComponents<T>) -> bool {
@@ -403,7 +413,9 @@ fn resolve(
         return;
     };
     let shown = visible && node.display != Display::None && vis != Some(&Visibility::Hidden);
-    // Size: explicit, or the children's extent + padding (computed below for Auto).
+    // Size: explicit, or the children's extent + padding (computed below for Auto). Children lay out inside the
+    // content box (the rect minus padding): their left/top offset from its top-left, right/bottom anchor to its
+    // bottom-right, and percentages resolve against its size.
     let pad = |v: Val| v.resolve(parent.x).unwrap_or(0.0);
     let pad_y = |v: Val| v.resolve(parent.y).unwrap_or(0.0);
     let pl = pad(node.padding.left);
@@ -415,15 +427,18 @@ fn resolve(
     if (node.width == Val::Auto || node.height == Val::Auto)
         && let Some(kids) = children
     {
+        // An Auto box has no content size yet: the children's percentages resolve against the space it can
+        // take, the parent's minus this node's padding.
+        let avail = Vec2::new(parent.x - pl - pr, parent.y - pt - pb);
         for k in kids.iter() {
             if let Ok((kn, _, _, _, _, _, _, _)) = nodes.get(k) {
                 if kn.display == Display::None {
                     continue;
                 }
-                let kx = kn.left.resolve(parent.x).unwrap_or(0.0);
-                let ky = kn.top.resolve(parent.y).unwrap_or(0.0);
-                let kw = kn.width.resolve(parent.x).unwrap_or(0.0);
-                let kh = kn.height.resolve(parent.y).unwrap_or(0.0);
+                let kx = kn.left.resolve(avail.x).unwrap_or(0.0);
+                let ky = kn.top.resolve(avail.y).unwrap_or(0.0);
+                let kw = kn.width.resolve(avail.x).unwrap_or(0.0);
+                let kh = kn.height.resolve(avail.y).unwrap_or(0.0);
                 content.x = content.x.max(kx + kw);
                 content.y = content.y.max(ky + kh);
             }
@@ -446,9 +461,8 @@ fn resolve(
         origin.x + x + w,
         origin.y + y + h,
     );
-    // This node's transform (about its centre), composed with the inherited one. The LAYOUT rect
-    // stays untransformed — children anchor against it and hit tests read it, like a retained-mode UI's
-    // ComputedNode; only the drawn quad (corners) rotates.
+    // This node's transform (about its centre), composed with the inherited one. The layout rect stays
+    // untransformed (children anchor against it, hit tests read it); only the drawn corners rotate.
     let centre = rect.center();
     let mut corners = [
         rect.min,
@@ -495,20 +509,13 @@ fn resolve(
         }));
         scratch[start..].sort_unstable_by_key(|&(k, g, z, seq)| (g, z, seq, k.index().index()));
         let pass_xf = own.or(xf);
+        let inner_min = rect.min + Vec2::new(pl, pt);
+        let inner_size = (rect.size() - Vec2::new(pl + pr, pt + pb)).max(Vec2::ZERO);
         for i in start..scratch.len() {
             let k = scratch[i].0;
             resolve(
-                k,
-                rect.min,
-                rect.size(),
-                my_clip,
-                shown,
-                pass_xf,
-                nodes,
-                computed,
-                commands,
-                order,
-                scratch,
+                k, inner_min, inner_size, my_clip, shown, pass_xf, nodes, computed, commands,
+                order, scratch,
             );
         }
         scratch.truncate(start);
@@ -523,10 +530,9 @@ fn intersect(a: Rect, b: Rect) -> Rect {
 
 pub mod pass {
     use super::*;
-    use anvil_ecs::system::SystemParam;
 
     /// One extracted quad: screen corners, uv rect, sRGB colour, blend/gradient kind, scissor, draw order.
-    #[derive(Clone, Copy, Debug)]
+    #[derive(Clone, Copy)]
     pub struct UiQuad {
         /// Screen corners: top-left, top-right, bottom-right, bottom-left (rotated quads keep shape).
         pub corners: [Vec2; 4],
@@ -549,7 +555,7 @@ pub mod pass {
         pub mask_rect: Rect,
     }
 
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[derive(Clone, Copy, PartialEq, Eq)]
     pub enum QuadKind {
         Over,
         Additive,
@@ -562,7 +568,7 @@ pub mod pass {
 
     /// The collected quads, reused by [`UiCollector::collect`] while its inputs are unchanged. Feed one
     /// `ExtractedUi` from one collector.
-    #[derive(Resource, Default)]
+    #[derive(Default)]
     pub struct ExtractedUi {
         /// The quads in query order (not draw order; they are large, so they are never moved). Every quad
         /// has a non-empty scissor.
@@ -580,6 +586,7 @@ pub mod pass {
         keys: Vec<u64>,
         scratch: Vec<u64>,
     }
+    anvil_ecs::resources!(ExtractedUi);
 
     /// Sorts `keys` by their high 32 bits (the quad's draw order; the low half carries the quad index): an LSD
     /// radix sort of 11-bit digits with as many passes as the largest order needs, a comparison sort when there
@@ -629,11 +636,11 @@ pub mod pass {
         (x1 > x0 && y1 > y0).then(|| [x0, y0, x1 - x0, y1 - y0])
     }
 
+    anvil_ecs::system_param! {
     /// The one-world UI collector (the gfx layer's extract): reads the main world's UI entities
     /// directly after `super::layout` has resolved them. It runs every frame: each call consumes the
     /// change ticks and removal events of everything a quad is built from ([`ComputedNode`] and the visual
     /// components), so a frame in which none changed (and the sizes match) keeps the previous collection.
-    #[derive(SystemParam)]
     pub struct UiCollector<'w, 's> {
         nodes: Query<
             'w,
@@ -666,6 +673,7 @@ pub mod pass {
         removed_gradient: RemovedComponents<'w, 's, BackgroundGradient>,
         removed_border: RemovedComponents<'w, 's, BorderColor>,
         removed_material: RemovedComponents<'w, 's, UiMaterialQuad>,
+    }
     }
 
     impl UiCollector<'_, '_> {
@@ -866,7 +874,7 @@ pub mod pass {
 
     /// A quad drawn with an image (and optionally a mask) instead of a flat or gradient fill. `uv` is
     /// normalised, or in texels when either extent exceeds 1 (a 1x1 texel rect is ambiguous: use [`ImageNode`]).
-    #[derive(Component, Clone, Debug)]
+    #[derive(Clone)]
     pub struct UiMaterialQuad {
         pub image: Handle<Image>,
         pub color: Color,
@@ -875,4 +883,5 @@ pub mod pass {
         pub mask: Option<Handle<Image>>,
         pub mask_rect: Rect,
     }
+    anvil_ecs::components!(UiMaterialQuad);
 }

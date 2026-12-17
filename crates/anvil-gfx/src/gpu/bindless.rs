@@ -1,7 +1,7 @@
 //! The one global descriptor set every pipeline shares, and the one pipeline layout built on it.
 //!
 //! Set 0 holds every sampled texture view in three arrays plus a table of immutable samplers; a shader reaches a
-//! texture by the index [`super::TextureView::index`] stored in a push constant or a record, and a sampler by
+//! texture by the index [`super::TextureView`] stored in a push constant or a record, and a sampler by
 //! [`sampler_index`]. The layout has `UPDATE_AFTER_BIND_POOL` and every binding is `PARTIALLY_BOUND |
 //! UPDATE_AFTER_BIND | UPDATE_UNUSED_WHILE_PENDING`, so a view's descriptor is written once, when the view is
 //! created, and the set is never reallocated (a command buffer binds it once, again only after a pass of
@@ -20,7 +20,7 @@
 //! list when the graveyard destroys the view's texture, so a slot is never rewritten while a frame that may sample
 //! it is in flight.
 
-use alloc::vec::Vec;
+use anvil_platform::vec::Vec;
 use core::ptr::null;
 
 use anvil_platform::sync::Mutex;
@@ -273,11 +273,7 @@ impl Bindless {
         let slot = match s.free.pop() {
             Some(slot) => slot,
             None => {
-                assert!(
-                    s.next < s.cap,
-                    "bindless {} slots exhausted",
-                    ["2D", "2D-array", "cube"][binding as usize]
-                );
+                assert!(s.next < s.cap);
                 s.next += 1;
                 s.next - 1
             }

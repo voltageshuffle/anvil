@@ -7,8 +7,8 @@ use crate::{
     system::Command,
     world::{EntityWorldMut, World},
 };
+use anvil_platform::log::warn;
 use anvil_ptr::{OwningPtr, move_as_ptr};
-use log::warn;
 
 /// What a queued [`EntityCommand`] does when its entity no longer exists when the command applies.
 #[derive(Clone, Copy)]
@@ -22,8 +22,8 @@ pub enum Missing {
 #[inline(never)]
 fn report_missing(missing: Missing, error: EntityNotSpawnedError) {
     match missing {
-        Missing::Panic => panic!("Encountered an error in an entity command: {error}"),
-        Missing::Warn => warn!("Encountered an error in an entity command: {error}"),
+        Missing::Panic => panic!(),
+        Missing::Warn => warn!("Encountered an error in an entity command: ", error),
         Missing::Ignore => {}
     }
 }

@@ -1,9 +1,14 @@
 #![forbid(unsafe_code)]
 #![no_std]
+#![cfg_attr(
+    test,
+    no_main,
+    feature(custom_test_frameworks),
+    reexport_test_harness_main = "test_main"
+)]
+#![cfg_attr(test, test_runner(anvil_platform::test::runner))]
 
 //! The application layer: [`App`], plugins, the main schedule and the task-pool plugin.
-
-extern crate alloc;
 
 mod app;
 mod main_schedule;
@@ -29,3 +34,6 @@ pub mod prelude {
         },
     };
 }
+
+#[cfg(test)]
+anvil_platform::test_entry!();

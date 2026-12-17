@@ -6,7 +6,7 @@ use crate::{
     storage::Table,
     world::{World, unsafe_world_cell::UnsafeWorldCell},
 };
-use variadics_please::all_tuples;
+use anvil_base::all_tuples;
 
 /// Types that can be used as parameters in a [`Query`](crate::system::Query); implement either [`QueryData`](crate::query::QueryData)
 /// # Safety
@@ -14,8 +14,9 @@ use variadics_please::all_tuples;
 /// - `update_component_access` must add write access for each component mutably accessed by `fetch`, and read access
 ///   for each one read by `fetch` / `filter_fetch`, and panic if that conflicts with access already in the set
 ///   (including `fetch` mutably accessing the same component twice).
-/// - It may only add a `Without` / `With` filter for a component if `matches_component_set` is always `false` when the
-///   set contains / lacks that component.
+/// - Its filters must accept exactly the component sets `matches_component_set` accepts: `QueryState` matches
+///   archetypes on the filters alone. It may only add a `Without` / `With` filter for a component if
+///   `matches_component_set` is always `false` when the set contains / lacks that component.
 /// - For a disjunction (such as `Or`), `matches_component_set` must be the disjunction of the elements', and
 ///   `update_component_access` must replace the filters with a disjunction where each element is the conjunction of the
 ///   element's filter and the previous `access`.

@@ -12,9 +12,9 @@
 #![allow(non_snake_case, non_camel_case_types, clippy::upper_case_acronyms)]
 
 use super::{Fill, OUT_HZ, OutputDevice, Startup};
-use alloc::string::String;
-use alloc::vec::Vec;
+use anvil_platform::string::String;
 use anvil_platform::thread::{self, JoinHandle};
+use anvil_platform::vec::Vec;
 use core::ffi::c_void;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -137,7 +137,7 @@ struct WAVEFORMATEXTENSIBLE {
     sub_format: GUID,
 }
 
-#[link(name = "ole32")]
+#[link(name = "ole32", kind = "raw-dylib")]
 unsafe extern "system" {
     fn CoInitializeEx(reserved: *mut c_void, coinit: u32) -> HRESULT;
     fn CoUninitialize();
@@ -152,7 +152,7 @@ unsafe extern "system" {
     fn PropVariantClear(pv: *mut PROPVARIANT) -> HRESULT;
 }
 
-#[link(name = "kernel32")]
+#[link(name = "kernel32", kind = "raw-dylib")]
 unsafe extern "system" {
     fn CreateEventW(
         attributes: *mut c_void,
@@ -165,7 +165,7 @@ unsafe extern "system" {
     fn CloseHandle(handle: HANDLE) -> i32;
 }
 
-#[link(name = "avrt")]
+#[link(name = "avrt", kind = "raw-dylib")]
 unsafe extern "system" {
     fn AvSetMmThreadCharacteristicsW(task: *const u16, index: *mut u32) -> HANDLE;
     fn AvRevertMmThreadCharacteristics(handle: HANDLE) -> i32;

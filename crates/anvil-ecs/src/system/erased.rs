@@ -8,10 +8,10 @@
 
 use crate::{
     change_detection::CheckChangeTicks,
-    system::{System, SystemStateFlags},
+    system::{System, SystemAccess, SystemStateFlags},
     world::World,
 };
-use alloc::vec::Vec;
+use anvil_platform::vec::Vec;
 use anvil_utils::prelude::DebugName;
 use core::{
     any::TypeId,
@@ -155,7 +155,7 @@ impl<S: System> Shims<S> {
 
     unsafe fn init(p: *mut u8, world: &mut World) {
         // SAFETY: `p` points at a live `S`.
-        let _ = unsafe { &mut *p.cast::<S>() }.initialize(world);
+        discard_access(unsafe { &mut *p.cast::<S>() }.initialize(world));
     }
 
     unsafe fn apply(p: *mut u8, world: &mut World) {
@@ -178,6 +178,10 @@ impl<S: System> Shims<S> {
         unsafe { &*p.cast::<S>() }.flags()
     }
 }
+
+/// Drops a system's initial access (non-generic drop glue).
+#[inline(never)]
+fn discard_access(_: SystemAccess) {}
 
 unsafe fn run_system<S: System<In = (), Out = ()>>(p: *mut u8, world: &mut World) -> bool {
     // SAFETY: `p` points at a live `S`.

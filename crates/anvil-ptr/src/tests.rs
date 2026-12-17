@@ -13,46 +13,34 @@ impl Drop for Counted<'_> {
     }
 }
 
-#[test]
+#[test_case]
 fn pointers_drop_exactly_once_on_every_path_and_read_unaligned_data() {
     let drops = Cell::new(0u32);
 
     // SAFETY: the pointee is a `Counted` in every case below, and consumed once.
     OwningPtr::make(Counted(&drops), |p| unsafe { p.drop_as::<Counted>() });
-    assert_eq!(drops.get(), 1, "drop_as");
+    assert!(drops.get() == 1);
     let kept = OwningPtr::make(Counted(&drops), |p| unsafe { p.read::<Counted>() });
-    assert_eq!(
-        drops.get(),
-        1,
-        "read moves the value out, it must not drop it"
-    );
+    assert!(drops.get() == 1);
     drop(kept);
-    assert_eq!(drops.get(), 2);
+    assert!(drops.get() == 2);
 
     {
         let value = Counted(&drops);
         move_as_ptr!(value);
         let _ = &value;
-        assert_eq!(drops.get(), 2, "move_as_ptr must not drop the original");
+        assert!(drops.get() == 2);
     }
-    assert_eq!(
-        drops.get(),
-        3,
-        "a MovingPtr drops its value when it goes out of scope"
-    );
+    assert!(drops.get() == 3);
 
     let value = Counted(&drops);
     move_as_ptr!(value);
     let owned: OwningPtr<'_> = value.into();
     // SAFETY: the pointee is a `Counted`.
     let back = unsafe { owned.read::<Counted>() };
-    assert_eq!(
-        drops.get(),
-        3,
-        "MovingPtr -> OwningPtr must forget the MovingPtr, not drop through it"
-    );
+    assert!(drops.get() == 3);
     drop(back);
-    assert_eq!(drops.get(), 4);
+    assert!(drops.get() == 4);
 
     let second_drops = Cell::new(0u32);
     {
@@ -64,26 +52,14 @@ fn pointers_drop_exactly_once_on_every_path_and_read_unaligned_data() {
                 1: second,
             } = pair;
         });
-        assert_eq!(
-            (drops.get(), second_drops.get()),
-            (4, 0),
-            "deconstruction must not drop the tuple"
-        );
+        assert!((drops.get(), second_drops.get()) == (4, 0));
         drop(first);
-        assert_eq!(
-            (drops.get(), second_drops.get()),
-            (5, 0),
-            "each field drops on its own"
-        );
+        assert!((drops.get(), second_drops.get()) == (5, 0));
         // SAFETY: the pointee is a `Counted`.
         drop(unsafe { OwningPtr::from(second).read::<Counted>() });
-        assert_eq!((drops.get(), second_drops.get()), (5, 1));
+        assert!((drops.get(), second_drops.get()) == (5, 1));
     }
-    assert_eq!(
-        (drops.get(), second_drops.get()),
-        (5, 1),
-        "the deconstructed pointer dropped the tuple again"
-    );
+    assert!((drops.get(), second_drops.get()) == (5, 1));
 
     // Data that is not aligned for its type: 8-byte values at byte offset 1 of an 8-aligned buffer.
     #[repr(align(8))]
@@ -94,14 +70,14 @@ fn pointers_drop_exactly_once_on_every_path_and_read_unaligned_data() {
         let at = buf.0.as_mut_ptr().add(1);
         at.cast::<u64>().write_unaligned(0x0102_0304_0506_0708);
         let owning = OwningPtr::<Unaligned>::new(NonNull::new_unchecked(at));
-        assert_eq!(owning.read_unaligned::<u64>(), 0x0102_0304_0506_0708);
+        assert!((owning.read_unaligned::<u64>()) == 0x0102_0304_0506_0708);
 
         at.cast::<Counted>().write_unaligned(Counted(&drops));
         let moving =
             MovingPtr::<Counted, Unaligned>::new(NonNull::new_unchecked(at.cast::<Counted>()));
         drop(moving);
     }
-    assert_eq!(drops.get(), 6, "dropping an unaligned value");
+    assert!(drops.get() == 6);
 
     #[repr(C)]
     struct Mixed {
@@ -117,24 +93,16 @@ fn pointers_drop_exactly_once_on_every_path_and_read_unaligned_data() {
     // SAFETY: the offsets come from `offset_of!` and the types match the fields.
     unsafe {
         let base = Ptr::from(&mixed);
-        assert_eq!(
-            *base.byte_add(offset_of!(Mixed, b)).deref::<u32>(),
-            0xDEAD_BEEF
-        );
-        assert_eq!(*base.byte_add(offset_of!(Mixed, c)).deref::<u16>(), 7);
+        assert!((*base.byte_add(offset_of!(Mixed, b)).deref::<u32>()) == 0xDEAD_BEEF);
+        assert!((*base.byte_add(offset_of!(Mixed, c)).deref::<u16>()) == 7);
         *PtrMut::from(&mut mixed)
             .byte_add(offset_of!(Mixed, c))
             .deref_mut::<u16>() = 9;
     }
-    assert_eq!((mixed.a, mixed.c), (1, 9));
+    assert!((mixed.a, mixed.c) == (1, 9));
 
     let wide = [1u128, 2, 3];
     let thin = ThinSlicePtr::from(&wide[..]);
     // SAFETY: the indices are in bounds.
-    unsafe {
-        assert_eq!(
-            (*thin.get_unchecked(0), *thin.clone().get_unchecked(2)),
-            (1, 3)
-        )
-    };
+    unsafe { assert!((*thin.get_unchecked(0), *thin.clone().get_unchecked(2)) == (1, 3)) };
 }

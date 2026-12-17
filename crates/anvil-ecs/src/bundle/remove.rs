@@ -1,4 +1,4 @@
-use alloc::vec::Vec;
+use anvil_platform::vec::Vec;
 use anvil_ptr::ConstNonNull;
 use core::ptr::NonNull;
 

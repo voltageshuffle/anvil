@@ -1,5 +1,5 @@
 use crate::thread;
-use alloc::boxed::Box;
+use crate::vec::Vec;
 use core::cell::UnsafeCell;
 
 /// One slot per thread, each on its own cache line.
@@ -9,7 +9,7 @@ struct Slot<T>(UnsafeCell<Option<T>>);
 /// A value per thread, filled in parallel without locks and drained single-threaded afterwards. A thread's slot
 /// is its [`thread::index`], so the slot array holds [`thread::MAX_THREADS`] entries.
 pub struct PerThread<T: Send> {
-    slots: Box<[Slot<T>]>,
+    slots: Vec<Slot<T>>,
 }
 
 // SAFETY: a thread only touches the slot at its own unique index while `&self` is shared; `&mut self` methods

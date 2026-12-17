@@ -4,12 +4,13 @@
 //! Invariant: the build targets x86-64-v3 (SSE4.1, AVX2, FMA), which `.cargo/config.toml` sets, so the intrinsics
 //! are called without detection; another architecture does not compile. Layouts match the shader side: `Vec3` is
 //! 12 bytes, `Vec3A` / `Vec4` are 16 aligned (`Vec3A`'s fourth lane is padding and never compared), so
-//! [`bytemuck`] casts (feature `bytemuck`) upload them as they are.
+//! `anvil_base::pod` casts upload them as they are.
 //!
 //! Precision: every operation is IEEE `f32` arithmetic (`sqrt` is `sqrtss` / `sqrtps`, `mul_add` is fused).
 
+use anvil_platform::fmt;
+use anvil_platform::fmt::{Fmt, Join, Sink};
 use core::arch::x86_64::*;
-use core::fmt;
 use core::iter::Sum;
 use core::ops::{
     Add, AddAssign, Deref, DerefMut, Div, DivAssign, Index, Mul, MulAssign, Neg, Sub, SubAssign,
@@ -27,25 +28,7 @@ unsafe fn sum_splat(p: __m128) -> __m128 {
     }
 }
 
-const _: () = assert!(
-    cfg!(all(target_feature = "avx2", target_feature = "fma")),
-    "the engine's baseline is x86-64-v3 (AVX2 + FMA): build with -Ctarget-cpu=x86-64-v3"
-);
-
-/// `[a, b, c]` as glam prints it (the precision applies to every lane).
-fn fmt_lanes(f: &mut fmt::Formatter<'_>, lanes: &[f32]) -> fmt::Result {
-    f.write_str("[")?;
-    for (i, v) in lanes.iter().enumerate() {
-        if i > 0 {
-            f.write_str(", ")?;
-        }
-        match f.precision() {
-            Some(p) => write!(f, "{v:.p$}")?,
-            None => write!(f, "{v}")?,
-        }
-    }
-    f.write_str("]")
-}
+const _: () = assert!(cfg!(all(target_feature = "avx2", target_feature = "fma")));
 
 /// A constant `__m128` from its lanes.
 #[inline(always)]
@@ -269,9 +252,9 @@ macro_rules! scalar_vec {
         }
 
 
-        impl fmt::Display for $T {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                fmt_lanes(f, &[$(self.$f),+])
+        impl Fmt for $T {
+            fn fmt<S: Sink + ?Sized>(&self, out: &mut S) {
+                fmt!(out, '[', Join(&[$(self.$f),+], ", "), ']');
             }
         }
 
@@ -349,7 +332,7 @@ macro_rules! scalar_vec {
 }
 
 /// Two `f32`s.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 #[repr(C)]
 pub struct Vec2 {
     pub x: f32,
@@ -397,7 +380,7 @@ impl Vec2 {
 }
 
 /// Three packed `f32`s (12 bytes).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 #[repr(C)]
 pub struct Vec3 {
     pub x: f32,
@@ -554,8 +537,8 @@ macro_rules! simd_vec {
                 1.0 / self.length()
             }
 
-            /// Unit length; zero, infinite and NaN vectors give NaN lanes. (`rsqrtps` plus a Newton step measured
-            /// 15-20% slower than `sqrtps` + `divps` over a slice, so the exact form is the only one.)
+            /// Unit length; zero, infinite and NaN vectors give NaN lanes (`sqrtps` + `divps`; `rsqrtps` plus a Newton
+            /// step is slower over a slice).
             #[inline]
             pub fn normalize(self) -> Self {
                 // SAFETY: as above.
@@ -695,12 +678,7 @@ macro_rules! simd_vec {
             }
         }
 
-        #[cfg(feature = "bytemuck")]
-        // SAFETY: sixteen bytes of `f32`s, no padding, any bit pattern is a value.
-        unsafe impl bytemuck::Zeroable for $T {}
-        #[cfg(feature = "bytemuck")]
-        // SAFETY: as above.
-        unsafe impl bytemuck::Pod for $T {}
+        anvil_base::unsafe_pod!($T);
     };
     (@op $T:ident, $Op:ident, $op:ident, $OpA:ident, $opa:ident, $f:ident) => {
         impl $Op for $T {
@@ -852,16 +830,6 @@ impl Index<usize> for Vec3A {
     }
 }
 
-impl fmt::Debug for Vec3A {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("Vec3A")
-            .field(&self.x)
-            .field(&self.y)
-            .field(&self.z)
-            .finish()
-    }
-}
-
 /// Four `f32`s in an SSE register.
 #[derive(Clone, Copy)]
 #[repr(transparent)]
@@ -935,19 +903,8 @@ impl Index<usize> for Vec4 {
     }
 }
 
-impl fmt::Debug for Vec4 {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("Vec4")
-            .field(&self.x)
-            .field(&self.y)
-            .field(&self.z)
-            .field(&self.w)
-            .finish()
-    }
-}
-
 /// A 2×2 matrix by its columns.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 #[repr(C)]
 pub struct Mat2 {
     pub x_axis: Vec2,
@@ -973,16 +930,16 @@ impl Mul<Vec2> for Mat2 {
 }
 
 /// Two `f64`s: pointer positions in physical pixels.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 #[repr(C)]
 pub struct DVec2 {
     pub x: f64,
     pub y: f64,
 }
 
-impl fmt::Display for DVec2 {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "[{}, {}]", self.x, self.y)
+impl Fmt for DVec2 {
+    fn fmt<S: Sink + ?Sized>(&self, out: &mut S) {
+        fmt!(out, "[", self.x, ", ", self.y, "]")
     }
 }
 
@@ -1017,7 +974,7 @@ impl Div<f64> for DVec2 {
 /// Per-lane comparison results of [`Vec2`] / [`Vec3`] ([`Vec3::cmple`], ...).
 macro_rules! bool_vec {
     ($B:ident, { $($f:ident),+ }) => {
-        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        #[derive(Clone, Copy, Default, PartialEq, Eq)]
         pub struct $B {
             $(pub $f: bool),+
         }
@@ -1050,7 +1007,7 @@ bool_vec!(BVec3, { x, y, z });
 /// remainder truncate; `/ 0` panics as for the scalar), arrays.
 macro_rules! int_vec {
     ($T:ident, $S:ty, $n:literal, { $($f:ident),+ }) => {
-        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+        #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
         #[repr(C)]
         pub struct $T {
             $(pub $f: $S),+
@@ -1088,16 +1045,9 @@ macro_rules! int_vec {
 
 
 
-        impl fmt::Display for $T {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("[")?;
-                for (i, v) in self.to_array().iter().enumerate() {
-                    if i > 0 {
-                        f.write_str(", ")?;
-                    }
-                    write!(f, "{v}")?;
-                }
-                f.write_str("]")
+        impl Fmt for $T {
+            fn fmt<S: Sink + ?Sized>(&self, out: &mut S) {
+                fmt!(out, '[', Join(&self.to_array(), ", "), ']');
             }
         }
 
@@ -1176,17 +1126,5 @@ impl Vec3 {
     }
 }
 
-#[cfg(feature = "bytemuck")]
-mod pod {
-    use super::*;
-
-    macro_rules! pod {
-        ($($T:ty),+) => {$(
-            // SAFETY: `repr(C)` of equal-size plain numbers: no padding, any bit pattern is a value.
-            unsafe impl bytemuck::Zeroable for $T {}
-            // SAFETY: as above.
-            unsafe impl bytemuck::Pod for $T {}
-        )+};
-    }
-    pod!(Vec2, Vec3, Mat2, DVec2, UVec2, UVec3, UVec4, IVec2, IVec3);
-}
+// SAFETY: `repr(C)` of equal-size plain numbers: no padding, any bit pattern is a value.
+anvil_base::unsafe_pod!(Vec2, Vec3, Mat2, DVec2, UVec2, UVec3, UVec4, IVec2, IVec3);

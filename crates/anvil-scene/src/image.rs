@@ -7,14 +7,15 @@
 //! The sampler is linear-filtered with a repeat-or-clamp address mode and an anisotropy clamp
 //! ([`ImageSampler`]); nothing else about samplers is ever varied.
 
-use alloc::vec::Vec;
+use anvil_platform::slice::SliceExt;
+use anvil_platform::vec::Vec;
 
 use crate::math::UVec2;
 
 /// The texture formats the engine uses: the engine's raw UNORM / float data, DXT-compressed colour and the two
 /// depth formats (no sRGB split: textures are sampled raw). `Rg11b10Float` is a 4-byte unsigned float colour target
 /// with no alpha.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TextureFormat {
     R8Unorm,
     Rg8Unorm,
@@ -29,6 +30,9 @@ pub enum TextureFormat {
     Bc2RgbaUnorm,
     Bc3RgbaUnorm,
 }
+
+// A one-byte key: a `SmallMap<TextureFormat, _>` (the few formats a pass keeps pipelines for) compares them all at once.
+anvil_platform::small_key!(TextureFormat => u8);
 
 impl TextureFormat {
     pub const fn block_copy_size(self) -> u32 {
@@ -78,7 +82,7 @@ impl TextureFormat {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TextureUsages(u8);
 
 impl TextureUsages {
@@ -99,7 +103,7 @@ impl core::ops::BitOr for TextureUsages {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TextureViewDimension {
     D2,
     D2Array,
@@ -107,7 +111,7 @@ pub enum TextureViewDimension {
 }
 
 /// How an image is sampled: bilinear + trilinear, one address mode for both axes, an anisotropy clamp (1 = off).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ImageSampler {
     pub repeat: bool,
     pub anisotropy: u16,
@@ -130,7 +134,7 @@ impl Default for ImageSampler {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Image {
     pub data: Option<Vec<u8>>,
     pub width: u32,
@@ -178,7 +182,7 @@ impl Image {
         data: Vec<u8>,
     ) -> Self {
         let mut image = Self::base(width, height, layers, mip_levels, format);
-        assert_eq!(data.len(), image.byte_len(), "image data size");
+        assert!(data.len() == image.byte_len());
         image.data = Some(data);
         image
     }
@@ -186,13 +190,13 @@ impl Image {
     /// Every texel (block, for compressed formats) of every layer set to `texel` (one texel's or block's bytes in `format`); one level.
     pub fn fill(width: u32, height: u32, layers: u32, format: TextureFormat, texel: &[u8]) -> Self {
         let mut image = Self::base(width, height, layers, 1, format);
-        assert_eq!(texel.len(), texel_bytes(format), "image texel size");
+        assert!(texel.len() == texel_bytes(format));
         let blocks = image.byte_len() / texel.len();
         // Zero (the common clear) is a calloc: no pass over the bytes, and untouched pages stay unmapped.
         image.data = Some(if texel.iter().all(|&b| b == 0) {
-            alloc::vec![0; blocks * texel.len()]
+            anvil_platform::vec![0; blocks * texel.len()]
         } else if let &[byte] = texel {
-            alloc::vec![byte; blocks]
+            anvil_platform::vec![byte; blocks]
         } else {
             texel.repeat(blocks)
         });

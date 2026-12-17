@@ -1,17 +1,17 @@
-//! Files and directories on UTF-8 `&str` paths, straight over the OS calls (`open` / `pread` on Linux,
-//! `CreateFileW` / `ReadFile` on Windows). Reads are positioned (`read_at`), so a [`File`] is shared by `&`
-//! across threads with no cursor.
+//! Files and directories on UTF-8 `&str` paths, straight over the OS calls (`openat` / `pread64` / `getdents64`
+//! system calls on Linux, `CreateFileW` / `ReadFile` on Windows). Reads are positioned (`read_at`), so a [`File`]
+//! is shared by `&` across threads with no cursor.
 
-use alloc::string::String;
-use alloc::vec::Vec;
-use core::fmt;
+use crate::fmt::{Fmt, Sink};
+use crate::string::String;
+use crate::vec::Vec;
 
 /// An OS error code (`errno` / `GetLastError`) or one of the crate's own ([`Error::UNEXPECTED_EOF`],
 /// [`Error::INVALID_UTF8`]).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Error(i32);
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ErrorKind {
     NotFound,
     AlreadyExists,
@@ -29,23 +29,29 @@ impl Error {
         sys::kind(self.0)
     }
 
-    fn last() -> Error {
+    #[cfg(windows)]
+    pub(crate) fn last() -> Error {
         Error(sys::last_error())
+    }
+
+    /// An OS error code (`errno` / `GetLastError` value) returned by a call that reports it directly.
+    pub(crate) fn from_os(code: i32) -> Error {
+        Error(code)
     }
 }
 
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Fmt for Error {
+    fn fmt<S: Sink + ?Sized>(&self, out: &mut S) {
         match self.0 {
-            -1 => f.write_str("unexpected end of file"),
-            -2 => f.write_str("invalid UTF-8"),
-            -3 => f.write_str("write made no progress"),
-            c => write!(f, "os error {c}"),
+            -1 => out.put("unexpected end of file"),
+            -2 => out.put("invalid UTF-8"),
+            -3 => out.put("write made no progress"),
+            c => crate::fmt!(out, "os error ", c),
         }
     }
 }
 
-impl core::error::Error for Error {}
+impl crate::error::Cause for Error {}
 
 /// One directory entry (never `.` or `..`).
 pub struct DirEntry {
@@ -57,7 +63,7 @@ pub struct DirEntry {
     pub is_link: bool,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct Metadata {
     pub len: u64,
     pub is_dir: bool,
@@ -67,6 +73,12 @@ pub struct Metadata {
 
 pub struct File(sys::Raw);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Read,
+    Create,
+}
+
 // SAFETY: a file descriptor / handle; positioned reads on it are thread-safe.
 unsafe impl Send for File {}
 // SAFETY: as above.
@@ -74,12 +86,12 @@ unsafe impl Sync for File {}
 
 impl File {
     pub fn open(path: &str) -> Result<File> {
-        sys::open(path, false)
+        sys::open(path, Mode::Read)
     }
 
     /// Creates `path` for writing, truncating an existing file.
     pub fn create(path: &str) -> Result<File> {
-        sys::open(path, true)
+        sys::open(path, Mode::Create)
     }
 
     pub fn len(&self) -> Result<u64> {
@@ -110,7 +122,7 @@ impl File {
         Ok(())
     }
 
-    /// Appends all of `data` at the file's cursor.
+    /// Writes all of `data` at the file's cursor.
     pub fn write_all(&mut self, mut data: &[u8]) -> Result<()> {
         while !data.is_empty() {
             let n = sys::write(&self.0, data)?;
@@ -154,6 +166,13 @@ pub fn read_to_string(path: &str) -> Result<String> {
 
 pub fn write(path: &str, data: &[u8]) -> Result<()> {
     File::create(path)?.write_all(data)
+}
+
+/// Copies the contents of `from` to `to` (created or truncated); returns the bytes copied.
+pub fn copy(from: &str, to: &str) -> Result<u64> {
+    let data = read(from)?;
+    write(to, &data)?;
+    Ok(data.len() as u64)
 }
 
 /// Renames `from` to `to`, replacing an existing target.
@@ -216,81 +235,87 @@ pub fn is_dir(path: &str) -> bool {
     metadata(path).is_ok_and(|m| m.is_dir)
 }
 
+/// System calls (`sys::linux`); a failed call's `-errno` becomes the [`Error`] directly. Directories are read with
+/// `getdents64` into one buffer per directory, names straight from the kernel's records.
 #[cfg(target_os = "linux")]
 mod sys {
     use super::*;
+    use crate::sys::linux::*;
     use core::ffi::CStr;
+    use core::mem::MaybeUninit;
 
-    pub type Raw = libc::c_int;
+    pub type Raw = i32;
 
-    pub fn last_error() -> i32 {
-        // SAFETY: errno is thread-local and always readable.
-        unsafe { *libc::__errno_location() }
-    }
+    /// `getdents64` buffer per listed directory: a few hundred names per call.
+    const DENTS: usize = 32 * 1024;
 
     pub fn kind(code: i32) -> ErrorKind {
-        match code {
-            libc::ENOENT => ErrorKind::NotFound,
-            libc::EEXIST => ErrorKind::AlreadyExists,
+        match code as isize {
+            ENOENT => ErrorKind::NotFound,
+            EEXIST => ErrorKind::AlreadyExists,
             _ => ErrorKind::Other,
         }
     }
 
+    /// A system call result: the value, or the error its `-errno` names.
+    #[inline]
+    fn ret(r: isize) -> Result<usize> {
+        if r < 0 {
+            Err(Error(-r as i32))
+        } else {
+            Ok(r as usize)
+        }
+    }
+
     /// Runs `f` on `path` as a NUL-terminated string (a stack buffer unless the path is long).
-    pub fn with_cstr<R>(path: &str, f: impl FnOnce(*const libc::c_char) -> R) -> Result<R> {
+    pub fn with_cstr<R>(path: &str, f: impl FnOnce(*const u8) -> R) -> Result<R> {
         let b = path.as_bytes();
         if b.contains(&0) {
-            return Err(Error(libc::EINVAL));
+            return Err(Error(EINVAL as i32));
         }
         if b.len() < 512 {
-            let mut buf = core::mem::MaybeUninit::<[u8; 512]>::uninit();
+            let mut buf = MaybeUninit::<[u8; 512]>::uninit();
             let p = buf.as_mut_ptr().cast::<u8>();
             // SAFETY: `b.len() + 1 <= 512` bytes are written; `f` reads only up to the NUL.
             unsafe {
                 core::ptr::copy_nonoverlapping(b.as_ptr(), p, b.len());
                 p.add(b.len()).write(0);
             }
-            Ok(f(p.cast_const().cast()))
+            Ok(f(p.cast_const()))
         } else {
             let mut v = Vec::with_capacity(b.len() + 1);
             v.extend_from_slice(b);
             v.push(0);
-            Ok(f(v.as_ptr().cast()))
+            Ok(f(v.as_ptr()))
         }
     }
 
-    fn check(r: libc::c_int) -> Result<()> {
-        if r < 0 { Err(Error::last()) } else { Ok(()) }
+    /// `openat(dir, path, flags | O_CLOEXEC)`; `path` is NUL-terminated.
+    fn open_at(dir: usize, path: *const u8, flags: usize) -> Result<Raw> {
+        // SAFETY: NUL-terminated path; 0o666 is the mode of a created file.
+        ret(unsafe { syscall4(SYS_OPENAT, dir, path as usize, flags | O_CLOEXEC, 0o666) })
+            .map(|fd| fd as Raw)
     }
 
-    pub fn open(path: &str, write: bool) -> Result<File> {
-        let flags = if write {
-            libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC
-        } else {
-            libc::O_RDONLY
-        } | libc::O_CLOEXEC;
-        // SAFETY: NUL-terminated path.
-        let fd = with_cstr(path, |p| unsafe {
-            libc::open(p, flags, 0o666 as libc::c_uint)
-        })?;
-        if fd < 0 {
-            Err(Error::last())
-        } else {
-            Ok(File(fd))
-        }
+    pub fn open(path: &str, mode: Mode) -> Result<File> {
+        let flags = match mode {
+            Mode::Read => O_RDONLY,
+            Mode::Create => O_WRONLY | O_CREAT | O_TRUNC,
+        };
+        with_cstr(path, |p| open_at(AT_FDCWD, p, flags).map(File))?
     }
 
     pub fn close(fd: &Raw) {
         // SAFETY: a descriptor this crate opened, closed once.
-        unsafe { libc::close(*fd) };
+        unsafe { syscall1(SYS_CLOSE, *fd as usize) };
     }
 
     pub fn len(fd: &Raw) -> Result<u64> {
-        let mut st = core::mem::MaybeUninit::<libc::stat>::uninit();
+        let mut st = MaybeUninit::<Stat>::uninit();
         // SAFETY: valid out pointer.
-        check(unsafe { libc::fstat(*fd, st.as_mut_ptr()) })?;
-        // SAFETY: fstat succeeded.
-        Ok(unsafe { st.assume_init() }.st_size as u64)
+        ret(unsafe { syscall2(SYS_FSTAT, *fd as usize, st.as_mut_ptr() as usize) })?;
+        // SAFETY: fstat succeeded, so it filled `st`.
+        Ok(unsafe { st.assume_init() }.size as u64)
     }
 
     /// # Safety
@@ -298,13 +323,17 @@ mod sys {
     pub unsafe fn read_at(fd: &Raw, buf: *mut u8, len: usize, offset: u64) -> Result<usize> {
         loop {
             // SAFETY: by the contract above.
-            let n = unsafe { libc::pread(*fd, buf.cast(), len, offset as libc::off_t) };
-            if n >= 0 {
-                return Ok(n as usize);
-            }
-            let e = Error::last();
-            if e.0 != libc::EINTR {
-                return Err(e);
+            let n = unsafe {
+                syscall4(
+                    SYS_PREAD64,
+                    *fd as usize,
+                    buf as usize,
+                    len,
+                    offset as usize,
+                )
+            };
+            if n != -EINTR {
+                return ret(n);
             }
         }
     }
@@ -312,31 +341,38 @@ mod sys {
     pub fn write(fd: &Raw, data: &[u8]) -> Result<usize> {
         loop {
             // SAFETY: a slice is a valid readable region.
-            let n = unsafe { libc::write(*fd, data.as_ptr().cast(), data.len()) };
-            if n >= 0 {
-                return Ok(n as usize);
-            }
-            let e = Error::last();
-            if e.0 != libc::EINTR {
-                return Err(e);
+            let n =
+                unsafe { syscall3(SYS_WRITE, *fd as usize, data.as_ptr() as usize, data.len()) };
+            if n != -EINTR {
+                return ret(n);
             }
         }
     }
 
     pub fn rename(from: &str, to: &str) -> Result<()> {
-        check(with_cstr(from, |f| {
-            with_cstr(to, |t| unsafe { libc::rename(f, t) })
-        })??)
+        // SAFETY: NUL-terminated paths.
+        let r = with_cstr(from, |f| {
+            with_cstr(to, |t| unsafe {
+                syscall2(SYS_RENAME, f as usize, t as usize)
+            })
+        })??;
+        ret(r).map(drop)
     }
 
     pub fn create_dir(path: &str) -> Result<()> {
         // SAFETY: NUL-terminated path.
-        check(with_cstr(path, |p| unsafe { libc::mkdir(p, 0o777) })?)
+        ret(with_cstr(path, |p| unsafe {
+            syscall2(SYS_MKDIR, p as usize, 0o777)
+        })?)
+        .map(drop)
     }
 
     pub fn remove_file(path: &str) -> Result<()> {
         // SAFETY: NUL-terminated path.
-        check(with_cstr(path, |p| unsafe { libc::unlink(p) })?)
+        ret(with_cstr(path, |p| unsafe {
+            syscall1(SYS_UNLINK, p as usize)
+        })?)
+        .map(drop)
     }
 
     pub fn remove_dir_all(path: &str) -> Result<()> {
@@ -347,160 +383,140 @@ mod sys {
             None => (".", path),
         };
         if matches!(name, "" | "." | "..") {
-            return Err(Error(libc::EINVAL));
+            return Err(Error(EINVAL as i32));
         }
         with_cstr(name, |name| {
             let parent = with_cstr(parent, |p| {
-                // SAFETY: NUL-terminated path.
-                let fd =
-                    unsafe { libc::open(p, libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) };
-                if fd < 0 {
-                    Err(Error::last())
-                } else {
-                    Ok(File(fd))
-                }
+                open_at(AT_FDCWD, p, O_RDONLY | O_DIRECTORY).map(File)
             })??;
-            // SAFETY: `with_cstr` keeps the name alive and NUL-terminated.
-            remove_tree_at(parent.0, unsafe { CStr::from_ptr(name) }, true)
+            remove_tree_at(parent.0, name, true)
         })?
     }
 
-    fn remove_tree_at(parent: Raw, name: &CStr, root: bool) -> Result<()> {
-        let flags = match mode_at(parent, name, libc::AT_SYMLINK_NOFOLLOW)? {
-            libc::S_IFDIR => {
-                // SAFETY: parent is live; name is NUL-terminated. Do not follow a replacement link.
-                let fd = unsafe {
-                    libc::openat(
-                        parent,
-                        name.as_ptr(),
-                        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                    )
-                };
-                if fd < 0 {
-                    return Err(Error::last());
-                }
-                // SAFETY: fd is an open directory; ownership transfers only on success.
-                let dir = unsafe { libc::fdopendir(fd) };
-                if dir.is_null() {
-                    let err = Error::last();
-                    close(&fd);
-                    return Err(err);
-                }
-                clear_dir(&Dir(dir))?;
-                libc::AT_REMOVEDIR
+    /// Removes `name` (NUL-terminated) under the open directory `parent`; a directory is emptied first through
+    /// its own descriptor, never following a link inside the tree.
+    fn remove_tree_at(parent: Raw, name: *const u8, root: bool) -> Result<()> {
+        let flags = match mode_at(parent, name, AT_SYMLINK_NOFOLLOW)? {
+            S_IFDIR => {
+                // Do not follow a link that replaced the directory since the stat.
+                let dir = File(open_at(
+                    parent as usize,
+                    name,
+                    O_RDONLY | O_DIRECTORY | O_NOFOLLOW,
+                )?);
+                // A heap buffer per level: the recursion stays off the stack.
+                let mut buf = Vec::<MaybeUninit<u8>>::with_capacity(DENTS);
+                // SAFETY: `MaybeUninit` needs no initialisation.
+                unsafe { buf.set_len(DENTS) };
+                for_each_entry(dir.0, &mut buf, |name, _| {
+                    remove_tree_at(dir.0, name, false)
+                })?;
+                AT_REMOVEDIR
             }
-            libc::S_IFLNK => 0,
-            _ if root => return Err(Error(libc::ENOTDIR)),
+            S_IFLNK => 0,
+            _ if root => return Err(Error(ENOTDIR as i32)),
             _ => 0,
         };
         // SAFETY: parent remains open and name is NUL-terminated.
-        check(unsafe { libc::unlinkat(parent, name.as_ptr(), flags) })
+        ret(unsafe { syscall3(SYS_UNLINKAT, parent as usize, name as usize, flags) }).map(drop)
     }
 
-    fn clear_dir(dir: &Dir) -> Result<()> {
-        // SAFETY: the guard keeps the directory open.
-        let parent = unsafe { libc::dirfd(dir.0) };
+    /// Calls `f(name, d_type)` for every entry of the open directory `fd` but `.` and `..`, reading the kernel's
+    /// `linux_dirent64` records (`d_ino` u64, `d_off` i64, `d_reclen` u16, `d_type` u8, NUL-terminated
+    /// `d_name`) into `buf`. `name` lives until `f` returns.
+    fn for_each_entry(
+        fd: Raw,
+        buf: &mut [MaybeUninit<u8>],
+        mut f: impl FnMut(*const u8, u8) -> Result<()>,
+    ) -> Result<()> {
         loop {
-            let ent = next_entry(dir)?;
-            if ent.is_null() {
+            // SAFETY: the buffer is writable for its length.
+            let n = ret(unsafe {
+                syscall3(
+                    SYS_GETDENTS64,
+                    fd as usize,
+                    buf.as_mut_ptr() as usize,
+                    buf.len(),
+                )
+            })?;
+            if n == 0 {
                 return Ok(());
             }
-            // SAFETY: recursion uses a separate directory stream and does not invalidate this name.
-            let name = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) };
-            if !matches!(name.to_bytes(), b"." | b"..") {
-                remove_tree_at(parent, name, false)?;
+            let base = buf.as_ptr().cast::<u8>();
+            let mut off = 0;
+            while off < n {
+                // SAFETY: the kernel wrote `n` bytes of whole records; each name is NUL-terminated inside its record.
+                unsafe {
+                    let e = base.add(off);
+                    off += e.add(16).cast::<u16>().read_unaligned() as usize;
+                    let name = e.add(19);
+                    let dot = *name == b'.'
+                        && (*name.add(1) == 0 || (*name.add(1) == b'.' && *name.add(2) == 0));
+                    if !dot {
+                        f(name, *e.add(18))?;
+                    }
+                }
             }
         }
     }
 
-    fn stat_of(p: *const libc::c_char) -> Result<libc::stat> {
-        let mut st = core::mem::MaybeUninit::<libc::stat>::uninit();
+    /// `newfstatat(dir, path, flags)`; `path` is NUL-terminated.
+    fn stat_at(dir: usize, path: *const u8, flags: usize) -> Result<Stat> {
+        let mut st = MaybeUninit::<Stat>::uninit();
         // SAFETY: NUL-terminated path, valid out pointer.
-        check(unsafe { libc::stat(p, st.as_mut_ptr()) })?;
-        // SAFETY: stat succeeded.
+        ret(unsafe {
+            syscall4(
+                SYS_NEWFSTATAT,
+                dir,
+                path as usize,
+                st.as_mut_ptr() as usize,
+                flags,
+            )
+        })?;
+        // SAFETY: the call succeeded, so it filled `st`.
         Ok(unsafe { st.assume_init() })
     }
 
+    fn mode_at(parent: Raw, name: *const u8, flags: usize) -> Result<u32> {
+        stat_at(parent as usize, name, flags).map(|st| st.mode & S_IFMT)
+    }
+
     pub fn metadata(path: &str) -> Result<Metadata> {
-        let st = with_cstr(path, stat_of)??;
-        let modified = (st.st_mtime.max(0) as u64) * 1_000_000_000 + st.st_mtime_nsec as u64;
+        let st = with_cstr(path, |p| stat_at(AT_FDCWD, p, 0))??;
+        let modified = (st.mtime.max(0) as u64) * 1_000_000_000 + st.mtime_nsec as u64;
         Ok(Metadata {
-            len: st.st_size as u64,
-            is_dir: st.st_mode & libc::S_IFMT == libc::S_IFDIR,
+            len: st.size as u64,
+            is_dir: st.mode & S_IFMT == S_IFDIR,
             modified,
         })
     }
 
-    struct Dir(*mut libc::DIR);
-
-    impl Drop for Dir {
-        fn drop(&mut self) {
-            // SAFETY: this guard owns the open directory.
-            unsafe { libc::closedir(self.0) };
-        }
-    }
-
-    fn next_entry(dir: &Dir) -> Result<*mut libc::dirent> {
-        // SAFETY: the directory is open and errno is thread-local.
-        unsafe {
-            let errno = libc::__errno_location();
-            *errno = 0;
-            let ent = libc::readdir(dir.0);
-            if ent.is_null() && *errno != 0 {
-                Err(Error(*errno))
-            } else {
-                Ok(ent)
-            }
-        }
-    }
-
-    fn mode_at(parent: Raw, name: &CStr, flags: libc::c_int) -> Result<libc::mode_t> {
-        let mut st = core::mem::MaybeUninit::<libc::stat>::uninit();
-        // SAFETY: the name is NUL-terminated and the output slot is writable.
-        check(unsafe { libc::fstatat(parent, name.as_ptr(), st.as_mut_ptr(), flags) })?;
-        // SAFETY: fstatat succeeded.
-        Ok(unsafe { st.assume_init() }.st_mode & libc::S_IFMT)
-    }
-
     pub fn read_dir(path: &str) -> Result<Vec<DirEntry>> {
-        let dir = with_cstr(path, |p| {
-            // SAFETY: NUL-terminated path.
-            let dir = unsafe { libc::opendir(p) };
-            if dir.is_null() {
-                Err(Error::last())
-            } else {
-                Ok(Dir(dir))
-            }
-        })??;
-        // SAFETY: the guard keeps the directory open.
-        let fd = unsafe { libc::dirfd(dir.0) };
+        let dir = File(with_cstr(path, |p| {
+            open_at(AT_FDCWD, p, O_RDONLY | O_DIRECTORY)
+        })??);
+        let mut buf = [MaybeUninit::<u8>::uninit(); DENTS];
         let mut out = Vec::new();
-        loop {
-            let ent = next_entry(&dir)?;
-            if ent.is_null() {
-                break;
-            }
-            // SAFETY: the entry and its NUL-terminated name live until the next readdir.
-            let (name, ty) = unsafe { (CStr::from_ptr((*ent).d_name.as_ptr()), (*ent).d_type) };
-            if matches!(name.to_bytes(), b"." | b"..") {
-                continue;
-            }
+        for_each_entry(dir.0, &mut buf, |name, ty| {
             let (is_link, is_dir) = match ty {
-                libc::DT_DIR => (false, true),
-                libc::DT_LNK => (true, mode_at(fd, name, 0) == Ok(libc::S_IFDIR)),
-                libc::DT_UNKNOWN => match mode_at(fd, name, libc::AT_SYMLINK_NOFOLLOW) {
-                    Ok(libc::S_IFLNK) => (true, mode_at(fd, name, 0) == Ok(libc::S_IFDIR)),
-                    Ok(libc::S_IFDIR) => (false, true),
+                DT_DIR => (false, true),
+                DT_LNK => (true, mode_at(dir.0, name, 0) == Ok(S_IFDIR)),
+                DT_UNKNOWN => match mode_at(dir.0, name, AT_SYMLINK_NOFOLLOW) {
+                    Ok(S_IFLNK) => (true, mode_at(dir.0, name, 0) == Ok(S_IFDIR)),
+                    Ok(S_IFDIR) => (false, true),
                     _ => (false, false),
                 },
                 _ => (false, false),
             };
+            // SAFETY: `name` is NUL-terminated and alive for this call.
+            let name = unsafe { CStr::from_ptr(name.cast()) };
             out.push(DirEntry {
-                name: name.to_string_lossy().into_owned(),
+                name: String::from_utf8_lossy(name.to_bytes()).into_owned(),
                 is_dir,
                 is_link,
             });
-        }
+            Ok(())
+        })?;
         Ok(out)
     }
 }
@@ -559,11 +575,10 @@ mod sys {
         if ok == 0 { Err(Error::last()) } else { Ok(()) }
     }
 
-    pub fn open(path: &str, write: bool) -> Result<File> {
-        let (access, disp) = if write {
-            (GENERIC_WRITE, CREATE_ALWAYS)
-        } else {
-            (GENERIC_READ, OPEN_EXISTING)
+    pub fn open(path: &str, mode: Mode) -> Result<File> {
+        let (access, disp) = match mode {
+            Mode::Read => (GENERIC_READ, OPEN_EXISTING),
+            Mode::Create => (GENERIC_WRITE, CREATE_ALWAYS),
         };
         with_wide(path, "", |p| {
             // SAFETY: NUL-terminated path.

@@ -2,7 +2,7 @@
 //! custom cursors. The Linux backends are the cargo features `wayland` and `x11`; without either, only the
 //! types build (no [`Platform`]), which is what headless crates get.
 //!
-//! `no_std` + alloc. Every system library is opened at runtime through `anvil_platform::dylib`, so nothing links
+//! `no_std`. Every system library is opened at runtime through `anvil_platform::dylib`, so nothing links
 //! at build time and a missing optional library degrades a feature instead of failing the start:
 //! `libwayland-client`, `libxcb` (+ `-randr`, `-xinput`, `-render`, `-xkb`), `libxkbcommon` (+ `-x11`).
 //! Win32 uses hand-written declarations (`user32`, `kernel32`, `gdi32`).
@@ -19,10 +19,16 @@
 //! - no client-side decorations: Wayland never draws a title bar or asks for server-side ones;
 //! - Wayland pointer warping is unsupported ([`Platform::set_cursor_position`] returns an error).
 #![no_std]
-extern crate alloc;
+#![cfg_attr(
+    test,
+    no_main,
+    feature(custom_test_frameworks),
+    reexport_test_harness_main = "test_main"
+)]
+#![cfg_attr(test, test_runner(anvil_platform::test::runner))]
 
-use alloc::string::String;
-use alloc::vec::Vec;
+use anvil_platform::string::String;
+use anvil_platform::vec::Vec;
 use core::ffi::CStr;
 #[cfg(any(windows, feature = "wayland", feature = "x11"))]
 use core::ffi::c_void;
@@ -53,7 +59,7 @@ pub struct Config {
     pub cursor_visible: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Windowed,
     Borderless,
@@ -82,14 +88,14 @@ pub enum RawWindow {
 
 /// One modifier: `held` is the effective state, `left` / `right` are known only where the platform says which
 /// side is down (Win32 key events); elsewhere they stay false.
-#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct ModState {
     pub held: bool,
     pub left: bool,
     pub right: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum NamedKey {
     Space,
     Enter,
@@ -104,7 +110,7 @@ pub enum NamedKey {
 }
 
 /// UTF-8 text of one key press, without allocation.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct TextBuf {
     bytes: [u8; 16],
     len: u8,
@@ -140,7 +146,7 @@ impl TextBuf {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Logical {
     /// Printable text (already shift / layout applied).
     Text(TextBuf),
@@ -148,7 +154,7 @@ pub enum Logical {
     None,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Button {
     Left,
     Right,
@@ -159,7 +165,7 @@ pub enum Button {
     Other(u16),
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum Event {
     CloseRequested,
     /// The client area changed; physical pixels.
@@ -208,7 +214,7 @@ pub enum Event {
     ModalTick,
 }
 
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq)]
 pub struct MonitorInfo {
     pub size: (u32, u32),
     pub position: (i32, i32),
@@ -217,10 +223,9 @@ pub struct MonitorInfo {
     pub modes: Vec<(u32, u32, u32)>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct CursorId(pub u32);
 
-#[derive(Debug)]
 pub enum Error {
     NoDisplay,
     Library(&'static CStr),
@@ -228,15 +233,15 @@ pub enum Error {
     Os(i32),
 }
 
-impl core::fmt::Display for Error {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Error::NoDisplay => f.write_str("no display server (set WAYLAND_DISPLAY or DISPLAY)"),
+impl anvil_platform::fmt::Fmt for Error {
+    fn fmt<S: anvil_platform::fmt::Sink + ?Sized>(&self, out: &mut S) {
+        match *self {
+            Error::NoDisplay => out.put("no display server (set WAYLAND_DISPLAY or DISPLAY)"),
             Error::Library(name) => {
-                write!(f, "missing system library {}", name.to_str().unwrap_or("?"))
+                anvil_platform::fmt!(out, "missing system library ", name.to_str().unwrap_or("?"))
             }
-            Error::Protocol(what) => write!(f, "window system error: {what}"),
-            Error::Os(code) => write!(f, "OS error {code}"),
+            Error::Protocol(what) => anvil_platform::fmt!(out, "window system error: ", what),
+            Error::Os(code) => anvil_platform::fmt!(out, "OS error ", code),
         }
     }
 }
@@ -372,3 +377,6 @@ impl Platform {
         dispatch!(mut self, w => w.set_cursor(cursor))
     }
 }
+
+#[cfg(test)]
+anvil_platform::test_entry!();

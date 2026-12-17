@@ -21,11 +21,12 @@ mod protocols;
 
 use crate::xkb::{Keymap, State as XkbState, Xkb};
 use crate::{Config, CursorId, Error, Event, Logical, Mode, MonitorInfo, RawWindow};
-use alloc::boxed::Box;
-use alloc::ffi::CString;
-use alloc::vec::Vec;
+use anvil_platform::boxed::Box;
 use anvil_platform::dylib::Library;
+use anvil_platform::os::linux;
+use anvil_platform::string::CString;
 use anvil_platform::time::Instant;
+use anvil_platform::vec::Vec;
 use core::ffi::{c_int, c_void};
 use core::ptr::{NonNull, null, null_mut};
 use core::time::Duration;
@@ -339,29 +340,14 @@ impl Inner {
         if size == 0 || self.shm.is_null() {
             return None;
         }
-        // SAFETY: plain libc calls; the mapping is `size` bytes of the memfd, unmapped before returning.
+        let fd = linux::memfd(c"anvil-window", size)?;
+        // SAFETY: the mapping is `size` bytes of the memfd, unmapped before returning.
         unsafe {
-            let fd = libc::memfd_create(c"anvil-window".as_ptr(), libc::MFD_CLOEXEC);
-            if fd < 0 {
+            let Some(map) = linux::map_shared(fd, size) else {
+                linux::close(fd);
                 return None;
-            }
-            if libc::ftruncate(fd, size as libc::off_t) != 0 {
-                libc::close(fd);
-                return None;
-            }
-            let map = libc::mmap(
-                null_mut(),
-                size,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_SHARED,
-                fd,
-                0,
-            );
-            if map == libc::MAP_FAILED {
-                libc::close(fd);
-                return None;
-            }
-            fill(core::slice::from_raw_parts_mut(map.cast::<u8>(), size));
+            };
+            fill(core::slice::from_raw_parts_mut(map, size));
             let f = self.fns;
             let pool = create!(
                 f,
@@ -393,8 +379,8 @@ impl Inner {
                 f.destroy(pool, 1);
                 b
             };
-            libc::munmap(map, size);
-            libc::close(fd);
+            linux::unmap(map, size);
+            linux::close(fd);
             (!buffer.is_null()).then_some(buffer)
         }
     }
@@ -786,7 +772,7 @@ impl Window {
         let i = unsafe { &*self.p };
         match (NonNull::new(i.display), NonNull::new(i.surface)) {
             (Some(display), Some(surface)) => RawWindow::Wayland { display, surface },
-            _ => unreachable!("a window exists only after its surface was created"),
+            _ => unreachable!(),
         }
     }
 
@@ -941,8 +927,8 @@ unsafe fn wait(p: *mut Inner, timeout: Option<Duration>) {
     }
     // SAFETY: the live display.
     let flushed = unsafe { (f.flush)(d) };
-    // SAFETY: errno of the call above.
-    let would_block = flushed < 0 && unsafe { *libc::__errno_location() } == libc::EAGAIN;
+    // The error the call above left in libwayland's (glibc's) errno.
+    let would_block = flushed < 0 && linux::c_errno() == linux::EAGAIN;
     if flushed < 0 && !would_block {
         // SAFETY: a read was prepared; per the contract for `dead`.
         unsafe {
@@ -962,19 +948,11 @@ unsafe fn wait(p: *mut Inner, timeout: Option<Duration>) {
         }
         (false, None) => timeout,
     };
-    let ms: c_int = match limit {
-        None => -1,
-        Some(t) => t.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as c_int,
-    };
-    let mut pfd = libc::pollfd {
-        // SAFETY: the live display.
-        fd: unsafe { (f.get_fd)(d) },
-        events: libc::POLLIN | if would_block { libc::POLLOUT } else { 0 },
-        revents: 0,
-    };
-    // SAFETY: one valid pollfd. A signal makes this return -1 (EINTR): the wait just ends early.
-    let ready = unsafe { libc::poll(&mut pfd, 1, ms) };
-    if ready > 0 && pfd.revents & libc::POLLIN != 0 {
+    // A signal ends the wait early (no events).
+    let events = linux::POLLIN | if would_block { linux::POLLOUT } else { 0 };
+    // SAFETY: the live display.
+    let ready = linux::poll_one(unsafe { (f.get_fd)(d) }, events, limit);
+    if ready & linux::POLLIN != 0 {
         // SAFETY: a prepared read on the live display.
         if unsafe { (f.read_events)(d) } < 0 {
             // SAFETY: per the contract.
@@ -983,7 +961,7 @@ unsafe fn wait(p: *mut Inner, timeout: Option<Duration>) {
     } else {
         // SAFETY: a prepared read on the live display.
         unsafe { (f.cancel_read)(d) };
-        if ready > 0 && pfd.revents & (libc::POLLERR | libc::POLLHUP) != 0 {
+        if ready & (linux::POLLERR | linux::POLLHUP) != 0 {
             // SAFETY: per the contract.
             unsafe { (*p).dead = true };
         }

@@ -6,19 +6,21 @@
 //! (labels kept per slot alike) at the start of a frame, never stalling it. A mark belongs to the frame's primary
 //! encoder or a pass on it, never to a pass recorded into a [`gpu::Secondary`] (its timestamps would not be written).
 
-use alloc::string::String;
-use alloc::vec::Vec;
-use core::fmt::Write as _;
+use anvil_platform::collections::ArrayVec;
+use anvil_platform::fmt;
+use anvil_platform::fmt::Fixed;
+use anvil_platform::string::String;
+use anvil_platform::vec::Vec;
 
+use anvil_platform::log::{info, warn};
 use anvil_platform::time::Instant;
-use log::{info, warn};
 
 use super::gpu;
 
 const SLOTS: usize = 64;
 
 pub struct GpuTimes {
-    labels: [Vec<&'static str>; gpu::FRAMES],
+    labels: [ArrayVec<&'static str, SLOTS>; gpu::FRAMES],
     slot: usize,
     period_ns: f32,
     sums: Vec<(&'static str, f64)>,
@@ -37,7 +39,7 @@ impl GpuTimes {
         }
         surface.set_timestamps(true);
         Some(Self {
-            labels: core::array::from_fn(|_| Vec::new()),
+            labels: core::array::from_fn(|_| ArrayVec::new()),
             slot: 0,
             period_ns: gfx.timestamp_period(),
             sums: Vec::new(),
@@ -47,39 +49,38 @@ impl GpuTimes {
         })
     }
 
-    fn add(&mut self, label: &'static str, ms: f64) {
-        match self.sums.iter_mut().find(|(l, _)| *l == label) {
+    fn add(sums: &mut Vec<(&'static str, f64)>, label: &'static str, ms: f64) {
+        match sums.iter_mut().find(|(l, _)| *l == label) {
             Some((_, sum)) => *sum += ms,
-            None => self.sums.push((label, ms)),
+            None => sums.push((label, ms)),
         }
     }
 
     pub fn collect(&mut self, frame: &gpu::Frame) {
         let ticks = frame.timestamps();
         self.last_total_ms = None;
-        let labels = core::mem::take(&mut self.labels[frame.slot]);
+        let labels = &self.labels[frame.slot];
         let n = ticks.len().min(labels.len());
         if n >= 2 {
             let period = f64::from(self.period_ns);
             let ms_of = |a: u64, b: u64| b.saturating_sub(a) as f64 * period * 1e-6;
             for i in 1..n {
-                self.add(labels[i], ms_of(ticks[i - 1], ticks[i]));
+                Self::add(&mut self.sums, labels[i], ms_of(ticks[i - 1], ticks[i]));
             }
             let total = ms_of(ticks[0], ticks[n - 1]);
-            self.add("TOTAL", total);
+            Self::add(&mut self.sums, "TOTAL", total);
             self.last_total_ms = Some(total as f32);
             self.frames += 1;
         }
-        self.labels[frame.slot] = labels;
         if self.since.elapsed().as_secs_f32() >= 1.0 && self.frames > 0 {
             let n = f64::from(self.frames);
             let mut line = String::new();
             for (label, sum) in &self.sums {
                 if sum / n >= 0.005 {
-                    let _ = write!(line, " {label} {:.2}", sum / n);
+                    fmt!(line, " ", label, " ", Fixed(sum / n, 2));
                 }
             }
-            info!("gpu ms/frame over {} frames:{line}", self.frames);
+            info!("gpu ms/frame over ", self.frames, " frames:", line);
             self.sums.clear();
             self.frames = 0;
             self.since = Instant::now();

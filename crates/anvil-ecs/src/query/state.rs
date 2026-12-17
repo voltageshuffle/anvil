@@ -1,7 +1,6 @@
 use crate::{
     archetype::{Archetype, ArchetypeGeneration, ArchetypeId},
     change_detection::Tick,
-    component::ComponentId,
     entity::Entity,
     prelude::FromWorld,
     query::{FilteredAccess, FilteredAccessSet, QueryIter},
@@ -10,10 +9,9 @@ use crate::{
     world::{DeferredWorld, World, WorldId, unsafe_world_cell::UnsafeWorldCell},
 };
 
-use alloc::{format, vec::Vec};
-use anvil_utils::prelude::DebugName;
+use crate::bitset::BitSet;
+use anvil_platform::vec::Vec;
 use core::ptr;
-use fixedbitset::FixedBitSet;
 
 use super::{QueryData, QueryEntityError, QueryFilter, ROQueryItem};
 
@@ -36,15 +34,130 @@ pub(super) union StorageId {
 // Do not add any new fields that use the `D` or `F` generic parameters as this may
 // make `QueryState::as_readonly` unsound if not done with care.
 pub struct QueryState<D: QueryData, F: QueryFilter = ()> {
-    pub(super) matched_storage_ids: Vec<StorageId>,
+    pub(crate) cache: QueryCache,
     pub(crate) fetch_state: D::State,
     pub(crate) filter_state: F::State,
+}
+
+/// ANVIL-PATCH: the part of a [`QueryState`] that does not depend on `D` / `F`; access building, the conflict check
+/// and archetype matching are non-generic. An archetype matches when one of `component_access`'s filter sets does:
+/// the [`WorldQuery`](super::WorldQuery) contract makes those accept exactly what `matches_component_set` accepts.
+pub(crate) struct QueryCache {
+    pub(super) matched_storage_ids: Vec<StorageId>,
     pub(super) is_dense: bool,
     world_id: WorldId,
-    pub(crate) archetype_generation: ArchetypeGeneration,
-    pub(crate) matched_tables: FixedBitSet,
-    pub(crate) matched_archetypes: FixedBitSet,
-    pub(crate) component_access: FilteredAccess,
+    archetype_generation: ArchetypeGeneration,
+    matched_tables: BitSet,
+    pub(crate) matched_archetypes: BitSet,
+    component_access: FilteredAccess,
+}
+
+impl QueryCache {
+    /// Builds the cache from the data's and the filter's `update_component_access`. The two accesses merge (filters
+    /// count in the cross-query conflict check), then the world's archetypes are matched.
+    #[inline(never)]
+    fn from_terms(
+        world: &World,
+        is_dense: bool,
+        data: &dyn Fn(&mut FilteredAccess),
+        filter: &dyn Fn(&mut FilteredAccess),
+    ) -> Self {
+        let mut component_access = FilteredAccess::default();
+        data(&mut component_access);
+        let mut filter_access = FilteredAccess::default();
+        filter(&mut filter_access);
+        component_access.extend(&filter_access);
+        let mut cache = Self {
+            matched_storage_ids: Vec::new(),
+            is_dense,
+            world_id: world.id(),
+            archetype_generation: ArchetypeGeneration::initial(),
+            matched_tables: BitSet::new(),
+            matched_archetypes: BitSet::new(),
+            component_access,
+        };
+        cache.update_archetypes(world.as_unsafe_world_cell_readonly());
+        cache
+    }
+
+    /// `world` must be the world this cache was created from (a `debug_assert`; `query` validates it).
+    #[inline]
+    fn update_archetypes(&mut self, world: UnsafeWorldCell) {
+        debug_assert!(self.world_id == world.id());
+        if self.archetype_generation != world.archetypes().generation() {
+            self.match_new_archetypes(world);
+        }
+    }
+
+    /// Matches the archetypes created since `archetype_generation`.
+    #[inline(never)]
+    fn match_new_archetypes(&mut self, world: UnsafeWorldCell) {
+        let archetypes = world.archetypes();
+        let generation = archetypes.generation();
+        // `Query::get` tests membership without a bounds check, so every archetype id of the world fits.
+        self.matched_archetypes.reserve_bits(archetypes.len());
+        if self.component_access.required.is_clear() {
+            let old_generation = core::mem::replace(&mut self.archetype_generation, generation);
+            for archetype in &archetypes[old_generation..] {
+                self.new_archetype(archetype);
+            }
+        } else {
+            let potential_archetypes = self
+                .component_access
+                .required
+                .iter()
+                .map(|component_id| archetypes.component_index().get(component_id))
+                .min_by_key(|archetypes| archetypes.len());
+            if let Some(potential) = potential_archetypes {
+                let first = potential.partition_point(|id| *id < self.archetype_generation.0);
+                for archetype_id in &potential[first..] {
+                    self.new_archetype(&archetypes[*archetype_id]);
+                }
+            }
+            self.archetype_generation = generation;
+        }
+    }
+
+    /// Adds `archetype` (of this cache's world) to the matched archetypes / tables if the filter sets accept it.
+    #[inline]
+    fn new_archetype(&mut self, archetype: &Archetype) {
+        let matches = self.component_access.filter_sets.iter().any(|set| {
+            set.with.iter().all(|id| archetype.contains(id))
+                && !set.without.iter().any(|id| archetype.contains(id))
+        });
+        if !matches {
+            return;
+        }
+        let archetype_index = archetype.id().index();
+        if !self.matched_archetypes.contains(archetype_index) {
+            self.matched_archetypes.insert(archetype_index);
+            if !self.is_dense {
+                self.matched_storage_ids.push(StorageId {
+                    archetype_id: archetype.id(),
+                });
+            }
+        }
+        let table_index = archetype.table_id().as_usize();
+        if !self.matched_tables.contains(table_index) {
+            self.matched_tables.insert(table_index);
+            if self.is_dense {
+                self.matched_storage_ids.push(StorageId {
+                    table_id: archetype.table_id(),
+                });
+            }
+        }
+    }
+
+    /// Adds the access to `component_access_set`; panics on a conflict.
+    #[inline(never)]
+    fn init_access(&self, component_access_set: &mut FilteredAccessSet) {
+        let conflicts = component_access_set.get_conflicts_single(&self.component_access);
+        if !conflicts.is_empty() {
+            panic!();
+        }
+
+        component_access_set.add(self.component_access.clone());
+    }
 }
 
 impl<D: QueryData, F: QueryFilter> FromWorld for QueryState<D, F> {
@@ -68,60 +181,28 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
     pub unsafe fn new_unchecked(world: &mut World) -> Self {
         let fetch_state = D::init_state(world);
         let filter_state = F::init_state(world);
-
-        let mut component_access = FilteredAccess::default();
-        D::update_component_access(&fetch_state, &mut component_access);
-
-        let mut filter_component_access = FilteredAccess::default();
-        F::update_component_access(&filter_state, &mut filter_component_access);
-
-        // ANVIL-PATCH: the type-independent rest of the access setup is shared (`merge_filter_access`).
-        merge_filter_access(&mut component_access, &filter_component_access);
-
-        let mut state = Self {
-            world_id: world.id(),
-            archetype_generation: ArchetypeGeneration::initial(),
-            matched_storage_ids: Vec::new(),
-            is_dense: D::IS_DENSE && F::IS_DENSE,
+        let cache = QueryCache::from_terms(
+            world,
+            D::IS_DENSE && F::IS_DENSE,
+            &|a| D::update_component_access(&fetch_state, a),
+            &|a| F::update_component_access(&filter_state, a),
+        );
+        Self {
+            cache,
             fetch_state,
             filter_state,
-            component_access,
-            matched_tables: Default::default(),
-            matched_archetypes: Default::default(),
-        };
-        state.update_archetypes(world);
-        state
+        }
     }
 
-    pub fn init_access(
-        &self,
-        system_name: Option<&str>,
-        component_access_set: &mut FilteredAccessSet,
-        world: UnsafeWorldCell,
-    ) {
-        let conflicts = component_access_set.get_conflicts_single(&self.component_access);
-        if !conflicts.is_empty() {
-            let mut accesses = conflicts.format_conflict_list(world);
-            if !accesses.is_empty() {
-                accesses.push(' ');
-            }
-            let type_name = DebugName::type_name::<Query<D, F>>();
-            let type_name = type_name.shortname();
-            let system = system_name
-                .map(|name| format!(" in system {name}"))
-                .unwrap_or_default();
-            panic!(
-                "error[B0001]: {type_name}{system} accesses component(s) {accesses}in a way that conflicts with a previous system parameter. Consider using `Without<T>` to create disjoint Queries or merging conflicting Queries into a `ParamSet`.",
-            );
-        }
-
-        component_access_set.add(self.component_access.clone());
+    #[inline]
+    pub fn init_access(&self, component_access_set: &mut FilteredAccessSet) {
+        self.cache.init_access(component_access_set);
     }
 
     pub fn new(world: &mut World) -> Self {
         // SAFETY: We immediately call `init_access`
         let state = unsafe { Self::new_unchecked(world) };
-        state.init_access(None, &mut FilteredAccessSet::new(), world.into());
+        state.init_access(&mut FilteredAccessSet::new());
         state
     }
 
@@ -168,12 +249,13 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
         unsafe { self.query_unchecked_manual_with_ticks(world, last_run, this_run) }
     }
 
-    /// [`query_unchecked_with_ticks`](Self::query_unchecked_with_ticks) without updating the archetype cache: the
+    /// [`query_unchecked_with_ticks`](Self::query_unchecked_with_ticks) without updating the archetype cache.
     /// # Safety
     ///
-    /// As [`query_unchecked_with_ticks`](Self::query_unchecked_with_ticks), and `world.id()` must match this state's
-    /// world (not validated).
-    pub unsafe fn query_unchecked_manual_with_ticks<'w, 's>(
+    /// As [`query_unchecked_with_ticks`](Self::query_unchecked_with_ticks), `world.id()` must match this state's
+    /// world (not validated), and the cache must already be updated for `world`: `Query::get` tests membership
+    /// without a bounds check.
+    pub(crate) unsafe fn query_unchecked_manual_with_ticks<'w, 's>(
         &'s self,
         world: UnsafeWorldCell<'w>,
         last_run: Tick,
@@ -189,48 +271,9 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
     }
 
     /// `world` must be the world this state was created from (a `debug_assert`; `query` validates it).
+    #[inline]
     pub fn update_archetypes_unsafe_world_cell(&mut self, world: UnsafeWorldCell) {
-        debug_assert_eq!(
-            self.world_id,
-            world.id(),
-            "QueryState used with another World"
-        );
-        let generation = world.archetypes().generation();
-        if self.archetype_generation == generation {
-            return;
-        }
-        if self.component_access.required.is_clear() {
-            let archetypes = world.archetypes();
-            let old_generation = core::mem::replace(&mut self.archetype_generation, generation);
-
-            for archetype in &archetypes[old_generation..] {
-                // SAFETY: The world is the same the QueryState
-                // was initialized from.
-                unsafe {
-                    self.new_archetype(archetype);
-                }
-            }
-        } else {
-            let potential_archetypes = self
-                .component_access
-                .required
-                .iter()
-                .map(|component_id| world.archetypes().component_index().get(component_id))
-                .min_by_key(|archetypes| archetypes.len());
-            if let Some(archetypes) = potential_archetypes {
-                let first = archetypes.partition_point(|id| *id < self.archetype_generation.0);
-                for archetype_id in &archetypes[first..] {
-                    // SAFETY: get_potential_archetypes only returns archetype ids that are valid for the world
-                    let archetype = &world.archetypes()[*archetype_id];
-                    // SAFETY: The world is the same the QueryState
-                    // was initialized from.
-                    unsafe {
-                        self.new_archetype(archetype);
-                    }
-                }
-            }
-            self.archetype_generation = generation;
-        }
+        self.cache.update_archetypes(world);
     }
 
     #[inline]
@@ -239,51 +282,13 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
         #[inline(never)]
         #[track_caller]
         #[cold]
-        fn panic_mismatched(this: WorldId, other: WorldId) -> ! {
-            panic!(
-                "Encountered a mismatched World. This QueryState was created from {this:?}, but a method was called using {other:?}."
-            );
+        fn panic_mismatched() -> ! {
+            panic!();
         }
 
-        if self.world_id != world_id {
-            panic_mismatched(self.world_id, world_id);
+        if self.cache.world_id != world_id {
+            panic_mismatched();
         }
-    }
-
-    /// Update the current [`QueryState`] with information from the provided [`Archetype`]
-    /// # Safety
-    /// `archetype` must be from the `World` this state was initialized from.
-    pub unsafe fn new_archetype(&mut self, archetype: &Archetype) {
-        if D::matches_component_set(&self.fetch_state, &|id| archetype.contains(id))
-            && F::matches_component_set(&self.filter_state, &|id| archetype.contains(id))
-            && self.matches_component_set(&|id| archetype.contains(id))
-        {
-            let archetype_index = archetype.id().index();
-            if !self.matched_archetypes.contains(archetype_index) {
-                self.matched_archetypes.grow_and_insert(archetype_index);
-                if !self.is_dense {
-                    self.matched_storage_ids.push(StorageId {
-                        archetype_id: archetype.id(),
-                    });
-                }
-            }
-            let table_index = archetype.table_id().as_usize();
-            if !self.matched_tables.contains(table_index) {
-                self.matched_tables.grow_and_insert(table_index);
-                if self.is_dense {
-                    self.matched_storage_ids.push(StorageId {
-                        table_id: archetype.table_id(),
-                    });
-                }
-            }
-        }
-    }
-
-    pub fn matches_component_set(&self, set_contains_id: &impl Fn(ComponentId) -> bool) -> bool {
-        self.component_access.filter_sets.iter().any(|set| {
-            set.with.iter().all(set_contains_id)
-                && set.without.iter().all(|index| !set_contains_id(index))
-        })
     }
 
     #[inline]
@@ -332,10 +337,10 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
         FN: Fn(T, D::Item<'w>) -> T + Send + Sync,
         INIT: Fn() -> T + Sync + Send,
     {
+        use crate::inline_stack::InlineStack;
         use anvil_base::sync::Mutex;
         use anvil_platform::thread::MAX_THREADS;
         use anvil_tasks::{UnitScope, UnitSlot};
-        use arrayvec::ArrayVec;
         use core::mem::MaybeUninit;
         use core::ops::Range;
 
@@ -353,7 +358,7 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
         )]
         enum Claim {
             Range(StorageId, Range<u32>),
-            Small(ArrayVec<StorageId, 128>),
+            Small(InlineStack<StorageId, 128>),
         }
 
         struct Counts<'a>(&'a crate::storage::Tables);
@@ -369,7 +374,7 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
         let tables = Counts(unsafe { &world.storages().tables });
         let archetypes = world.archetypes();
         let storage_entity_count = |storage_id: StorageId| -> u32 {
-            if self.is_dense {
+            if self.cache.is_dense {
                 // SAFETY: a dense query's ids are table ids.
                 tables.get()[unsafe { storage_id.table_id }].entity_count()
             } else {
@@ -382,7 +387,7 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
         let claim = || -> Option<Claim> {
             let mut cursor = cursor.lock();
             loop {
-                let id = *self.matched_storage_ids.get(cursor.storage)?;
+                let id = *self.cache.matched_storage_ids.get(cursor.storage)?;
                 let count = storage_entity_count(id);
                 if count == 0 {
                     cursor.storage += 1;
@@ -398,9 +403,9 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
                     }
                     return Some(Claim::Range(id, batch));
                 }
-                let mut queue = ArrayVec::new();
+                let mut queue = InlineStack::<StorageId, 128>::new();
                 let mut queued = 0;
-                while let Some(&id) = self.matched_storage_ids.get(cursor.storage) {
+                while let Some(&id) = self.cache.matched_storage_ids.get(cursor.storage) {
                     let count = storage_entity_count(id);
                     if count >= batch_size {
                         break;
@@ -439,7 +444,7 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
                     }
                     Claim::Small(storages) => {
                         let mut accum = init_accum();
-                        for storage_id in storages {
+                        for &storage_id in storages.as_slice() {
                             // SAFETY: `None` folds the whole storage.
                             accum = unsafe {
                                 iter.fold_over_storage_range(accum, &mut fold, storage_id, None)
@@ -470,14 +475,4 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
             job,
         );
     }
-}
-
-// ANVIL-PATCH: the non-generic tail of `QueryState::new_unchecked`, one copy instead of one per query type.
-// Merges the filter access into the query's (filters count in the cross-query conflict check).
-#[inline(never)]
-fn merge_filter_access(
-    component_access: &mut FilteredAccess,
-    filter_component_access: &FilteredAccess,
-) {
-    component_access.extend(filter_component_access);
 }

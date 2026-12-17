@@ -254,6 +254,6 @@ impl Blob {
 impl Drop for Blob {
     fn drop(&mut self) {
         // SAFETY: libxcb allocates replies and events with malloc and hands ownership to the caller.
-        unsafe { libc::free(self.ptr.as_ptr().cast()) };
+        unsafe { anvil_platform::os::linux::c_free(self.ptr.as_ptr().cast()) };
     }
 }

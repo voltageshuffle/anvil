@@ -18,13 +18,13 @@ use core::arch::x86_64::{
     _mm256_sub_ps, _mm256_zextps128_ps256,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum Color {
     Srgba(Srgba),
     LinearRgba(LinearRgba),
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 #[repr(C)]
 pub struct Srgba {
     pub red: f32,
@@ -33,7 +33,7 @@ pub struct Srgba {
     pub alpha: f32,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 #[repr(C)]
 pub struct LinearRgba {
     pub red: f32,

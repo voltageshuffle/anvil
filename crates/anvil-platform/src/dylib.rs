@@ -32,20 +32,21 @@ impl Drop for Library {
 #[cfg(target_os = "linux")]
 mod sys {
     use super::*;
+    use crate::sys::linux::host::*;
 
     pub fn open(name: &CStr) -> Option<NonNull<c_void>> {
         // SAFETY: `name` is NUL-terminated.
-        NonNull::new(unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) })
+        NonNull::new(unsafe { dlopen(name.as_ptr(), RTLD_NOW | RTLD_LOCAL) })
     }
 
     pub fn symbol(lib: NonNull<c_void>, name: &CStr) -> Option<NonNull<c_void>> {
         // SAFETY: `lib` is a live handle, `name` NUL-terminated.
-        NonNull::new(unsafe { libc::dlsym(lib.as_ptr(), name.as_ptr()) })
+        NonNull::new(unsafe { dlsym(lib.as_ptr(), name.as_ptr()) })
     }
 
     pub fn close(lib: NonNull<c_void>) {
         // SAFETY: a handle this module opened, closed once.
-        unsafe { libc::dlclose(lib.as_ptr()) };
+        unsafe { dlclose(lib.as_ptr()) };
     }
 }
 
@@ -55,7 +56,7 @@ mod sys {
     use crate::sys::windows::*;
 
     pub fn open(name: &CStr) -> Option<NonNull<c_void>> {
-        let wide: alloc::vec::Vec<u16> = name
+        let wide: crate::vec::Vec<u16> = name
             .to_bytes()
             .iter()
             .map(|&b| u16::from(b))

@@ -4,20 +4,11 @@ lints.workspace = true
 name = "anvil-base"
 version.workspace = true
 edition = "2024"
-description = "Shims for the engine ECS stack: locks, cells, hashing and hash collections on no_std + alloc"
-readme = "README.md"
+description = "Shims for the engine ECS stack: locks, cells, hashing and hash collections on no_std"
 license = "MIT OR Apache-2.0"
 
 [lib]
-name = "anvil_base"
-path = "src/lib.rs"
-
-[features]
-bytemuck = ["dep:bytemuck"]
+doctest = false
 
 [dependencies]
-bytemuck = { version = "1.5", optional = true }
-foldhash = { version = "0.2.0", default-features = false }
-anvil-platform = { path = "../../crates/anvil-platform" }
-hashbrown = { version = "0.17", default-features = false, features = ["raw-entry"] }
-spin = { version = "0.12.2", default-features = false, features = ["rwlock", "once", "lazy"] }
+anvil-platform = { path = "../anvil-platform" }

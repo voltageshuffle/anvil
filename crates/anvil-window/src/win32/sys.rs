@@ -325,7 +325,7 @@ pub const USER_TIMER_MINIMUM: u32 = 0x0000_000A;
 pub const DIB_RGB_COLORS: u32 = 0;
 pub const BI_RGB: u32 = 0;
 
-#[link(name = "user32")]
+#[link(name = "user32", kind = "raw-dylib")]
 unsafe extern "system" {
     pub fn SetProcessDpiAwarenessContext(value: isize) -> BOOL;
     pub fn RegisterClassExW(class: *const WNDCLASSEXW) -> u16;
@@ -422,13 +422,13 @@ unsafe extern "system" {
     pub fn DestroyIcon(icon: HCURSOR) -> BOOL;
 }
 
-#[link(name = "kernel32")]
+#[link(name = "kernel32", kind = "raw-dylib")]
 unsafe extern "system" {
     pub fn GetModuleHandleW(name: *const u16) -> HINSTANCE;
     pub fn GetLastError() -> u32;
 }
 
-#[link(name = "gdi32")]
+#[link(name = "gdi32", kind = "raw-dylib")]
 unsafe extern "system" {
     pub fn CreateDIBSection(
         hdc: HDC,

@@ -6,6 +6,7 @@ use super::ffi::{Proxy, WlArray, WlInterface, create, send};
 use super::protocols::{self, iface};
 use super::{Inner, NULL, Output, fixed};
 use crate::{Button, Event};
+use anvil_platform::os::linux;
 use anvil_platform::time::Instant;
 use core::ffi::{CStr, c_char, c_int, c_void};
 use core::ptr::null_mut;
@@ -73,7 +74,7 @@ unsafe extern "C" fn registry_global(
                 position: (0, 0),
                 size: (0, 0),
                 scale: 1,
-                modes: alloc::vec::Vec::new(),
+                modes: anvil_platform::vec::Vec::new(),
             });
             st.listen(proxy, &OUTPUT);
         }
@@ -537,16 +538,8 @@ unsafe extern "C" fn keyboard_keymap(data: D, _: Proxy, format: u32, fd: c_int, 
     if format == 1 && size > 0 {
         // SAFETY: a read-only private mapping of the compositor's keymap file, unmapped right after parsing.
         unsafe {
-            let map = libc::mmap(
-                null_mut(),
-                size as usize,
-                libc::PROT_READ,
-                libc::MAP_PRIVATE,
-                fd,
-                0,
-            );
-            if map != libc::MAP_FAILED {
-                let bytes = core::slice::from_raw_parts(map.cast::<u8>(), size as usize);
+            if let Some(map) = linux::map_read(fd, size as usize) {
+                let bytes = core::slice::from_raw_parts(map, size as usize);
                 if let Ok(text) = CStr::from_bytes_until_nul(bytes)
                     && let Some(keymap) = st.xkb.keymap_from_string(text)
                     && let Some(state) = st.xkb.new_state(&keymap)
@@ -558,12 +551,12 @@ unsafe extern "C" fn keyboard_keymap(data: D, _: Proxy, format: u32, fd: c_int, 
                         old.release(&st.xkb);
                     }
                 }
-                libc::munmap(map, size as usize);
+                linux::unmap(map, size as usize);
             }
         }
     }
-    // SAFETY: the fd was handed to us with the event.
-    unsafe { libc::close(fd) };
+    // The fd was handed to us with the event.
+    linux::close(fd);
 }
 
 unsafe extern "C" fn keyboard_enter(data: D, _: Proxy, _: u32, surface: Proxy, _: *mut WlArray) {

@@ -1,13 +1,11 @@
-use alloc::vec::Vec;
+use anvil_platform::vec::Vec;
 use core::num::NonZeroUsize;
-
-use smallvec::SmallVec;
 
 use crate::schedule::graph::{DiGraph, GraphNodeId};
 
-pub(crate) fn new_tarjan_scc<N: GraphNodeId>(
-    graph: &DiGraph<N>,
-) -> impl Iterator<Item = SmallVec<[N; 4]>> + '_ {
+/// Calls `f` with each strongly connected component of `graph`, in reverse topological order of the
+/// condensation (a component after the ones it points to).
+pub(crate) fn for_each_scc<N: GraphNodeId>(graph: &DiGraph<N>, mut f: impl FnMut(&[N])) {
     let unchecked_nodes = graph.nodes();
 
     let nodes = graph
@@ -19,7 +17,7 @@ pub(crate) fn new_tarjan_scc<N: GraphNodeId>(
         })
         .collect::<Vec<_>>();
 
-    TarjanScc {
+    let mut tarjan = TarjanScc {
         graph,
         unchecked_nodes,
         index: 1,                    // Invariant: index < component_count at all times.
@@ -29,6 +27,9 @@ pub(crate) fn new_tarjan_scc<N: GraphNodeId>(
         visitation_stack: Vec::new(),
         start: None,
         index_adjustment: None,
+    };
+    while let Some(scc) = tarjan.next_scc() {
+        f(scc);
     }
 }
 
@@ -150,20 +151,5 @@ impl<'graph, N: GraphNodeId, A: Iterator<Item = N>, Neighbors: Iterator<Item = N
         self.index_adjustment = Some(index_adjustment);
 
         Some(start)
-    }
-}
-
-impl<'graph, N: GraphNodeId, A: Iterator<Item = N>, Neighbors: Iterator<Item = N>> Iterator
-    for TarjanScc<'graph, N, A, Neighbors>
-{
-    type Item = SmallVec<[N; 4]>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let next = SmallVec::from_slice(self.next_scc()?);
-        Some(next)
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        (0, Some(self.nodes.len()))
     }
 }

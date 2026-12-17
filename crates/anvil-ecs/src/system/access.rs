@@ -1,12 +1,7 @@
-use anvil_utils::prelude::ShortName;
+use crate::query::{AccessConflicts, FilteredAccess, FilteredAccessSet};
 
-use crate::{
-    query::{AccessConflicts, FilteredAccess, FilteredAccessSet},
-    system::SystemMeta,
-};
-
-/// Represents the access a [`System`] requires to the [`World`].
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// Represents the access a [`System`](crate::system::System) requires to the [`World`](crate::world::World).
+#[derive(Clone, Default, PartialEq, Eq)]
 pub enum SystemAccess {
     #[default]
     None,
@@ -31,7 +26,8 @@ impl SystemAccess {
         }
     }
 
-    pub fn require_shared_access<T>(&mut self, system_meta: &SystemMeta) -> &mut FilteredAccessSet {
+    #[inline(never)]
+    pub fn require_shared_access(&mut self) -> &mut FilteredAccessSet {
         match self {
             this @ Self::None => {
                 *this = Self::Shared(FilteredAccessSet::new());
@@ -42,21 +38,13 @@ impl SystemAccess {
                 }
             }
             Self::Shared(access) => access,
-            Self::Exclusive => panic!(
-                "error[B0002]: {} in system {} conflicts with a previous system parameter.",
-                ShortName::of::<T>(),
-                system_meta.name()
-            ),
+            Self::Exclusive => panic!(),
         }
     }
 
-    pub fn require_exclusive_access<T>(&mut self, system_meta: &SystemMeta) {
+    pub fn require_exclusive_access(&mut self) {
         if !matches!(self, Self::None) {
-            panic!(
-                "error[B0002]: {} in system {} conflicts with a previous system parameter.",
-                ShortName::of::<T>(),
-                system_meta.name()
-            );
+            panic!();
         }
         *self = Self::Exclusive;
     }

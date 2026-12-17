@@ -1,8 +1,7 @@
 use crate::message::{Message, MessageIterator, Messages};
 use core::marker::PhantomData;
 
-/// Stores the state for a [`MessageReader`].
-#[derive(Debug)]
+/// Stores the state for a [`MessageReader`](crate::message::MessageReader).
 pub struct MessageCursor<M: Message> {
     pub(super) last_message_count: usize,
     pub(super) _marker: PhantomData<M>,

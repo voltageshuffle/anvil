@@ -6,7 +6,7 @@
 //! here: only the default one exists.
 
 use super::{Fill, OUT_HZ};
-use alloc::boxed::Box;
+use anvil_platform::boxed::Box;
 use anvil_platform::dylib::Library;
 use anvil_platform::sync::Mutex;
 use anvil_platform::thread::{self, JoinHandle};

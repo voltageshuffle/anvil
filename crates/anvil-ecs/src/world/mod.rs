@@ -23,10 +23,7 @@ use crate::{
     archetype::Archetypes,
     bundle::{Bundle, BundleId, BundleSpawner, Bundles},
     change_detection::{CheckChangeTicks, ComponentTicksMut, Tick},
-    component::{
-        Component, ComponentId, ComponentIds, Components, ComponentsRegistrator, Mutable,
-        RequiredComponentsError,
-    },
+    component::{Component, ComponentId, ComponentIds, Components, ComponentsRegistrator, Mutable},
     entity::{Entities, Entity, EntityAllocator, EntityNotSpawnedError, SpawnError},
     lifecycle::RemovedComponentMessages,
     message::{Message, Messages},
@@ -41,15 +38,15 @@ use crate::{
         error::{EntityDespawnError, TryRunScheduleError},
     },
 };
-use alloc::collections::VecDeque;
 use anvil_base::{
     cell::SyncUnsafeCell,
     sync::atomic::{AtomicU32, Ordering},
 };
+use anvil_platform::log::warn;
+use anvil_platform::vec::Vec;
 use anvil_ptr::{MovingPtr, OwningPtr, move_as_ptr};
 use anvil_utils::prelude::DebugName;
-use core::{any::TypeId, fmt, mem::ManuallyDrop};
-use log::warn;
+use core::{any::TypeId, mem::ManuallyDrop};
 use unsafe_world_cell::UnsafeWorldCell;
 
 pub struct World {
@@ -140,11 +137,6 @@ impl World {
     }
 
     #[inline]
-    pub fn bundles(&self) -> &Bundles {
-        &self.bundles
-    }
-
-    #[inline]
     pub fn commands(&mut self) -> Commands<'_, '_> {
         Commands::new_from_entities(
             self.command_queue.get_mut(),
@@ -154,11 +146,9 @@ impl World {
     }
 
     #[doc(alias = "register_resource")]
+    #[inline]
     pub fn register_component<T: Component>(&mut self) -> ComponentId {
-        if let Some(id) = self.component_id::<T>() {
-            return id;
-        }
-
+        // ANVIL-PATCH: lookup and registration are the non-generic `register_component_checked`.
         self.components_registrator().register_component::<T>()
     }
 
@@ -166,7 +156,7 @@ impl World {
         let requiree = self.register_component::<T>();
 
         if !self.archetypes().component_index().get(requiree).is_empty() {
-            panic!("{}", RequiredComponentsError::ArchetypeExists(requiree));
+            panic!();
         }
 
         let required = self.register_component::<R>();
@@ -176,6 +166,7 @@ impl World {
             self.components
                 .register_required_components::<R>(requiree, required, R::default)
         }
+        .ok()
         .unwrap();
     }
 
@@ -188,7 +179,7 @@ impl World {
     pub fn entity(&self, entity: Entity) -> EntityRef<'_> {
         match self.get_entity(entity) {
             Ok(res) => res,
-            Err(err) => panic!("{err}"),
+            Err(_) => panic!(),
         }
     }
 
@@ -196,13 +187,13 @@ impl World {
     pub fn entity_mut(&mut self, entity: Entity) -> EntityWorldMut<'_> {
         #[inline(never)]
         #[cold]
-        fn panic_on_err(e: EntityNotSpawnedError) -> ! {
-            panic!("{e}");
+        fn panic_on_err() -> ! {
+            panic!();
         }
 
         match self.get_entity_mut(entity) {
             Ok(fetched) => fetched,
-            Err(e) => panic_on_err(e),
+            Err(_) => panic_on_err(),
         }
     }
 
@@ -276,10 +267,7 @@ impl World {
             // empty
             let location = archetype.allocate(entity, table_row);
             let was_at = self.entities.set_location(entity.index(), Some(location));
-            assert!(
-                was_at.is_none(),
-                "Attempting to construct an empty entity, but it was already constructed."
-            );
+            assert!(was_at.is_none());
 
             EntityWorldMut::new(self, entity, Some(location))
         }
@@ -324,7 +312,7 @@ impl World {
     #[inline]
     pub fn despawn(&mut self, entity: Entity) -> bool {
         if let Err(error) = self.try_despawn(entity) {
-            warn!("{error}");
+            warn!(error);
             false
         } else {
             true
@@ -359,16 +347,18 @@ impl World {
         let mut query = self.query_filtered::<(Entity, D), F>();
         let mut query = query.iter_mut(self);
 
-        let mut entities_to_despawn = VecDeque::new();
+        let mut entities_to_despawn = Vec::new();
 
         for (entity, data) in &mut query {
             if cond(data) {
-                entities_to_despawn.push_front(entity);
+                entities_to_despawn.push(entity);
             }
         }
         drop(query);
 
-        fn despawn_entities(world: &mut World, mut entities_to_despawn: VecDeque<Entity>) {
+        fn despawn_entities(world: &mut World, mut entities_to_despawn: Vec<Entity>) {
+            // Despawn and free in reverse match order (the free list is a stack; reuse order is observable).
+            entities_to_despawn.reverse();
             entities_to_despawn.retain_mut(|entity| {
                 let Ok(despawned) = world.despawn_no_free_no_flush(*entity) else {
                     return false;
@@ -378,10 +368,7 @@ impl World {
                 matches!(world.entities.get(despawned), Ok(None))
             });
 
-            let (head, tail) = entities_to_despawn.as_slices();
-
-            world.entity_allocator.free_many(head);
-            world.entity_allocator.free_many(tail);
+            world.entity_allocator.free_many(&entities_to_despawn);
 
             world.flush();
         }
@@ -520,10 +507,7 @@ impl World {
         // SAFETY: `&self` gives read access and excludes mutable borrows of the world.
         match unsafe { self.as_unsafe_world_cell_readonly().get_non_send() } {
             Some(x) => x,
-            None => panic!(
-                "Requested non-send resource {} does not exist in the `World`.",
-                DebugName::type_name::<R>()
-            ),
+            None => panic!(),
         }
     }
 
@@ -566,13 +550,7 @@ impl World {
     pub fn resource<R: Resource>(&self) -> &R {
         match self.get_resource() {
             Some(x) => x,
-            None => panic!(
-                "Requested resource {} does not exist in the `World`.
-                Did you forget to add it using `app.insert_resource` / `app.init_resource`?
-                Resources are also implicitly added via `app.add_message`,
-                and can be added by plugins.",
-                DebugName::type_name::<R>()
-            ),
+            None => panic!(),
         }
     }
 
@@ -580,13 +558,7 @@ impl World {
     pub fn resource_mut<R: Resource<Mutability = Mutable>>(&mut self) -> Mut<'_, R> {
         match self.get_resource_mut() {
             Some(x) => x,
-            None => panic!(
-                "Requested resource {} does not exist in the `World`.
-                Did you forget to add it using `app.insert_resource` / `app.init_resource`?
-                Resources are also implicitly added via `app.add_message`,
-                and can be added by plugins.",
-                DebugName::type_name::<R>()
-            ),
+            None => panic!(),
         }
     }
 
@@ -610,8 +582,7 @@ impl World {
     }
 
     pub fn resource_scope<R: Resource, U>(&mut self, f: impl FnOnce(&mut World, Mut<R>) -> U) -> U {
-        self.try_resource_scope(f)
-            .unwrap_or_else(|| panic!("resource does not exist: {}", DebugName::type_name::<R>()))
+        self.try_resource_scope(f).unwrap_or_else(|| panic!())
     }
 
     /// Takes the resource out of its slot, runs `f` with it and the world, and puts it back as a fresh insert
@@ -646,11 +617,7 @@ impl World {
                 if slot.is_present() {
                     #[cfg(debug_assertions)]
                     {
-                        panic!(
-                            "Resource `{}` was inserted during a call to World::resource_scope, which may result in unexpected behavior.\n\
-                               In release builds, the value inserted will be overwritten at the end of the scope.",
-                            DebugName::type_name::<R>()
-                        );
+                        panic!();
                     }
                     #[cfg(not(debug_assertions))]
                     {
@@ -658,7 +625,9 @@ impl World {
                         #[inline(never)]
                         fn warn_reinsert(resource_name: &str) {
                             warn!(
-                                "Resource `{resource_name}` was inserted during a call to World::resource_scope: the inserted value will be overwritten.",
+                                "Resource `",
+                                resource_name,
+                                "` was inserted during a call to World::resource_scope: the inserted value will be overwritten."
                             );
                         }
 
@@ -699,9 +668,10 @@ impl World {
     #[inline]
     pub fn write_message<M: Message>(&mut self, message: M) {
         let Some(mut messages) = self.get_resource_mut::<Messages<M>>() else {
-            log::error!(
-                "Unable to send message `{}`\n\tMessages must be added to the app with `add_message()`\n\t  ",
-                DebugName::type_name::<M>()
+            anvil_platform::log::error!(
+                "Unable to send message `",
+                DebugName::type_name::<M>(),
+                "`\n\tMessages must be added to the app with `add_message()`\n\t  "
             );
             return;
         };
@@ -754,7 +724,7 @@ impl World {
         }
         impl Drop for Guard<'_> {
             fn drop(&mut self) {
-                debug_assert_eq!(self.world.command_queue.get_mut().len(), self.start);
+                debug_assert!(self.world.command_queue.get_mut().len() == self.start);
                 self.world.command_queue_start = self.start;
             }
         }
@@ -890,8 +860,9 @@ impl World {
 
         if self.resource_mut::<Schedules>().insert(schedule).is_some() {
             warn!(
-                "Schedule `{}` was inserted while it was running: its value has been overwritten",
-                crate::label::schedule_name(id)
+                "Schedule `",
+                crate::label::schedule_name(id),
+                "` was inserted while it was running: its value has been overwritten"
             );
         }
 
@@ -899,21 +870,7 @@ impl World {
     }
 
     pub fn run_schedule(&mut self, label: impl ScheduleLabel) {
-        self.try_run_schedule(label)
-            .unwrap_or_else(|e| panic!("{e}"));
-    }
-}
-
-impl fmt::Debug for World {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        // SAFETY: `UnsafeWorldCell` requires that this must only access metadata.
-        // Accessing any data stored in the world would be unsound.
-        f.debug_struct("World")
-            .field("id", &self.id)
-            .field("entity_count", &self.entities.count_spawned())
-            .field("archetype_count", &self.archetypes.len())
-            .field("component_count", &self.components.len())
-            .finish()
+        self.try_run_schedule(label).unwrap_or_else(|_| panic!());
     }
 }
 

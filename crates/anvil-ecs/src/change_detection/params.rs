@@ -117,7 +117,6 @@ where
     }
 }
 change_detection_impl!(Res<'w, T>, T, Resource);
-impl_debug!(Res<'w, T>, Resource);
 
 /// Unique mutable borrow of a [`Resource`].
 pub struct ResMut<'w, T: ?Sized + Resource<Mutability = Mutable>> {
@@ -153,7 +152,6 @@ where
 change_detection_impl!(ResMut<'w, T>, T, Resource<Mutability = Mutable>);
 change_detection_mut_impl!(ResMut<'w, T>, T, Resource<Mutability = Mutable>);
 impl_methods!(ResMut<'w, T>, T, Resource<Mutability = Mutable>);
-impl_debug!(ResMut<'w, T>, Resource<Mutability = Mutable>);
 
 impl<'w, T: Resource<Mutability = Mutable>> From<ResMut<'w, T>> for Mut<'w, T> {
     fn from(other: ResMut<'w, T>) -> Mut<'w, T> {
@@ -171,7 +169,6 @@ pub struct NonSend<'w, T: ?Sized + 'static> {
 }
 
 change_detection_impl!(NonSend<'w, T>, T,);
-impl_debug!(NonSend<'w, T>,);
 
 impl<'w, T> From<NonSendMut<'w, T>> for NonSend<'w, T> {
     fn from(other: NonSendMut<'w, T>) -> Self {
@@ -191,7 +188,6 @@ pub struct NonSendMut<'w, T: ?Sized + 'static> {
 change_detection_impl!(NonSendMut<'w, T>, T,);
 change_detection_mut_impl!(NonSendMut<'w, T>, T,);
 impl_methods!(NonSendMut<'w, T>, T,);
-impl_debug!(NonSendMut<'w, T>,);
 
 impl<'w, T: 'static> From<NonSendMut<'w, T>> for Mut<'w, T> {
     fn from(other: NonSendMut<'w, T>) -> Mut<'w, T> {
@@ -241,7 +237,6 @@ where
     }
 }
 change_detection_impl!(Ref<'w, T>, T,);
-impl_debug!(Ref<'w, T>,);
 
 /// Unique mutable borrow of an entity's component or of a resource.
 pub struct Mut<'w, T: ?Sized> {
@@ -286,7 +281,6 @@ where
 change_detection_impl!(Mut<'w, T>, T,);
 change_detection_mut_impl!(Mut<'w, T>, T,);
 impl_methods!(Mut<'w, T>, T,);
-impl_debug!(Mut<'w, T>,);
 
 /// Unique mutable borrow of resources or an entity's component.
 pub struct MutUntyped<'w> {
@@ -377,14 +371,6 @@ impl<'w> DetectChangesMut for MutUntyped<'w> {
     #[inline]
     fn bypass_change_detection(&mut self) -> &mut Self::Inner {
         &mut self.value
-    }
-}
-
-impl core::fmt::Debug for MutUntyped<'_> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_tuple("MutUntyped")
-            .field(&self.value.as_ptr())
-            .finish()
     }
 }
 

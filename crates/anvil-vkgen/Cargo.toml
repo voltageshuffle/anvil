@@ -7,6 +7,9 @@ edition = "2024"
 description = "Generates anvil-vk's Vulkan bindings from vk.xml and a subset file"
 license = "MIT"
 
+[[bin]]
+name = "anvil-vkgen"
+path = "src/main.rs"
+
 [dependencies]
-anyhow.workspace = true
-roxmltree.workspace = true
+anvil-platform = { path = "../anvil-platform" }

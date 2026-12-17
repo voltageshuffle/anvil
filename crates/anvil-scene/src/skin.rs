@@ -1,12 +1,11 @@
-//! Skinning data: the joint list a skinned mesh entity follows and the bind-pose inverses it blends with.
+//! Skinning data: the joint transforms a skinned mesh entity follows and the bind-pose inverses it blends with.
 //!
-//! [`SkinnedMesh`] lists one joint entity per palette slot; the palette of joint `j` is
-//! `joint_world × inverse_bindposes[j]` (the gfx drawers build it). A skinned entity keeps the [`Aabb`] it
-//! was spawned with; [`DynamicSkinnedMeshBounds`] opts it into a box re-derived every frame from the mesh's
-//! per-joint bounds ([`Mesh::skin_bounds`]) and the joints' world transforms.
+//! A skeleton is its root entity carrying [`JointPoses`] (world-space, index = joint index); joints are not
+//! entities. [`SkinnedMesh`] names that root; joint `j`'s palette entry is `poses[j] × inverse_bindposes[j]`. A
+//! skinned entity keeps its spawn [`Aabb`] unless [`DynamicSkinnedMeshBounds`] re-derives it from
+//! [`Mesh::skin_bounds`] and the poses whenever they change.
 
-use alloc::boxed::Box;
-use alloc::vec::Vec;
+use anvil_platform::vec::Vec;
 
 use crate::math::{Affine3A, Mat4, Vec3A};
 use anvil_ecs::batching::BatchingStrategy;
@@ -18,19 +17,23 @@ use crate::primitives::Aabb;
 use crate::transform::GlobalTransform;
 use anvil_platform::collections::HashSet;
 
-/// The joints a skinned mesh entity follows.
-#[derive(Component, Clone, Debug)]
+/// World-space joint transforms of a skeleton, on its root entity; index = joint index.
+pub struct JointPoses(pub Vec<Affine3A>);
+anvil_ecs::components!(JointPoses);
+
+/// The skeleton a skinned mesh entity follows: `skeleton` is the root entity holding its [`JointPoses`].
+#[derive(Clone)]
 pub struct SkinnedMesh {
     pub inverse_bindposes: Handle<SkinnedMeshInverseBindposes>,
-    pub joints: Vec<Entity>,
+    pub skeleton: Entity,
 }
+anvil_ecs::components!(SkinnedMesh);
 
 /// The inverse bind pose of each joint: joint space ← bind (mesh) space. Derefs to the matrices; the same poses
 /// as affines ([`Self::affines`]) are baked once for the dynamic bounds.
-#[derive(Debug)]
 pub struct SkinnedMeshInverseBindposes {
-    matrices: Box<[Mat4]>,
-    affines: Box<[Affine3A]>,
+    matrices: Vec<Mat4>,
+    affines: Vec<Affine3A>,
 }
 
 impl SkinnedMeshInverseBindposes {
@@ -53,15 +56,16 @@ impl From<Vec<Mat4>> for SkinnedMeshInverseBindposes {
     fn from(value: Vec<Mat4>) -> Self {
         let affines = value.iter().map(|&m| Affine3A::from_mat4(m)).collect();
         Self {
-            matrices: value.into_boxed_slice(),
+            matrices: value,
             affines,
         }
     }
 }
 
 /// Marks a skinned entity whose [`Aabb`] follows the pose (module doc).
-#[derive(Component, Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Default)]
 pub struct DynamicSkinnedMeshBounds;
+anvil_ecs::components!(DynamicSkinnedMeshBounds);
 
 /// `aabb` carried by `transform`: the box of its transformed corners.
 fn transformed(aabb: &Aabb, transform: &Affine3A) -> Aabb {
@@ -79,8 +83,8 @@ fn transformed(aabb: &Aabb, transform: &Affine3A) -> Aabb {
 }
 
 /// Re-derives the [`Aabb`] of every [`DynamicSkinnedMeshBounds`] entity whose inputs changed (its components,
-/// the mesh or bind-pose asset, a contributing joint's world transform, or the loss of its own); an entity
-/// whose mesh, bind poses or joints are not all there keeps its box.
+/// the mesh or bind-pose asset, its skeleton's [`JointPoses`], or the loss of its own world transform); an entity
+/// whose mesh, bind poses or skeleton poses are not all there keeps its box.
 pub(crate) fn update_skinned_bounds(
     bindposes: Res<Assets<SkinnedMeshInverseBindposes>>,
     meshes: Res<Assets<Mesh>>,
@@ -93,9 +97,9 @@ pub(crate) fn update_skinned_bounds(
         Ref<DynamicSkinnedMeshBounds>,
         Option<Ref<GlobalTransform>>,
     )>,
-    joints: Query<Ref<GlobalTransform>>,
+    skeletons: Query<Ref<JointPoses>>,
     mut removed_world: RemovedComponents<GlobalTransform>,
-    mut removed: Local<HashSet<Entity>>,
+    mut removed: Local<anvil_platform::collections::IdSet<Entity>>,
     mut edited_bindposes: Local<HashSet<AssetId<SkinnedMeshInverseBindposes>>>,
 ) {
     removed.clear();
@@ -114,7 +118,11 @@ pub(crate) fn update_skinned_bounds(
                 ) else {
                     return;
                 };
+                let Ok(poses) = skeletons.get(skin.skeleton) else {
+                    return;
+                };
                 let dirty = aabb.is_added()
+                    || poses.is_changed()
                     || mesh3d.is_changed()
                     || skin.is_changed()
                     || dynamic.is_changed()
@@ -123,27 +131,17 @@ pub(crate) fn update_skinned_bounds(
                     || mesh_changes.changed(mesh3d.0.id())
                     || (!edited_bindposes.is_empty()
                         && edited_bindposes.contains(&skin.inverse_bindposes.id()));
-                if !dirty
-                    && !mesh.skin_bounds.iter().any(|bounds| {
-                        skin.joints
-                            .get(usize::from(bounds.joint))
-                            .and_then(|&joint| joints.get(joint).ok())
-                            .is_some_and(|joint| joint.is_changed())
-                    })
-                {
+                if !dirty {
                     return;
                 }
                 let mut lo = Vec3A::MAX;
                 let mut hi = Vec3A::MIN;
                 for bounds in &mesh.skin_bounds {
                     let slot = usize::from(bounds.joint);
-                    let (Some(&joint), Some(ib)) = (skin.joints.get(slot), ibp.get(slot)) else {
+                    let (Some(joint), Some(ib)) = (poses.0.get(slot), ibp.get(slot)) else {
                         return;
                     };
-                    let Ok(joint) = joints.get(joint) else {
-                        return;
-                    };
-                    let world = transformed(&bounds.aabb, &(joint.affine() * *ib));
+                    let world = transformed(&bounds.aabb, &(*joint * *ib));
                     lo = lo.min(world.min());
                     hi = hi.max(world.max());
                 }

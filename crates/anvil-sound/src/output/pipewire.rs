@@ -14,12 +14,12 @@
 //! incompatibly (they are public ABI).
 
 use super::{Fill, OUT_HZ, OutputDevice};
-use alloc::boxed::Box;
-use alloc::ffi::CString;
-use alloc::string::String;
-use alloc::vec::Vec;
+use anvil_platform::boxed::Box;
 use anvil_platform::dylib::Library;
+use anvil_platform::string::CString;
+use anvil_platform::string::String;
 use anvil_platform::sync::Mutex;
+use anvil_platform::vec::Vec;
 use core::ffi::{CStr, c_char, c_int, c_void};
 use core::ptr::{self, NonNull};
 
@@ -376,11 +376,11 @@ pub fn open(app_name: &CStr, device: Option<&str>, fill: Fill) -> Result<Stream,
     unsafe {
         let lp = (api.pw_thread_loop_new)(c"anvil-audio".as_ptr(), ptr::null());
         if lp.is_null() {
-            return Err(Box::from_raw(state).fill);
+            return Err(Box::into_inner(Box::from_raw(state)).fill);
         }
         if (api.pw_thread_loop_start)(lp) < 0 {
             (api.pw_thread_loop_destroy)(lp);
-            return Err(Box::from_raw(state).fill);
+            return Err(Box::into_inner(Box::from_raw(state)).fill);
         }
         (api.pw_thread_loop_lock)(lp);
         let props = (api.pw_properties_new)(
@@ -427,7 +427,7 @@ pub fn open(app_name: &CStr, device: Option<&str>, fill: Fill) -> Result<Stream,
         if !ok {
             (api.pw_thread_loop_stop)(lp);
             (api.pw_thread_loop_destroy)(lp);
-            return Err(Box::from_raw(state).fill);
+            return Err(Box::into_inner(Box::from_raw(state)).fill);
         }
         Ok(Stream {
             api,
@@ -523,8 +523,11 @@ unsafe extern "C" fn registry_global(
     if let (Some(class), Some(name)) = (class, name)
         && class == c"Audio/Sink"
     {
-        let id = String::from(name.to_string_lossy());
-        let label = desc.map_or_else(|| id.clone(), |d| String::from(d.to_string_lossy()));
+        let id = String::from(String::from_utf8_lossy(name.to_bytes()));
+        let label = desc.map_or_else(
+            || id.clone(),
+            |d| String::from(String::from_utf8_lossy(d.to_bytes())),
+        );
         scan.found.push(OutputDevice { id, name: label });
     }
 }

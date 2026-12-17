@@ -1,7 +1,7 @@
 //! Observers: systems whose first parameter is [`On`], run when a component of a watched bundle is inserted into or
 //! removed from an entity.
 
-use alloc::vec::Vec;
+use anvil_platform::vec::Vec;
 use core::marker::PhantomData;
 
 use crate::{
@@ -141,11 +141,7 @@ pub trait IntoObserver<Marker>: Send + 'static {
 impl<E: ObserverEvent, M, S: IntoSystem<On<E>, (), M> + Send + 'static> IntoObserver<(E, M)> for S {
     fn register(self, world: &mut World) {
         let mut system = IntoSystem::into_system(self);
-        assert!(
-            !system.initialize(world).is_exclusive(),
-            "Exclusive system `{}` may not be used as observer; use `Commands` for structural changes.",
-            system.name(),
-        );
+        assert!(!system.initialize(world).is_exclusive());
         let components: Vec<ComponentId> =
             E::Components::component_ids(&mut world.components_registrator()).collect();
         let slot = world.observers.slots.len() as u32;

@@ -19,7 +19,7 @@
 //! image's semaphore and the slot fence or the timeline) and presents (SUBOPTIMAL / OUT_OF_DATE: recreate next
 //! frame). The swapchain is recreated after `vkDeviceWaitIdle`, on resize or a present-mode change.
 
-use alloc::vec::Vec;
+use anvil_platform::vec::Vec;
 use core::ptr::null;
 
 use anvil_vk as vk;
@@ -372,7 +372,7 @@ impl Surface {
             (inst.fns.get_physical_device_surface_capabilities_khr)(d.phys, self.surface, &mut caps)
         };
         if r != vk::VkResult::SUCCESS {
-            log::error!("gpu: surface capabilities: {}", r.name());
+            anvil_platform::error!("gpu: surface capabilities: ", r.name());
             return false;
         }
         let extent = if caps.current_extent.width == u32::MAX {
@@ -461,7 +461,7 @@ impl Surface {
             self.destroy_swapchain(old);
         }
         if r != vk::VkResult::SUCCESS {
-            log::error!("gpu: swapchain creation: {}", r.name());
+            anvil_platform::error!("gpu: swapchain creation: ", r.name());
             return false;
         }
         let images = enumerate(|n, p| {
@@ -658,7 +658,7 @@ impl Surface {
                 }
                 return None;
             }
-            log::error!("gpu: acquire: {}", r.name());
+            anvil_platform::error!("gpu: acquire: ", r.name());
             self.dirty = true;
             self.stale = true;
             return None;
@@ -855,7 +855,7 @@ impl Surface {
             self.dirty = true;
             self.stale = true;
         } else if r == vk::VkResult::ERROR_SURFACE_LOST_KHR {
-            log::error!("gpu: surface lost");
+            anvil_platform::error!("gpu: surface lost");
             self.dirty = true;
             self.stale = true;
         } else {

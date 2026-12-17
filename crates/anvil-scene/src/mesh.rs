@@ -44,19 +44,18 @@ mod cache;
 
 pub use cache::{ALGO_VERSION, KeyHasher, Prepare};
 
-use alloc::vec::Vec;
+use anvil_platform::vec::Vec;
 
 use crate::math::{Vec3, Vec3A};
-use anvil_ecs::component::Component;
-use anvil_ecs::prelude::{Res, ResMut, Resource};
-use anvil_platform::collections::{HashMap, HashSet};
+use anvil_ecs::prelude::{Res, ResMut};
+use anvil_platform::collections::{InsertMap, InsertSet};
 
 use crate::assets::{AssetEvent, AssetId, AssetTable, Assets, Handle};
 use crate::primitives::Aabb;
 use crate::transform::Transform;
 use crate::visibility::Visibility;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Indices {
     U16(Vec<u16>),
     U32(Vec<u32>),
@@ -82,7 +81,7 @@ impl Indices {
 }
 
 /// The box of the vertices one joint influences, in the mesh's bind space.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct JointBounds {
     pub joint: u16,
     pub aabb: Aabb,
@@ -91,7 +90,7 @@ pub struct JointBounds {
 /// The [`Aabb`] of every live [`Mesh`], computed once per asset revision by `refresh_mesh_aabbs` (after the asset
 /// flush, before [`crate::visibility::VisibilitySystems::CheckVisibility`]). Drawers that need a mesh's bounds
 /// (the gfx upload) read it instead of rescanning positions. `None` is an empty mesh.
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct MeshAabbs {
     bounds: AssetTable<Mesh, Aabb>,
     changed: AssetTable<Mesh, ()>,
@@ -99,6 +98,7 @@ pub struct MeshAabbs {
     changed_ids: Vec<AssetId<Mesh>>,
     initialized: bool,
 }
+anvil_ecs::resources!(MeshAabbs);
 
 impl MeshAabbs {
     #[inline]
@@ -170,7 +170,7 @@ pub struct SkinBoundsScratch {
 /// A mesh's depth-only geometry ([`Mesh::generate_shadow`]): its position + uv0 pairs welded bit-exactly and two
 /// cache-ordered lists of the mesh's triangles into them, each triangle with its corner order (so its winding).
 /// Empty: none (a depth pass draws the full geometry).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct ShadowGeometry {
     /// Position xyz, uv0 xy: the solid list's vertices in its first-use order, then the cut list's others in its.
     pub vertices: Vec<[f32; 5]>,
@@ -197,11 +197,13 @@ const VERTEX_WORDS: usize = 24;
 /// loader, not one per mesh.
 #[derive(Default)]
 pub struct MeshScratch {
-    by_vertex: HashMap<[u32; VERTEX_WORDS], u32>,
-    by_uv: HashMap<[u32; 5], u32>,
-    by_pos: HashMap<[u32; 3], u32>,
+    // The weld maps and the triangle set: cleared and reserved per mesh, one entry per vertex or triangle
+    // (hundreds to thousands), so window-probed tables.
+    by_vertex: InsertMap<[u32; VERTEX_WORDS], u32>,
+    by_uv: InsertMap<[u32; 5], u32>,
+    by_pos: InsertMap<[u32; 3], u32>,
     /// The triangles kept so far, each rotated to its smallest corner first ([`keep_triangle`]).
-    triangles: HashSet<[u32; 3]>,
+    triangles: InsertSet<[u32; 3]>,
     /// Source vertex → welded vertex, then vertex → its index in fetch order.
     remap: Vec<u32>,
     /// Welded vertex → its position's first welded vertex.
@@ -222,7 +224,7 @@ pub struct MeshScratch {
 }
 
 /// A triangle-list mesh with the engine's fixed vertex layout (module doc).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct Mesh {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
@@ -373,10 +375,7 @@ impl Mesh {
         corners.clear();
         corners.reserve(self.indices.len());
         for_triangles(&self.indices, |t| {
-            debug_assert!(
-                t.iter().all(|&i| (i as usize) < n),
-                "index past the vertices"
-            );
+            debug_assert!(t.iter().all(|&i| (i as usize) < n));
             // SAFETY: indices are in range (the builders' invariant), `remap` has one entry per vertex.
             let t = t.map(|i| unsafe { *remap.get_unchecked(i as usize) });
             if t[0] != t[1] && t[1] != t[2] && t[2] != t[0] {
@@ -488,7 +487,7 @@ impl Mesh {
                 weld(p, [0.0; 2]);
             }
         } else {
-            debug_assert_eq!(self.uv0.len(), self.positions.len(), "uv0 per position");
+            debug_assert!(self.uv0.len() == self.positions.len());
             for (p, &t) in self.positions.iter().zip(&self.uv0) {
                 weld(p, t);
             }
@@ -499,10 +498,7 @@ impl Mesh {
         corners.clear();
         corners.reserve(self.indices.len());
         for_triangles(&self.indices, |t| {
-            debug_assert!(
-                t.iter().all(|&i| (i as usize) < remap.len()),
-                "index past the vertices"
-            );
+            debug_assert!(t.iter().all(|&i| (i as usize) < remap.len()));
             // SAFETY: indices are in range (the builders' invariant), `remap` has one entry per vertex.
             let t = t.map(|i| unsafe { *remap.get_unchecked(i as usize) });
             keep_triangle(t, triangles, corners);
@@ -559,15 +555,15 @@ impl Mesh {
     pub fn plane(size_x: f32, size_z: f32) -> Self {
         let (hx, hz) = (size_x * 0.5, size_z * 0.5);
         Self {
-            positions: alloc::vec![
+            positions: anvil_platform::vec![
                 [-hx, 0.0, -hz],
                 [hx, 0.0, -hz],
                 [-hx, 0.0, hz],
                 [hx, 0.0, hz]
             ],
-            normals: alloc::vec![[0.0, 1.0, 0.0]; 4],
-            uv0: alloc::vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]],
-            indices: Indices::U32(alloc::vec![3, 1, 2, 0, 2, 1]),
+            normals: anvil_platform::vec![[0.0, 1.0, 0.0]; 4],
+            uv0: anvil_platform::vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]],
+            indices: Indices::U32(anvil_platform::vec![3, 1, 2, 0, 2, 1]),
             ..Self::default()
         }
     }
@@ -576,15 +572,15 @@ impl Mesh {
     pub fn rectangle(width: f32, height: f32) -> Self {
         let (hw, hh) = (width * 0.5, height * 0.5);
         Self {
-            positions: alloc::vec![
+            positions: anvil_platform::vec![
                 [hw, hh, 0.0],
                 [-hw, hh, 0.0],
                 [-hw, -hh, 0.0],
                 [hw, -hh, 0.0]
             ],
-            normals: alloc::vec![[0.0, 0.0, 1.0]; 4],
-            uv0: alloc::vec![[1.0, 0.0], [0.0, 0.0], [0.0, 1.0], [1.0, 1.0]],
-            indices: Indices::U32(alloc::vec![0, 1, 2, 0, 2, 3]),
+            normals: anvil_platform::vec![[0.0, 0.0, 1.0]; 4],
+            uv0: anvil_platform::vec![[1.0, 0.0], [0.0, 0.0], [0.0, 1.0], [1.0, 1.0]],
+            indices: Indices::U32(anvil_platform::vec![0, 1, 2, 0, 2, 3]),
             ..Self::default()
         }
     }
@@ -716,7 +712,7 @@ fn for_triangles(indices: &Indices, mut f: impl FnMut([u32; 3])) {
 /// Appends triangle `t` to `list` unless two of its corners are equal or `seen` (the kept triangles, each rotated
 /// to its smallest corner first) holds it in the same rotation (the same winding).
 #[inline]
-fn keep_triangle(t: [u32; 3], seen: &mut HashSet<[u32; 3]>, list: &mut Vec<u32>) {
+fn keep_triangle(t: [u32; 3], seen: &mut InsertSet<[u32; 3]>, list: &mut Vec<u32>) {
     if t[0] == t[1] || t[1] == t[2] || t[2] == t[0] {
         return;
     }
@@ -1200,10 +1196,18 @@ impl Simplify {
     }
 }
 
-#[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
-#[require(Transform, Visibility)]
-#[component(summary_tick)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Mesh3d(pub Handle<Mesh>);
+impl anvil_ecs::component::Component for Mesh3d {
+    const HAS_SUMMARY_TICK: bool = true;
+    fn register_required_components(
+        _requiree: anvil_ecs::component::ComponentId,
+        r: &mut anvil_ecs::component::RequiredComponentsRegistrator,
+    ) {
+        r.register_required::<Transform>(<Transform as ::core::default::Default>::default);
+        r.register_required::<Visibility>(<Visibility as ::core::default::Default>::default);
+    }
+}
 
 impl core::ops::Deref for Mesh3d {
     type Target = Handle<Mesh>;
@@ -1233,10 +1237,12 @@ impl From<&Mesh3d> for AssetId<Mesh> {
 }
 
 /// The per-draw `u32` the shaders read next to the mesh (module doc).
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[component(summary_tick)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct MeshTag {
     pub value: u32,
+}
+impl anvil_ecs::component::Component for MeshTag {
+    const HAS_SUMMARY_TICK: bool = true;
 }
 
 impl core::ops::Deref for MeshTag {

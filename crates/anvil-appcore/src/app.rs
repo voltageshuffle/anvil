@@ -6,7 +6,7 @@ use anvil_ecs::{
     schedule::ScheduleLabel,
     system::ErasedSystem,
 };
-use core::{fmt::Debug, num::NonZero};
+use core::num::NonZero;
 
 /// [`App`] owns the [`World`] and the runner. It automates the setup of a
 /// [standard lifecycle](Main) and provides interface glue for [plugins](`crate::Plugin`).
@@ -14,12 +14,6 @@ use core::{fmt::Debug, num::NonZero};
 pub struct App {
     world: World,
     runner: fn(App) -> AppExit,
-}
-
-impl Debug for App {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "App")
-    }
 }
 
 impl Default for App {
@@ -132,7 +126,7 @@ impl App {
         self
     }
 
-    /// Adds a [`Plugin`], or a tuple of plugins.
+    /// Adds a [`Plugin`](crate::plugin::Plugin), or a tuple of plugins.
     #[track_caller]
     pub fn add_plugins<M>(&mut self, plugins: impl Plugins<M>) -> &mut Self {
         plugins.add_to_app(self);
@@ -195,7 +189,7 @@ fn run_once(mut app: App) -> AppExit {
 }
 
 /// A [`Message`] that makes the app exit. Write it from any system.
-#[derive(Message, Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub enum AppExit {
     /// The app exited without error.
     #[default]
@@ -203,6 +197,7 @@ pub enum AppExit {
     /// The app exited with an error code.
     Error(NonZero<u8>),
 }
+anvil_ecs::messages!(AppExit);
 
 impl AppExit {
     /// Creates an [`AppExit::Error`] with code 1.

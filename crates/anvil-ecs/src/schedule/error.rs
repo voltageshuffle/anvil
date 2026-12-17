@@ -1,5 +1,5 @@
-use alloc::{format, string::String, vec::Vec};
-use core::fmt::Write as _;
+use anvil_platform::fmtln;
+use anvil_platform::{format, string::String, vec::Vec};
 
 use crate::schedule::{
     NodeId, ScheduleGraph, SystemKey,
@@ -8,7 +8,6 @@ use crate::schedule::{
 
 /// Why [`Schedule::initialize`](crate::schedule::Schedule::initialize) failed; `describe` names the nodes.
 #[non_exhaustive]
-#[derive(Debug)]
 pub enum ScheduleBuildError {
     HierarchySort(DiGraphToposortError<NodeId>),
     DependencySort(DiGraphToposortError<NodeId>),
@@ -21,9 +20,10 @@ impl ScheduleBuildError {
         match self {
             ScheduleBuildError::HierarchySort(DiGraphToposortError::Loop(node_id)) => {
                 format!(
-                    "{} `{}` contains itself",
                     node_id.kind(),
-                    graph.get_node_name(node_id)
+                    " `",
+                    graph.get_node_name(node_id),
+                    "` contains itself"
                 )
             }
             ScheduleBuildError::HierarchySort(DiGraphToposortError::Cycle(cycles)) => {
@@ -49,9 +49,10 @@ impl ScheduleBuildError {
 
     fn dependency_loop_to_string(node_id: &NodeId, graph: &ScheduleGraph) -> String {
         format!(
-            "{} `{}` has been told to run before itself",
             node_id.kind(),
-            graph.get_node_name(node_id)
+            " `",
+            graph.get_node_name(node_id),
+            "` has been told to run before itself"
         )
     }
 
@@ -75,23 +76,28 @@ impl ScheduleBuildError {
         first_link: &str,
         link: &str,
     ) -> String {
-        let mut message = format!("schedule has {} {what} cycle(s):\n", cycles.len());
+        let mut message = format!("schedule has ", cycles.len(), " ", what, " cycle(s):\n");
         for (i, cycle) in cycles.iter().enumerate() {
             let mut names = cycle
                 .iter()
                 .map(|&id| (id.kind(), graph.get_node_name(&id.into())));
             let (first_kind, first_name) = names.next().unwrap();
-            writeln!(
+            fmtln!(
                 message,
-                "cycle {}: {first_kind} `{first_name}` {first_link}",
+                "cycle ",
                 i + 1,
-            )
-            .unwrap();
-            writeln!(message, "{first_kind} `{first_name}`").unwrap();
+                ": ",
+                first_kind,
+                " `",
+                first_name,
+                "` ",
+                first_link
+            );
+            fmtln!(message, first_kind, " `", first_name, "`");
             for (kind, name) in names.chain(core::iter::once((first_kind, first_name))) {
-                writeln!(message, " ... which {link} {kind} `{name}`").unwrap();
+                fmtln!(message, " ... which ", link, " ", kind, " `", name, "`");
             }
-            writeln!(message).unwrap();
+            fmtln!(message);
         }
         message
     }

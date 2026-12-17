@@ -1,28 +1,42 @@
 //! Directed graph whose node values are mapping keys, based on petgraph's `GraphMap`.
+//!
+//! Nodes are stored in insertion order (`keys`, `adjacent`, parallel `Vec`s) and located through
+//! `slot`, a table indexed by [`GraphNodeId::dense`] holding the node's position (or [`NONE`]).
+//! Node ids are small dense indices, so a lookup is one bounds check and one load; there is no hashing.
+//! Removing a node moves the last node into its position. Only the edge-existence set is hashed, since
+//! its key space (node pairs) is not dense.
 
-use alloc::{vec, vec::Vec};
-use core::{fmt::Debug, hash::Hash};
+use anvil_platform::slice::SliceExt;
+use anvil_platform::{vec, vec::Vec};
+use core::hash::Hash;
 
 use anvil_base::{
     collections::{HashMap, HashSet},
     hash::FixedHasher,
 };
-use indexmap::IndexMap;
-use smallvec::SmallVec;
 
 use Direction::{Incoming, Outgoing};
 
 /// Types that can be used as node identifiers in a [`DiGraph`].
-pub trait GraphNodeId: Copy + Eq + Hash + Ord + Debug {
-    type Adjacent: Copy + Debug + From<(Self, Direction)> + Into<(Self, Direction)>;
-    type Edge: Copy + Eq + Hash + Debug + From<(Self, Self)> + Into<(Self, Self)>;
+pub trait GraphNodeId: Copy + Eq + Hash + Ord {
+    type Adjacent: Copy + From<(Self, Direction)> + Into<(Self, Direction)>;
+    type Edge: Copy + Eq + Hash + From<(Self, Self)> + Into<(Self, Self)>;
 
     fn kind(&self) -> &'static str;
+
+    /// A unique index for this id, small and dense (ids are allocated from zero) since it addresses
+    /// per-node tables.
+    fn dense(self) -> usize;
 }
+
+/// `slot` entry of an absent node.
+const NONE: u32 = u32::MAX;
 
 #[derive(Clone)]
 pub struct DiGraph<N: GraphNodeId> {
-    nodes: IndexMap<N, Vec<N::Adjacent>, FixedHasher>,
+    keys: Vec<N>,
+    adjacent: Vec<Vec<N::Adjacent>>,
+    slot: Vec<u32>,
     edges: HashSet<N::Edge>,
 }
 
@@ -35,23 +49,63 @@ impl<N: GraphNodeId> Default for DiGraph<N> {
 impl<N: GraphNodeId> DiGraph<N> {
     pub fn with_capacity(nodes: usize, edges: usize) -> Self {
         Self {
-            nodes: IndexMap::with_capacity_and_hasher(nodes, FixedHasher::default()),
+            keys: Vec::with_capacity(nodes),
+            adjacent: Vec::with_capacity(nodes),
+            slot: Vec::new(),
             edges: HashSet::with_capacity_and_hasher(edges, FixedHasher::default()),
         }
     }
 
+    /// The position of `n` in insertion order, if present.
+    #[inline]
+    fn index_of(&self, n: N) -> Option<usize> {
+        match self.slot.get(n.dense()) {
+            Some(&slot) if slot != NONE => Some(slot as usize),
+            _ => None,
+        }
+    }
+
+    /// Appends the absent node `n` with its links and returns its position.
+    fn push_node(&mut self, n: N, links: Vec<N::Adjacent>) -> usize {
+        debug_assert!(self.index_of(n).is_none());
+        let dense = n.dense();
+        if dense >= self.slot.len() {
+            self.slot.resize(dense + 1, NONE);
+        }
+        let index = self.keys.len();
+        self.slot[dense] = index as u32;
+        self.keys.push(n);
+        self.adjacent.push(links);
+        index
+    }
+
+    /// The position of `n`, appending it without links when absent.
+    #[inline]
+    fn index_or_push(&mut self, n: N) -> usize {
+        match self.index_of(n) {
+            Some(index) => index,
+            None => self.push_node(n, Vec::new()),
+        }
+    }
+
     pub fn node_count(&self) -> usize {
-        self.nodes.len()
+        self.keys.len()
     }
 
     pub fn add_node(&mut self, n: N) {
-        self.nodes.entry(n).or_default();
+        self.index_or_push(n);
     }
 
     pub fn remove_node(&mut self, n: N) {
-        let Some(links) = self.nodes.swap_remove(&n) else {
+        let Some(index) = self.index_of(n) else {
             return;
         };
+        self.slot[n.dense()] = NONE;
+        self.keys.swap_remove(index);
+        let links = self.adjacent.swap_remove(index);
+        if let Some(&moved) = self.keys.get(index) {
+            self.slot[moved.dense()] = index as u32;
+        }
 
         for (succ, dir) in links.into_iter().map(N::Adjacent::into) {
             let edge = if dir == Outgoing {
@@ -65,28 +119,25 @@ impl<N: GraphNodeId> DiGraph<N> {
     }
 
     pub fn contains_node(&self, n: N) -> bool {
-        self.nodes.contains_key(&n)
+        self.index_of(n).is_some()
     }
 
     pub fn add_edge(&mut self, a: N, b: N) {
         if self.edges.insert(N::Edge::from((a, b))) {
-            self.nodes
-                .entry(a)
-                .or_insert_with(|| Vec::with_capacity(1))
-                .push(N::Adjacent::from((b, Outgoing)));
+            let index = self.index_or_push(a);
+            self.adjacent[index].push(N::Adjacent::from((b, Outgoing)));
             if a != b {
-                self.nodes
-                    .entry(b)
-                    .or_insert_with(|| Vec::with_capacity(1))
-                    .push(N::Adjacent::from((a, Incoming)));
+                let index = self.index_or_push(b);
+                self.adjacent[index].push(N::Adjacent::from((a, Incoming)));
             }
         }
     }
 
     fn remove_single_edge(&mut self, a: N, b: N, dir: Direction) -> bool {
-        let Some(sus) = self.nodes.get_mut(&a) else {
+        let Some(index) = self.index_of(a) else {
             return false;
         };
+        let sus = &mut self.adjacent[index];
 
         let Some(index) = sus
             .iter()
@@ -118,7 +169,7 @@ impl<N: GraphNodeId> DiGraph<N> {
     }
 
     pub fn nodes(&self) -> impl DoubleEndedIterator<Item = N> + ExactSizeIterator<Item = N> + '_ {
-        self.nodes.keys().copied()
+        self.keys.iter().copied()
     }
 
     pub fn neighbors(&self, a: N) -> impl DoubleEndedIterator<Item = N> + '_ {
@@ -130,8 +181,8 @@ impl<N: GraphNodeId> DiGraph<N> {
         a: N,
         dir: Direction,
     ) -> impl DoubleEndedIterator<Item = N> + '_ {
-        let iter = match self.nodes.get(&a) {
-            Some(neigh) => neigh.iter(),
+        let iter = match self.index_of(a) {
+            Some(index) => self.adjacent[index].iter(),
             None => [].iter(),
         };
 
@@ -153,8 +204,13 @@ impl<N: GraphNodeId> DiGraph<N> {
         self.edges.iter().copied().map(N::Edge::into)
     }
 
+    /// The position of `ix` in [`DiGraph::nodes`] order; `ix` must be a node of this graph.
+    #[inline]
     pub(crate) fn to_index(&self, ix: N) -> usize {
-        self.nodes.get_index_of(&ix).unwrap()
+        debug_assert!(self.index_of(ix).is_some());
+        // SAFETY: the caller passes a node of this graph (edges only join present nodes), so
+        // `dense()` is within `slot` and the entry is set.
+        unsafe { *self.slot.get_unchecked(ix.dense()) as usize }
     }
 
     pub fn try_convert<T>(self) -> Result<DiGraph<T>, N::Error>
@@ -162,18 +218,15 @@ impl<N: GraphNodeId> DiGraph<N> {
         N: TryInto<T>,
         T: GraphNodeId,
     {
-        fn try_convert_node<N: GraphNodeId + TryInto<T>, T: GraphNodeId>(
-            (key, adj): (N, Vec<N::Adjacent>),
-        ) -> Result<(T, Vec<T::Adjacent>), N::Error> {
-            let key = key.try_into()?;
-            let adj = adj
-                .into_iter()
+        fn try_convert_adjacent<N: GraphNodeId + TryInto<T>, T: GraphNodeId>(
+            adj: Vec<N::Adjacent>,
+        ) -> Result<Vec<T::Adjacent>, N::Error> {
+            adj.into_iter()
                 .map(|node| {
                     let (id, dir) = node.into();
                     Ok(T::Adjacent::from((id.try_into()?, dir)))
                 })
-                .collect::<Result<_, N::Error>>()?;
-            Ok((key, adj))
+                .collect()
         }
         fn try_convert_edge<N: GraphNodeId + TryInto<T>, T: GraphNodeId>(
             edge: N::Edge,
@@ -182,17 +235,17 @@ impl<N: GraphNodeId> DiGraph<N> {
             Ok(T::Edge::from((a.try_into()?, b.try_into()?)))
         }
 
-        let nodes = self
-            .nodes
-            .into_iter()
-            .map(try_convert_node::<N, T>)
-            .collect::<Result<_, N::Error>>()?;
-        let edges = self
+        let mut converted = DiGraph::<T>::with_capacity(self.keys.len(), 0);
+        for (key, adj) in self.keys.into_iter().zip(self.adjacent) {
+            let key: T = key.try_into()?;
+            converted.push_node(key, try_convert_adjacent::<N, T>(adj)?);
+        }
+        converted.edges = self
             .edges
             .into_iter()
             .map(try_convert_edge::<N, T>)
             .collect::<Result<_, N::Error>>()?;
-        Ok(DiGraph { nodes, edges })
+        Ok(converted)
     }
 
     pub fn toposort(&self, mut scratch: Vec<N>) -> Result<Vec<N>, DiGraphToposortError<N>> {
@@ -205,12 +258,12 @@ impl<N: GraphNodeId> DiGraph<N> {
         let mut top_sorted_nodes = scratch;
         let mut sccs_with_cycles = Vec::new();
 
-        for scc in self.iter_sccs() {
-            top_sorted_nodes.extend_from_slice(&scc);
+        self.for_each_scc(|scc| {
+            top_sorted_nodes.extend_from_slice(scc);
             if scc.len() > 1 {
-                sccs_with_cycles.push(scc);
+                sccs_with_cycles.push(scc.to_vec());
             }
-        }
+        });
 
         if sccs_with_cycles.is_empty() {
             top_sorted_nodes.reverse();
@@ -227,7 +280,7 @@ impl<N: GraphNodeId> DiGraph<N> {
 
     fn simple_cycles_in_component(&self, scc: &[N]) -> Vec<Vec<N>> {
         let mut cycles = vec![];
-        let mut sccs = vec![SmallVec::<[N; 4]>::from_slice(scc)];
+        let mut sccs = vec![scc.to_vec()];
 
         while let Some(mut scc) = sccs.pop() {
             let mut subgraph = DiGraph::<N>::with_capacity(scc.len(), 0);
@@ -300,26 +353,29 @@ impl<N: GraphNodeId> DiGraph<N> {
 
             subgraph.remove_node(root);
 
-            sccs.extend(subgraph.iter_sccs().filter(|scc| scc.len() > 1));
+            subgraph.for_each_scc(|scc| {
+                if scc.len() > 1 {
+                    sccs.push(scc.to_vec());
+                }
+            });
         }
 
         cycles
     }
 
-    pub(crate) fn iter_sccs(&self) -> impl Iterator<Item = SmallVec<[N; 4]>> + '_ {
-        super::tarjan_scc::new_tarjan_scc(self)
+    pub(crate) fn for_each_scc(&self, f: impl FnMut(&[N])) {
+        super::tarjan_scc::for_each_scc(self, f);
     }
 }
 
 /// Error returned when topologically sorting a directed graph fails: a self-loop node, or the simple cycles.
-#[derive(Debug)]
 pub enum DiGraphToposortError<N: GraphNodeId> {
     Loop(N),
     Cycle(Vec<Vec<N>>),
 }
 
 /// Edge direction.
-#[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Ord, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, PartialOrd, Ord, Eq, Hash)]
 #[repr(u8)]
 pub enum Direction {
     Outgoing = 0,

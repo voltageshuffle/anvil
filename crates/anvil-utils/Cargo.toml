@@ -5,16 +5,16 @@ name = "anvil-utils"
 version.workspace = true
 edition = "2024"
 description = "Small shared utilities for the engine: TypeId hash maps, DebugName, OnDrop"
-readme = "README.md"
 license = "MIT OR Apache-2.0"
 
+# No tests; `clippy --all-targets` still builds the lib test, on the dev-dependency's runner (`lib.rs`).
 [lib]
-name = "anvil_utils"
-path = "src/lib.rs"
+test = false
+doctest = false
 
 [features]
 debug = []
 
 [dependencies]
-disqualified = { version = "1.0", default-features = false }
 anvil-base = { path = "../anvil-base" }
+anvil-platform = { path = "../anvil-platform" }

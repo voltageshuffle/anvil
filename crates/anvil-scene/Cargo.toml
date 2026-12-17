@@ -7,13 +7,11 @@ edition = "2024"
 description = "Scene data: the engine's own transform, mesh, image, camera, light and visibility types over the engine's ECS crates"
 license = "MIT"
 
-[features]
-# `Pod` / `Zeroable` for the maths types (GPU uploads).
-bytemuck = ["dep:bytemuck"]
+[lib]
+doctest = false
 
 [dependencies]
 anvil-appcore = { path = "../anvil-appcore" }
+anvil-base = { path = "../anvil-base" }
 anvil-ecs = { path = "../anvil-ecs" }
 anvil-platform = { path = "../anvil-platform" }
-bytemuck = { workspace = true, optional = true }
-foldhash.workspace = true

@@ -1,4 +1,4 @@
-use alloc::vec::Vec;
+use anvil_platform::vec::Vec;
 
 mod dag;
 mod graph_map;

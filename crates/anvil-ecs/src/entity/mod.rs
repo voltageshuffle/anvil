@@ -4,23 +4,25 @@ mod allocator;
 mod hash;
 pub use hash::*;
 
+use crate::nonmax::NonMaxU32;
 use crate::{
     archetype::{ArchetypeId, ArchetypeRow},
     storage::{SparseSetIndex, TableId, TableRow},
 };
-use alloc::vec::Vec;
-use core::{fmt, hash::Hash, mem, num::NonZero};
-use log::warn;
-use nonmax::NonMaxU32;
+use anvil_platform::error::Cause;
+use anvil_platform::fmt::{Fmt, Sink};
+use anvil_platform::log::warn;
+use anvil_platform::vec::Vec;
+use core::{hash::Hash, mem, num::NonZero};
 
 /// This represents the index of an [`Entity`] within the [`Entities`] array.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(transparent)]
 pub struct EntityIndex(NonMaxU32);
 
-impl fmt::Display for EntityIndex {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(&self.0, f)
+impl Fmt for EntityIndex {
+    fn fmt<S: Sink + ?Sized>(&self, f: &mut S) {
+        self.0.fmt(f)
     }
 }
 
@@ -62,13 +64,13 @@ impl SparseSetIndex for EntityIndex {
 }
 
 /// This tracks different versions or generations of an [`EntityIndex`].
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(transparent)]
 pub struct EntityGeneration(u32);
 
-impl fmt::Display for EntityGeneration {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(&self.0, f)
+impl Fmt for EntityGeneration {
+    fn fmt<S: Sink + ?Sized>(&self, f: &mut S) {
+        self.0.fmt(f)
     }
 }
 
@@ -92,13 +94,33 @@ impl EntityGeneration {
     }
 }
 
-/// Unique identifier for an entity in a [`World`].
+/// Unique identifier for an entity in a [`World`](crate::world::World).
 #[derive(Clone, Copy)]
 #[repr(C, align(8))]
 pub struct Entity {
     index: EntityIndex,
     generation: EntityGeneration,
 }
+
+/// Raw key: `index | generation << 32` with the real (not bit-inverted) index. The two raw values the id maps
+/// reserve need a generation above 1.6 billion on one slot; the maps `debug_assert` them.
+impl anvil_platform::collections::IdKey for Entity {
+    type Raw = u64;
+
+    #[inline(always)]
+    fn to_raw(self) -> u64 {
+        u64::from(self.index.index()) | (u64::from(self.generation.to_bits()) << 32)
+    }
+
+    #[inline(always)]
+    fn from_raw(raw: u64) -> Self {
+        // SAFETY: `raw` came from `to_raw`, whose index half is below `u32::MAX`.
+        let index = EntityIndex::new(unsafe { NonMaxU32::new_unchecked(raw as u32) });
+        Self::from_index_and_generation(index, EntityGeneration::from_bits((raw >> 32) as u32))
+    }
+}
+
+anvil_platform::small_key!(Entity => u64);
 
 impl PartialEq for Entity {
     #[inline]
@@ -155,7 +177,7 @@ impl Entity {
     pub const fn from_bits(bits: u64) -> Self {
         match Self::try_from_bits(bits) {
             Some(entity) => entity,
-            None => panic!("invalid entity bits"),
+            None => panic!(),
         }
     }
 
@@ -190,22 +212,12 @@ impl Entity {
     }
 }
 
-impl fmt::Debug for Entity {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(self, f)
-    }
-}
-
-impl fmt::Display for Entity {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Fmt for Entity {
+    fn fmt<S: Sink + ?Sized>(&self, f: &mut S) {
         if self == &Self::PLACEHOLDER {
-            f.pad("PLACEHOLDER")
+            f.put("PLACEHOLDER");
         } else {
-            f.pad(&alloc::fmt::format(format_args!(
-                "{}v{}",
-                self.index(),
-                self.generation()
-            )))
+            anvil_platform::fmt!(f, self.index(), "v", self.generation());
         }
     }
 }
@@ -218,7 +230,7 @@ impl SparseSetIndex for Entity {
 }
 
 /// Allocates [`Entity`] ids uniquely.
-#[derive(Default, Debug)]
+#[derive(Default)]
 pub struct EntityAllocator {
     pub(crate) inner: allocator::Allocator,
 }
@@ -238,7 +250,7 @@ impl EntityAllocator {
 }
 
 /// [`Entities`] tracks all known [`EntityIndex`]s and their metadata.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Entities {
     meta: Vec<EntityMeta>,
 }
@@ -256,10 +268,12 @@ impl Entities {
                 meta.generation = generation;
                 if aliased {
                     warn!(
-                        "EntityIndex({index}) generation wrapped on world clear, aliasing may occur"
+                        "EntityIndex(",
+                        index, ") generation wrapped on world clear, aliasing may occur"
                     );
                 }
-                let index = EntityIndex::new(NonMaxU32::new(index as u32).unwrap());
+                // SAFETY: `meta` holds fewer than `u32::MAX` entries (indices are allocated below `u32::MAX`).
+                let index = EntityIndex::new(unsafe { NonMaxU32::new_unchecked(index as u32) });
                 allocator.free(Entity::from_index_and_generation(index, generation));
             }
         }
@@ -369,7 +383,10 @@ impl Entities {
         let (new_generation, aliased) = meta.generation.after_versions_and_could_alias(generations);
         meta.generation = new_generation;
         if aliased {
-            warn!("EntityIndex({index}) generation wrapped on Entities::free, aliasing may occur",);
+            warn!(
+                "EntityIndex(",
+                index, ") generation wrapped on Entities::free, aliasing may occur"
+            );
         }
 
         Entity::from_index_and_generation(index, meta.generation)
@@ -394,49 +411,101 @@ impl Entities {
 }
 
 /// An error that occurs when a specified [`Entity`] can not be spawned.
-#[derive(thiserror::Error, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SpawnError {
-    #[error("Invalid id: {0}")]
     Invalid(InvalidEntityError),
-    #[error("The entity can not be spawned as it already has a location.")]
     AlreadySpawned,
 }
 
-#[derive(thiserror::Error, Debug, Clone, Copy, PartialEq, Eq)]
-#[error(
-    "The entity with ID {entity} is invalid; its index now has generation {current_generation}."
-)]
+impl Fmt for SpawnError {
+    fn fmt<S: Sink + ?Sized>(&self, f: &mut S) {
+        match self {
+            Self::Invalid(e) => anvil_platform::fmt!(f, "Invalid id: ", e),
+            Self::AlreadySpawned => {
+                f.put("The entity can not be spawned as it already has a location.")
+            }
+        }
+    }
+}
+
+impl Cause for SpawnError {}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct InvalidEntityError {
     pub entity: Entity,
     pub current_generation: EntityGeneration,
 }
 
+impl Fmt for InvalidEntityError {
+    fn fmt<S: Sink + ?Sized>(&self, f: &mut S) {
+        anvil_platform::fmt!(
+            f,
+            "The entity with ID ",
+            self.entity,
+            " is invalid; its index now has generation ",
+            self.current_generation,
+            "."
+        )
+    }
+}
+
+impl Cause for InvalidEntityError {}
+
 /// An error that occurs when a specified [`Entity`] is certain to be valid and is expected to be spawned but is not spawned yet.
-#[derive(thiserror::Error, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct EntityValidButNotSpawnedError {
     pub entity: Entity,
 }
 
-impl fmt::Display for EntityValidButNotSpawnedError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "The entity with ID {} is not spawned.", self.entity)
+impl Fmt for EntityValidButNotSpawnedError {
+    fn fmt<S: Sink + ?Sized>(&self, f: &mut S) {
+        anvil_platform::fmt!(f, "The entity with ID ", self.entity, " is not spawned.")
     }
 }
 
+impl Cause for EntityValidButNotSpawnedError {}
+
 /// An error that occurs when a specified [`Entity`] is expected to be valid and spawned but is not.
-#[derive(thiserror::Error, Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Eq, PartialEq)]
 pub enum EntityNotSpawnedError {
-    #[error(
-        "Entity despawned: {0}\nNote that interacting with a despawned entity is the most common cause of this error but there are others"
-    )]
-    Invalid(#[from] InvalidEntityError),
-    #[error(
-        "Entity not yet spawned: {0}\nNote that interacting with a not-yet-spawned entity is the most common cause of this error but there are others"
-    )]
-    ValidButNotSpawned(#[from] EntityValidButNotSpawnedError),
+    Invalid(InvalidEntityError),
+    ValidButNotSpawned(EntityValidButNotSpawnedError),
 }
 
-#[derive(Copy, Clone, Debug)]
+impl Fmt for EntityNotSpawnedError {
+    fn fmt<S: Sink + ?Sized>(&self, f: &mut S) {
+        match self {
+            Self::Invalid(e) => anvil_platform::fmt!(
+                f,
+                "Entity despawned: ",
+                e,
+                "\nNote that interacting with a despawned entity is the most common cause of this error but there are others"
+            ),
+            Self::ValidButNotSpawned(e) => anvil_platform::fmt!(
+                f,
+                "Entity not yet spawned: ",
+                e,
+                "\nNote that interacting with a not-yet-spawned entity is the most common cause of this error but there are others"
+            ),
+        }
+    }
+}
+
+impl Cause for EntityNotSpawnedError {}
+
+impl From<InvalidEntityError> for EntityNotSpawnedError {
+    fn from(e: InvalidEntityError) -> Self {
+        Self::Invalid(e)
+    }
+}
+
+impl From<EntityValidButNotSpawnedError> for EntityNotSpawnedError {
+    fn from(e: EntityValidButNotSpawnedError) -> Self {
+        Self::ValidButNotSpawned(e)
+    }
+}
+
+#[derive(Copy, Clone)]
 struct EntityMeta {
     generation: EntityGeneration,
     location: Option<EntityLocation>,
@@ -450,7 +519,7 @@ impl EntityMeta {
 }
 
 /// A location of an entity in an archetype.
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Copy, Clone, PartialEq)]
 #[repr(align(8))]
 pub struct EntityLocation {
     pub archetype_id: ArchetypeId,

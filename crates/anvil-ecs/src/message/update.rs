@@ -1,9 +1,9 @@
 use crate::{change_detection::Tick, message::MessageRegistry, system::Local, world::World};
-use anvil_ecs_macros::SystemSet;
 
 #[doc(hidden)]
-#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct MessageUpdateSystems;
+crate::system_sets!(MessageUpdateSystems);
 
 /// Steps every registered queue once per frame (see [`MessageRegistry`]); `[simulation, frame]` last-step ticks.
 pub fn message_update_system(world: &mut World, mut last_change_ticks: Local<[Tick; 2]>) {

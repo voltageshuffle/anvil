@@ -10,9 +10,10 @@ use crate::change_detection::{CHECK_TICK_THRESHOLD, MAX_CHANGE_AGE, MutUntyped, 
 use crate::component::{Mutable, StorageType};
 use crate::prelude::*;
 use crate::query::QueryFilter;
-use crate::schedule::{ScheduleConfigs, ScheduleLabel, SystemSet};
+use crate::schedule::{ScheduleConfigs, SystemSet};
 use crate::system::ErasedSystem;
-use alloc::{collections::BTreeMap, format, sync::Arc, vec, vec::Vec};
+use anvil_platform::slice::SliceExt;
+use anvil_platform::{collections::SortedMap, vec, vec::Vec};
 use core::sync::atomic::{AtomicU32, Ordering};
 
 struct Lcg(u64);
@@ -27,10 +28,10 @@ impl Lcg {
     }
 }
 
-#[derive(Component)]
 struct Val(u32);
+crate::components!(Val);
 
-#[test]
+#[test_case]
 fn reused_indices_get_new_generations_and_stale_handles_stay_dead() {
     const N: u32 = 5000;
     let mut world = World::new();
@@ -40,66 +41,52 @@ fn reused_indices_get_new_generations_and_stale_handles_stay_dead() {
     }
     let new: Vec<Entity> = (0..N).map(|i| world.spawn(Val(N + i)).id()).collect();
 
-    let mut by_index = BTreeMap::new();
+    let mut by_index = SortedMap::new();
     for e in &new {
-        assert!(
-            by_index.insert(e.index_u32(), *e).is_none(),
-            "{e} handed out twice"
-        );
+        assert!(by_index.insert(e.index_u32(), *e).is_none());
     }
     let mut reused = 0;
     for e in &old {
-        assert!(world.get::<Val>(*e).is_none(), "stale {e} resolved");
-        assert!(world.get_entity(*e).is_err(), "stale {e} resolved");
-        assert!(!world.despawn(*e), "stale {e} despawned something");
+        assert!(world.get::<Val>(*e).is_none());
+        assert!(world.get_entity(*e).is_err());
+        assert!(!world.despawn(*e));
         if let Some(now) = by_index.get(&e.index_u32()) {
             reused += 1;
-            assert_eq!(
-                now.generation().to_bits(),
-                e.generation().to_bits() + 1,
-                "index {} was recycled without bumping its generation",
-                e.index_u32()
-            );
+            assert!(now.generation().to_bits() == e.generation().to_bits() + 1);
         }
     }
-    assert!(
-        reused >= N - 128,
-        "only {reused} of {N} indices were recycled"
-    );
+    assert!(reused >= N - 128);
     for (i, e) in new.iter().enumerate() {
-        assert_eq!(world.get::<Val>(*e).unwrap().0, N + i as u32);
+        assert!((world.get::<Val>(*e).unwrap().0) == (N + i as u32));
     }
-    assert_eq!(world.entities().count_spawned(), N);
+    assert!(world.entities().count_spawned() == N);
 }
 
-#[test]
+#[test_case]
 fn despawn_all_where_recycles_entity_indices() {
     const N: u32 = 600;
     let mut world = World::new();
     let old: Vec<Entity> = (0..N).map(|i| world.spawn(Val(i)).id()).collect();
     world.despawn_all_where::<&Val, ()>(|_| true);
-    assert_eq!(world.entities().count_spawned(), 0);
+    assert!(world.entities().count_spawned() == 0);
     let new: Vec<Entity> = (0..N).map(|i| world.spawn(Val(i)).id()).collect();
     for e in &new {
-        assert!(
-            !old.contains(e),
-            "{e} was handed out again with its old generation"
-        );
+        assert!(!old.contains(e));
     }
     let reused = new
         .iter()
         .filter(|e| old.iter().any(|o| o.index() == e.index()))
         .count() as u32;
-    assert!(
-        reused >= N - 128,
-        "only {reused} of {N} despawned indices were recycled"
-    );
+    assert!(reused >= N - 128);
 }
 
 struct Counted {
     slot: usize,
-    counts: Arc<[AtomicU32]>,
+    counts: &'static [AtomicU32],
 }
+
+/// Per-slot drop counts of [`Counted`] (one test uses them, zeroing them per seed).
+static COUNTS: [AtomicU32; 2000] = [const { AtomicU32::new(0) }; 2000];
 
 impl Drop for Counted {
     fn drop(&mut self) {
@@ -107,12 +94,12 @@ impl Drop for Counted {
     }
 }
 
-#[derive(Component)]
 struct Mark;
-#[derive(Component)]
+crate::components!(Mark);
 struct T1(Counted);
-#[derive(Component)]
+crate::components!(T1);
 struct T2(Counted);
+crate::components!(T2);
 struct S1(Counted);
 struct S2(Counted);
 
@@ -157,11 +144,15 @@ fn remove_kind(world: &mut World, e: Entity, kind: usize) {
     };
 }
 
-#[test]
+#[test_case]
 fn storage_matches_a_model_under_random_structural_changes() {
     for seed in 1..=30u64 {
         let mut rng = Lcg(seed * 982451653);
-        let counts: Arc<[AtomicU32]> = (0..2000).map(|_| AtomicU32::new(0)).collect();
+        // Components are `'static`: the drop counters are a static, zeroed per seed.
+        let counts: &'static [AtomicU32] = &COUNTS;
+        for c in counts {
+            c.store(0, Ordering::Relaxed);
+        }
         let mut alive: Vec<bool> = Vec::new();
         let mut world = World::new();
         let mut model: Vec<(Entity, Held)> = Vec::new();
@@ -170,10 +161,10 @@ fn storage_matches_a_model_under_random_structural_changes() {
             alive.push(true);
             Counted {
                 slot: alive.len() - 1,
-                counts: counts.clone(),
+                counts,
             }
         };
-        for step in 0..200 {
+        for _ in 0..200 {
             match rng.next(18) {
                 0..=2 => {
                     let e = world.spawn(Mark).id();
@@ -248,19 +239,14 @@ fn storage_matches_a_model_under_random_structural_changes() {
                 _ => {}
             }
 
-            let at = |what: &str| format!("seed {seed} step {step}: {what}");
             for (e, held) in &model {
                 for kind in 0..KINDS {
-                    assert_eq!(slot_of(&world, *e, kind), held[kind], "{}", at("get"));
+                    assert!(slot_of(&world, *e, kind) == held[kind]);
                 }
-                assert!(world.get::<Mark>(*e).is_some(), "{}", at("marker lost"));
+                assert!(world.get::<Mark>(*e).is_some());
             }
             for e in &dead {
-                assert!(
-                    world.get_entity(*e).is_err(),
-                    "{}",
-                    at("despawned entity resolves")
-                );
+                assert!(world.get_entity(*e).is_err());
             }
             let rows = |select: &dyn Fn(&Held) -> bool| {
                 let mut v: Vec<(u32, Held)> = model
@@ -281,7 +267,7 @@ fn storage_matches_a_model_under_random_structural_changes() {
                 .into_iter()
                 .map(|(i, h)| (i, h[0].unwrap()))
                 .collect();
-            assert_eq!(got, want, "{}", at("Query<&T1>"));
+            assert!(got == want);
 
             let mut q = world.query::<(Entity, &S1, &T2)>();
             let mut got: Vec<_> = q
@@ -293,7 +279,7 @@ fn storage_matches_a_model_under_random_structural_changes() {
                 .into_iter()
                 .map(|(i, h)| (i, h[2].unwrap(), h[1].unwrap()))
                 .collect();
-            assert_eq!(got, want, "{}", at("Query<(&S1, &T2)>"));
+            assert!(got == want);
 
             let mut q =
                 world.query_filtered::<(Entity, &S2), (With<Mark>, Without<T2>, Without<S1>)>();
@@ -306,12 +292,7 @@ fn storage_matches_a_model_under_random_structural_changes() {
                 .into_iter()
                 .map(|(i, h)| (i, h[3].unwrap()))
                 .collect();
-            assert_eq!(
-                got,
-                want,
-                "{}",
-                at("Query<&S2, (Without<T2>, Without<S1>)>")
-            );
+            assert!(got == want);
 
             let mut q =
                 world.query_filtered::<(Entity, Option<&S1>, Has<T1>, Has<S2>), With<Mark>>();
@@ -324,12 +305,7 @@ fn storage_matches_a_model_under_random_structural_changes() {
                 .into_iter()
                 .map(|(i, h)| (i, h[2], h[0].is_some(), h[3].is_some()))
                 .collect();
-            assert_eq!(
-                got,
-                want,
-                "{}",
-                at("Query<(Option<&S1>, Has<T1>, Has<S2>)>")
-            );
+            assert!(got == want);
 
             let mut q = world.query_filtered::<Entity, (With<Mark>, Or<(With<T2>, With<S2>)>)>();
             let mut got: Vec<_> = q.iter(&world).map(|e| e.index_u32()).collect();
@@ -338,50 +314,30 @@ fn storage_matches_a_model_under_random_structural_changes() {
                 .into_iter()
                 .map(|(i, _)| i)
                 .collect();
-            assert_eq!(
-                got,
-                want,
-                "{}",
-                at("Query<Entity, Or<(With<T2>, With<S2>)>>")
-            );
+            assert!(got == want);
 
             for slot in 0..alive.len() {
                 let drops = counts[slot].load(Ordering::Relaxed);
-                assert_eq!(
-                    drops,
-                    u32::from(!alive[slot]),
-                    "{}",
-                    at(&format!(
-                        "slot {slot} (alive {}) dropped {drops} times",
-                        alive[slot]
-                    ))
-                );
+                assert!(drops == u32::from(!alive[slot]));
             }
         }
         if seed % 2 == 0 {
             world.clear_all();
             for slot in 0..alive.len() {
-                assert_eq!(
-                    counts[slot].load(Ordering::Relaxed),
-                    1,
-                    "seed {seed}: slot {slot} after clear_all"
-                );
+                assert!(counts[slot].load(Ordering::Relaxed) == 1);
             }
         }
         drop(world);
         for slot in 0..alive.len() {
-            assert_eq!(
-                counts[slot].load(Ordering::Relaxed),
-                1,
-                "seed {seed}: slot {slot} after world drop"
-            );
+            assert!(counts[slot].load(Ordering::Relaxed) == 1);
         }
     }
 }
 
-#[derive(Component)]
-#[component(summary_tick)]
 struct A(u32);
+impl crate::component::Component for A {
+    const HAS_SUMMARY_TICK: bool = true;
+}
 
 struct S(#[expect(dead_code, reason = "only its presence and ticks matter")] u32);
 
@@ -391,11 +347,12 @@ impl Component for S {
     type Mutability = Mutable;
 }
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 struct Seen {
     added: Vec<u32>,
     changed: Vec<u32>,
 }
+crate::resources!(Seen);
 
 fn see_added(q: Query<&A, Added<A>>, mut seen: ResMut<Seen>) {
     let mut v: Vec<u32> = q.iter().map(|a| a.0).collect();
@@ -409,10 +366,11 @@ fn see_changed(q: Query<&A, Changed<A>>, mut seen: ResMut<Seen>) {
     seen.changed = v;
 }
 
-#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct Sched;
+crate::schedule_labels!(Sched);
 
-#[test]
+#[test_case]
 fn change_detection_survives_tick_wraparound_and_the_check_pass() {
     let mut world = World::new();
     world.init_resource::<Seen>();
@@ -426,19 +384,16 @@ fn change_detection_survives_tick_wraparound_and_the_check_pass() {
         world.get_mut::<A>(first).unwrap().0 += 100;
         schedule.run(&mut world);
         let seen = world.resource::<Seen>();
-        assert_eq!(seen.added, [round], "round {round}: Added");
+        assert!(seen.added == [round]);
         let mut changed = vec![world.get::<A>(first).unwrap().0, round];
         changed.sort_unstable();
-        assert_eq!(seen.changed, changed, "round {round}: Changed");
+        assert!(seen.changed == changed);
         schedule.run(&mut world);
         let seen = world.resource::<Seen>();
-        assert!(seen.added.is_empty(), "round {round}: Added repeated");
-        assert!(seen.changed.is_empty(), "round {round}: Changed repeated");
+        assert!(seen.added.is_empty());
+        assert!(seen.changed.is_empty());
     }
-    assert!(
-        world.change_tick().get() < u32::MAX / 2,
-        "the world tick never wrapped"
-    );
+    assert!(world.change_tick().get() < u32::MAX / 2);
 
     const STEP: u32 = 613_566_757;
     const { assert!(STEP >= CHECK_TICK_THRESHOLD) };
@@ -453,53 +408,44 @@ fn change_detection_survives_tick_wraparound_and_the_check_pass() {
 
     let mut added_a = world.query_filtered::<Entity, Added<A>>();
     let mut added_s = world.query_filtered::<Entity, Added<S>>();
-    for step in 1..=7u32 {
+    for _ in 1..=7u32 {
         let now = world.change_tick().get().wrapping_add(STEP);
         world.change_tick = AtomicU32::new(now);
-        assert!(world.check_change_ticks().is_some(), "step {step}");
+        assert!(world.check_change_ticks().is_some());
         world.last_change_tick = Tick::new(now.wrapping_sub(10));
-        assert_eq!(
-            added_a.iter(&world).count(),
-            0,
-            "step {step}: stale table component looks new"
-        );
-        assert_eq!(
-            added_s.iter(&world).count(),
-            0,
-            "step {step}: stale sparse component looks new"
-        );
+        assert!(added_a.iter(&world).count() == 0);
+        assert!(added_s.iter(&world).count() == 0);
     }
     let now = world.change_tick().get();
-    assert_eq!(now, 4, "seven steps wrap the tick to 4");
+    assert!(now == 4);
     for ticks in [
         world.entity(table).get_change_ticks::<A>().unwrap(),
         world.entity(sparse).get_change_ticks::<S>().unwrap(),
     ] {
-        assert_eq!(
-            now.wrapping_sub(ticks.added.get()),
-            MAX_CHANGE_AGE,
-            "added tick not clamped to the maximum age"
-        );
-        assert_eq!(ticks.added, ticks.changed);
+        assert!(now.wrapping_sub(ticks.added.get()) == MAX_CHANGE_AGE);
+        assert!(ticks.added == ticks.changed);
     }
     world.spawn((A(1), S(1)));
-    assert_eq!(added_a.iter(&world).count(), 1);
-    assert_eq!(added_s.iter(&world).count(), 1);
+    assert!(added_a.iter(&world).count() == 1);
+    assert!(added_s.iter(&world).count() == 1);
 }
 
 // Summary-tick table skips (`QueryFilter::may_match`): each case writes a row tick the summary must cover,
 // so a skip that wrongly fires drops the row from the results.
 
-#[derive(Component)]
-#[component(summary_tick)]
 struct Ta(u32);
+impl crate::component::Component for Ta {
+    const HAS_SUMMARY_TICK: bool = true;
+}
 
-#[derive(Component)]
-#[component(summary_tick)]
 struct Tb(u32);
+impl crate::component::Component for Tb {
+    const HAS_SUMMARY_TICK: bool = true;
+}
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 struct Hits([Vec<Entity>; 4]);
+crate::resources!(Hits);
 
 /// Records the query's entities in slot `N`, through `next` (the cursor), `count` (fold) and `is_empty`.
 fn hits<const N: usize, F: QueryFilter + 'static>(q: Query<Entity, F>, mut hits: ResMut<Hits>) {
@@ -507,8 +453,8 @@ fn hits<const N: usize, F: QueryFilter + 'static>(q: Query<Entity, F>, mut hits:
     for e in q.iter() {
         v.push(e);
     }
-    assert_eq!(q.iter().count(), v.len(), "fold disagrees with next");
-    assert_eq!(q.is_empty(), v.is_empty(), "is_empty disagrees with next");
+    assert!(q.iter().count() == v.len());
+    assert!(q.is_empty() == v.is_empty());
     v.sort_unstable();
     hits.0[N] = v;
 }
@@ -531,7 +477,7 @@ fn sorted<const K: usize>(mut v: [Entity; K]) -> Vec<Entity> {
     v.to_vec()
 }
 
-#[test]
+#[test_case]
 fn changed_sees_rows_moved_into_an_older_table() {
     // Slot 0 iterates tables (dense), slot 1 archetypes (`Without<S>` is sparse).
     let (mut world, mut s) =
@@ -539,61 +485,61 @@ fn changed_sees_rows_moved_into_an_older_table() {
     let stay = world.spawn(Ta(0)).id();
     let mover = world.spawn((Ta(1), Tb(1))).id();
     let r = run_hits(&mut world, &mut s);
-    assert_eq!(r[0], sorted([stay, mover]));
-    assert_eq!(r[1], r[0]);
+    assert!(r[0] == sorted([stay, mover]));
+    assert!(r[1] == r[0]);
     assert!(run_hits(&mut world, &mut s)[0].is_empty());
 
     // Removal: `mover` brings a tick newer than everything in {Ta}.
     world.get_mut::<Ta>(mover).unwrap().0 = 2;
     world.entity_mut(mover).remove::<Tb>();
     let r = run_hits(&mut world, &mut s);
-    assert_eq!(r[0], [mover]);
-    assert_eq!(r[1], [mover]);
+    assert!(r[0] == [mover]);
+    assert!(r[1] == [mover]);
     assert!(run_hits(&mut world, &mut s)[0].is_empty());
 
     // Insertion: {Ta, Tb} still holds a row, so its summary is old when `stay` arrives.
     let other = world.spawn((Ta(3), Tb(3))).id();
-    assert_eq!(run_hits(&mut world, &mut s)[0], [other]);
+    assert!(run_hits(&mut world, &mut s)[0] == [other]);
     world.get_mut::<Ta>(stay).unwrap().0 = 4;
     world.entity_mut(stay).insert(Tb(4));
     let r = run_hits(&mut world, &mut s);
-    assert_eq!(r[0], [stay]);
-    assert_eq!(r[1], [stay]);
+    assert!(r[0] == [stay]);
+    assert!(r[1] == [stay]);
     assert!(run_hits(&mut world, &mut s)[1].is_empty());
 }
 
-#[test]
+#[test_case]
 fn insert_over_an_existing_component_is_changed_not_added() {
     let (mut world, mut s) = hits_world((hits::<0, Changed<Ta>>, hits::<1, Added<Ta>>));
     let a = world.spawn(Ta(0)).id();
     let b = world.spawn(Ta(1)).id();
     let r = run_hits(&mut world, &mut s);
-    assert_eq!(r[0], sorted([a, b]));
-    assert_eq!(r[1], sorted([a, b]));
+    assert!(r[0] == sorted([a, b]));
+    assert!(r[1] == sorted([a, b]));
     let r = run_hits(&mut world, &mut s);
     assert!(r[0].is_empty() && r[1].is_empty());
 
     world.entity_mut(a).insert(Ta(5));
     let r = run_hits(&mut world, &mut s);
-    assert_eq!(r[0], [a]);
+    assert!(r[0] == [a]);
     assert!(r[1].is_empty());
 
     let c = world.spawn(Ta(2)).id();
     let r = run_hits(&mut world, &mut s);
-    assert_eq!(r[0], [c]);
-    assert_eq!(r[1], [c]);
+    assert!(r[0] == [c]);
+    assert!(r[1] == [c]);
 
     // A changed (not added) row keeps `Added` off; untyped `set_changed` raises the summary too.
     let mut untyped: MutUntyped = world.get_mut::<Ta>(b).unwrap().into();
     untyped.set_changed();
     let r = run_hits(&mut world, &mut s);
-    assert_eq!(r[0], [b]);
+    assert!(r[0] == [b]);
     assert!(r[1].is_empty());
     let r = run_hits(&mut world, &mut s);
     assert!(r[0].is_empty() && r[1].is_empty());
 }
 
-#[test]
+#[test_case]
 fn or_skips_a_table_only_when_every_applicable_arm_does() {
     let (mut world, mut s) = hits_world((
         hits::<0, Or<(Changed<Ta>, Changed<Tb>)>>,
@@ -609,66 +555,63 @@ fn or_skips_a_table_only_when_every_applicable_arm_does() {
 
     world.get_mut::<Tb>(ab).unwrap().0 = 1;
     let r = run_hits(&mut world, &mut s);
-    assert_eq!(r[0], [ab]);
-    assert!(r[1].is_empty(), "a tuple needs every element");
-    assert!(r[2].is_empty(), "a changed row is not added");
+    assert!(r[0] == [ab]);
+    assert!(r[1].is_empty());
+    assert!(r[2].is_empty());
 
     // {Tb} has no `Ta` column: the `Changed<Ta>` arm does not apply and must not block it.
     world.get_mut::<Tb>(b).unwrap().0 = 1;
     let r = run_hits(&mut world, &mut s);
-    assert_eq!(r[0], [b]);
+    assert!(r[0] == [b]);
     assert!(r[2].is_empty());
 
     world.get_mut::<Ta>(a).unwrap().0 = 1;
     let r = run_hits(&mut world, &mut s);
-    assert_eq!(r[0], [a]);
+    assert!(r[0] == [a]);
     assert!(r[1].is_empty());
-    assert_eq!(r[2], [a]);
+    assert!(r[2] == [a]);
 
     world.get_mut::<Ta>(ab).unwrap().0 = 2;
     world.get_mut::<Tb>(ab).unwrap().0 = 2;
     let r = run_hits(&mut world, &mut s);
-    assert_eq!(r[0], [ab]);
-    assert_eq!(r[1], [ab]);
-    assert_eq!(r[2], [ab]);
+    assert!(r[0] == [ab]);
+    assert!(r[1] == [ab]);
+    assert!(r[2] == [ab]);
 
     let new_b = world.spawn(Tb(9)).id();
     let r = run_hits(&mut world, &mut s);
-    assert_eq!(r[0], [new_b]);
-    assert_eq!(r[2], [new_b]);
+    assert!(r[0] == [new_b]);
+    assert!(r[2] == [new_b]);
     let r = run_hits(&mut world, &mut s);
     assert!(r.iter().all(Vec::is_empty));
 }
 
-#[test]
+#[test_case]
 fn sparse_set_summary_covers_every_archetype() {
     let (mut world, mut s) = hits_world((hits::<0, Changed<S>>, hits::<1, Added<S>>));
     let lone = world.spawn(S(0)).id();
     let with_ta = world.spawn((Ta(0), S(0))).id();
     let r = run_hits(&mut world, &mut s);
-    assert_eq!(r[0], sorted([lone, with_ta]));
+    assert!(r[0] == sorted([lone, with_ta]));
     let r = run_hits(&mut world, &mut s);
     assert!(r[0].is_empty() && r[1].is_empty());
 
     world.get_mut::<S>(with_ta).unwrap();
-    assert!(
-        run_hits(&mut world, &mut s)[0].is_empty(),
-        "a plain `get_mut` writes no tick"
-    );
+    assert!(run_hits(&mut world, &mut s)[0].is_empty());
     world.get_mut::<S>(with_ta).unwrap().set_changed();
     let r = run_hits(&mut world, &mut s);
-    assert_eq!(r[0], [with_ta]);
+    assert!(r[0] == [with_ta]);
     assert!(r[1].is_empty());
 
     world.entity_mut(lone).insert(S(1));
     let r = run_hits(&mut world, &mut s);
-    assert_eq!(r[0], [lone]);
+    assert!(r[0] == [lone]);
     assert!(r[1].is_empty());
 
     let late = world.spawn((Ta(1), S(2))).id();
     let r = run_hits(&mut world, &mut s);
-    assert_eq!(r[0], [late]);
-    assert_eq!(r[1], [late]);
+    assert!(r[0] == [late]);
+    assert!(r[1] == [late]);
     assert!(run_hits(&mut world, &mut s)[0].is_empty());
 }
 
@@ -691,10 +634,9 @@ macro_rules! numbered_sets {
 
 numbered_sets!(Node, Group, Super);
 
-#[derive(Component)]
 struct Tag(u32);
+crate::components!(Tag);
 
-#[derive(Resource)]
 struct Trace {
     clock: AtomicU32,
     start: Vec<AtomicU32>,
@@ -702,6 +644,7 @@ struct Trace {
     work: Vec<AtomicU32>,
     seen: Vec<AtomicU32>,
 }
+crate::resources!(Trace);
 
 fn begin(trace: &Trace, id: usize, tags: &Query<&Tag>) {
     trace.start[id].store(
@@ -749,14 +692,15 @@ fn order_after(schedule: &mut Schedule, later: (bool, u32), earlier: (bool, u32)
     match (later, earlier) {
         ((false, l), (false, e)) => schedule.configure_sets(Group(l).after(Group(e))),
         ((true, l), (true, e)) => schedule.configure_sets(Super(l).after(Super(e))),
-        _ => unreachable!("only sets of the same kind are ordered against each other"),
+        _ => unreachable!(),
     };
 }
 
-#[test]
+#[test_case]
 fn random_set_graphs_order_skip_and_flush() {
-    #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+    #[derive(Clone, PartialEq, Eq, Hash)]
     struct Dag;
+    crate::schedule_labels!(Dag);
 
     {
         for seed in 1..=60u64 {
@@ -924,7 +868,7 @@ fn random_set_graphs_order_skip_and_flush() {
                 work: zeros(),
                 seen: zeros(),
             });
-            for run in 0..3 {
+            for _ in 0..3 {
                 let trace = world.resource::<Trace>();
                 trace.clock.store(0, Ordering::SeqCst);
                 for cell in trace.start.iter().chain(&trace.end).chain(&trace.seen) {
@@ -942,13 +886,7 @@ fn random_set_graphs_order_skip_and_flush() {
                 };
                 let (start, end, seen) = (load(&trace.start), load(&trace.end), load(&trace.seen));
                 for i in 0..n {
-                    let at = |what: &str| {
-                        format!(
-                            "seed {seed} run {run}: system {i} (groups {:?}) {what}; starts {start:?} ends {end:?}",
-                            group_of[i]
-                        )
-                    };
-                    assert_eq!(end[i] == 0, skipped[i], "{}", at("skip state"));
+                    assert!((end[i] == 0) == skipped[i]);
                     if skipped[i] {
                         continue;
                     }
@@ -958,30 +896,10 @@ fn random_set_graphs_order_skip_and_flush() {
                         }
                         let sees = seen[i] >> j & 1 == 1;
                         if before[j][i] {
-                            assert!(
-                                end[j] < start[i],
-                                "{}",
-                                at(&format!(
-                                    "started before system {j}, which must precede it, finished"
-                                ))
-                            );
-                            assert_eq!(
-                                sees,
-                                has_cmd[j],
-                                "{}",
-                                at(&format!(
-                                    "sees the entity of system {j} that queued one before it: {}",
-                                    has_cmd[j]
-                                ))
-                            );
+                            assert!(end[j] < start[i]);
+                            assert!(sees == has_cmd[j]);
                         } else if before[i][j] || i == j {
-                            assert!(
-                                !sees,
-                                "{}",
-                                at(&format!(
-                                    "sees an entity of system {j}, which cannot have run yet"
-                                ))
-                            );
+                            assert!(!sees);
                         }
                     }
                 }

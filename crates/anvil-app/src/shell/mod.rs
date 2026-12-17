@@ -21,8 +21,6 @@
 //! Note: not supported: touch, gestures, IME, file drops, theme, cursor grab, multi-window.
 mod cursor;
 mod keys;
-#[cfg(feature = "logger")]
-pub mod logger;
 mod window;
 
 pub use cursor::{CursorImage, CursorImages, WantedCursor};
@@ -86,7 +84,7 @@ fn run(mut app: App) -> AppExit {
     let mut platform = match Platform::open(&window::config(app.world())) {
         Ok(platform) => platform,
         Err(e) => {
-            error!("window: {e}");
+            error!("window: ", e);
             return AppExit::error();
         }
     };

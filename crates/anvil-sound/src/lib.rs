@@ -8,7 +8,13 @@
 //! Formats and backends are cargo features, none on by default, so a game pays only for what it lists: `wav`,
 //! `vorbis`, and the output backends `pipewire` / `alsa` (Linux) and `wasapi` (Windows).
 #![no_std]
-extern crate alloc;
+#![cfg_attr(
+    test,
+    no_main,
+    feature(custom_test_frameworks),
+    reexport_test_harness_main = "test_main"
+)]
+#![cfg_attr(test, test_runner(anvil_platform::test::runner))]
 
 pub mod bank;
 pub mod decode;
@@ -18,3 +24,6 @@ pub mod ring;
 mod stream;
 #[cfg(feature = "wav")]
 pub mod wav;
+
+#[cfg(test)]
+anvil_platform::test_entry!();

@@ -13,7 +13,7 @@
 //! Buffers are not tracked: [`buffer_use_params`] gives the stages and accesses of a [`BufferUse`], and
 //! [`super::CommandEncoder::buffer_barrier`] emits one memory barrier between two of them.
 
-use alloc::vec::Vec;
+use anvil_platform::vec::Vec;
 
 use anvil_vk as vk;
 

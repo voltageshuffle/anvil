@@ -8,11 +8,10 @@ description = "Application layer of the engine: App, plugins, main schedule"
 license = "MIT OR Apache-2.0"
 
 [lib]
-name = "anvil_appcore"
-path = "src/lib.rs"
+doctest = false
 
 [dependencies]
+anvil-base = { path = "../anvil-base" }
 anvil-ecs = { path = "../anvil-ecs" }
 anvil-tasks = { path = "../anvil-tasks" }
 anvil-platform = { path = "../anvil-platform" }
-variadics_please = "2.0"

@@ -18,9 +18,8 @@ use crate::decode::Decoder;
 use crate::output::{self, OUT_HZ};
 use crate::ring::{Rx, Tx, channel};
 use crate::stream::{self, Consumer, Producer};
-use alloc::boxed::Box;
-use alloc::vec;
-use alloc::vec::Vec;
+use anvil_platform::boxed::Box;
+use anvil_platform::vec::Vec;
 use core::cell::UnsafeCell;
 use core::ffi::CStr;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -214,7 +213,7 @@ pub struct BusState {
     /// The most voices mixed at once; the rest waits in the inbox.
     cap: usize,
     /// The current block, interleaved stereo; the [`Pump`] copies it out one block at a time.
-    out: Box<[f32]>,
+    out: [f32; BLOCK * 2],
 }
 
 impl BusState {
@@ -224,7 +223,7 @@ impl BusState {
             grave,
             voices: Vec::with_capacity(cap),
             cap,
-            out: vec![0.0; BLOCK * 2].into_boxed_slice(),
+            out: [0.0; BLOCK * 2],
         }
     }
 
@@ -275,7 +274,7 @@ impl Drop for BusState {
 /// the stereo stream.
 pub struct Pump {
     state: BusState,
-    out: Box<[f32]>,
+    out: [f32; BLOCK * 2],
     at: usize,
 }
 
@@ -283,7 +282,7 @@ impl Pump {
     pub fn new(state: BusState) -> Pump {
         Pump {
             state,
-            out: vec![0.0; BLOCK * 2].into_boxed_slice(),
+            out: [0.0; BLOCK * 2],
             at: BLOCK * 2,
         }
     }

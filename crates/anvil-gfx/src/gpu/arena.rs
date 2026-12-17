@@ -16,7 +16,7 @@
 //! every frame. A slot's buffer is written only while that slot's frame records (the slot's fence was waited, so no
 //! frame still reads it).
 
-use alloc::vec::Vec;
+use anvil_platform::vec::Vec;
 
 use anvil_vk as vk;
 
@@ -191,16 +191,16 @@ impl FrameArena {
         self.push_chunk((last * 2).max(size));
     }
 
-    pub fn push<T: bytemuck::Pod>(&mut self, v: &T) -> u64 {
+    pub fn push<T: anvil_base::pod::Pod>(&mut self, v: &T) -> u64 {
         let (bytes, range) = self.alloc(core::mem::size_of::<T>());
-        bytes[..core::mem::size_of::<T>()].copy_from_slice(bytemuck::bytes_of(v));
+        bytes[..core::mem::size_of::<T>()].copy_from_slice(anvil_base::pod::bytes_of(v));
         range.address
     }
 
-    pub fn push_slice<T: bytemuck::Pod>(&mut self, v: &[T]) -> ArenaRange {
+    pub fn push_slice<T: anvil_base::pod::Pod>(&mut self, v: &[T]) -> ArenaRange {
         let n = core::mem::size_of_val(v);
         let (bytes, range) = self.alloc(n);
-        bytes[..n].copy_from_slice(bytemuck::cast_slice(v));
+        bytes[..n].copy_from_slice(anvil_base::pod::cast_slice(v));
         range
     }
 }

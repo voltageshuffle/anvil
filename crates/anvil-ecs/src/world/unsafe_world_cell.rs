@@ -3,7 +3,6 @@
 use super::{Mut, World, WorldId};
 use crate::{
     archetype::{Archetype, Archetypes},
-    bundle::Bundles,
     change_detection::{ComponentTickCells, ComponentTicks, ComponentTicksMut, MutUntyped, Tick},
     component::{ComponentId, Components, Mutable, StorageType},
     entity::{Entities, Entity, EntityAllocator, EntityLocation, EntityNotSpawnedError},
@@ -16,7 +15,7 @@ use crate::{
 };
 use anvil_base::sync::atomic::Ordering;
 use anvil_ptr::Ptr;
-use core::{any::TypeId, cell::UnsafeCell, fmt::Debug, marker::PhantomData, ptr::NonNull};
+use core::{any::TypeId, cell::UnsafeCell, marker::PhantomData, ptr::NonNull};
 
 #[derive(Copy, Clone)]
 pub struct UnsafeWorldCell<'w> {
@@ -68,10 +67,7 @@ impl<'w> UnsafeWorldCell<'w> {
     #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn assert_allows_mutable_access(self) {
         #[cfg(debug_assertions)]
-        debug_assert!(
-            self.allows_mutable_access,
-            "mutating world data via `World::as_unsafe_world_cell_readonly` is forbidden"
-        );
+        debug_assert!(self.allows_mutable_access);
     }
 
     /// Gets a mutable reference to the whole [`World`].
@@ -160,12 +156,6 @@ impl<'w> UnsafeWorldCell<'w> {
     pub(crate) unsafe fn observers_mut(self) -> &'w mut Observers {
         // SAFETY: upheld by the caller; observers are separate from every component and resource.
         unsafe { &mut (*self.ptr.as_ptr()).observers }
-    }
-
-    #[inline]
-    pub fn bundles(self) -> &'w Bundles {
-        // SAFETY: we only access world metadata
-        &unsafe { self.world_metadata() }.bundles
     }
 
     #[inline]
@@ -376,13 +366,6 @@ impl<'w> UnsafeWorldCell<'w> {
         let command_queue = unsafe { &mut *(*self.ptr.as_ptr()).command_queue.get() };
 
         Commands::new_from_entities(command_queue, self.entity_allocator(), self.entities())
-    }
-}
-
-impl Debug for UnsafeWorldCell<'_> {
-    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
-        // SAFETY: World's Debug implementation only accesses metadata.
-        Debug::fmt(unsafe { self.world_metadata() }, f)
     }
 }
 

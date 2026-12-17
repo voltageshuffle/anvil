@@ -6,10 +6,10 @@
 //! frames. A looped clip is rewound by the thread at its clean end, so a seam costs nothing on the mixer.
 use crate::decode::Decoder;
 use crate::stream::{self, Consumer, PREFILL_FAILED, PREFILL_READY, Producer};
-use alloc::boxed::Box;
-use alloc::vec::Vec;
+use anvil_platform::boxed::Box;
 use anvil_platform::sync::{Mutex, Parker};
 use anvil_platform::thread::{self, JoinHandle};
+use anvil_platform::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 use core::time::Duration;
 
@@ -191,7 +191,7 @@ fn visit(job: &mut Job, scratch: &mut [f32; 2 * QUANTUM]) -> Visit {
         }
     }
     let pushed = job.tx.push_stereo(&scratch[..2 * n]);
-    debug_assert_eq!(pushed, n, "the quantum was capped by the free frames");
+    debug_assert!(pushed == n);
     let queued = RING_FRAMES - job.tx.free_frames();
     if job.prefill && (queued >= PREFILL_FRAMES || ended) {
         job.tx.publish(if queued > 0 {

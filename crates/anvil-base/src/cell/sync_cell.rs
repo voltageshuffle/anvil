@@ -1,4 +1,4 @@
-/// Makes any type unconditionally [`Sync`] by only handing out mutable access (`std::sync::Exclusive`).
+/// Makes any type unconditionally [`Sync`] by only handing out mutable access.
 #[repr(transparent)]
 pub struct SyncCell<T: ?Sized> {
     inner: T,

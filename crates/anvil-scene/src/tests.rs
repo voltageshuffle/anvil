@@ -3,19 +3,20 @@
 
 use crate::ScenePlugin;
 use crate::assets::{AssetEvent, Assets, Handle, Tracking};
-use crate::camera::{Camera, Projection, ViewportConversionError};
+use crate::camera::{Camera, Projection, ViewportConversionError, frustum_from_cached_clip};
 use crate::image::{Image, TextureFormat};
 use crate::math::{Affine3A, Mat4, Quat, UVec2, Vec2, Vec3, Vec3A};
 use crate::mesh::{Indices, Mesh, Mesh3d};
 use crate::primitives::Aabb;
-use crate::skin::{DynamicSkinnedMeshBounds, SkinnedMesh, SkinnedMeshInverseBindposes};
+use crate::skin::{DynamicSkinnedMeshBounds, JointPoses, SkinnedMesh, SkinnedMeshInverseBindposes};
 use crate::transform::{
     GlobalTransform, StaticTransform, Transform, TransformPlugin, TransformSystems,
 };
 use crate::visibility::{InheritedVisibility, Visibility};
-use alloc::vec::Vec;
 use anvil_appcore::{App, PostUpdate, TaskPoolPlugin};
 use anvil_ecs::prelude::*;
+use anvil_platform::math::Float;
+use anvil_platform::vec::Vec;
 
 struct Rng(u64);
 
@@ -88,8 +89,9 @@ fn max_abs(m: &Mat4) -> f32 {
 }
 
 /// The entities whose `GlobalTransform` the propagation wrote this frame.
-#[derive(Resource, Default)]
+#[derive(Default)]
 struct Placed(Vec<Entity>);
+anvil_ecs::resources!(Placed);
 
 fn record_placed(changed: Query<Entity, Changed<GlobalTransform>>, mut placed: ResMut<Placed>) {
     placed.0.clear();
@@ -100,7 +102,7 @@ fn record_placed(changed: Query<Entity, Changed<GlobalTransform>>, mut placed: R
 /// reparenting, orphaning and re-hiding nodes. After every frame each `GlobalTransform` must equal the product of
 /// the local matrices down its chain, `InheritedVisibility` must equal the nearest non-`Inherited` ancestor (a root
 /// is visible), and the propagation must have written exactly the changed nodes and what hangs below them.
-#[test]
+#[test_case]
 fn hierarchy_systems_match_a_flat_oracle_over_random_edits() {
     const NODES: usize = 56;
     let mut rng = Rng(0x5EED);
@@ -179,21 +181,13 @@ fn hierarchy_systems_match_a_flat_oracle_over_random_edits() {
                 .unwrap()
                 .to_matrix();
             let want = world_matrix(&nodes, i);
-            assert!(
-                got.abs_diff_eq(want, 1e-4 * (1.0 + max_abs(&want))),
-                "frame {frame}: node {i} (static: {}) is not at the product of its chain",
-                nodes[i].fixed
-            );
+            assert!(got.abs_diff_eq(want, 1e-4 * (1.0 + max_abs(&want))));
             let seen = app
                 .world()
                 .get::<InheritedVisibility>(ents[i])
                 .unwrap()
                 .get();
-            assert_eq!(
-                seen,
-                inherited(&nodes, i),
-                "frame {frame}: node {i} visibility"
-            );
+            assert!(seen == inherited(&nodes, i));
         }
         if frame > 0 {
             let mut below_moved = [false; NODES];
@@ -209,10 +203,7 @@ fn hierarchy_systems_match_a_flat_oracle_over_random_edits() {
                 .collect();
             written.sort_unstable();
             let expected: Vec<usize> = (0..NODES).filter(|&i| below_moved[i]).collect();
-            assert_eq!(
-                written, expected,
-                "frame {frame}: the nodes the propagation wrote"
-            );
+            assert!(written == expected);
         }
     }
 }
@@ -221,7 +212,7 @@ fn hierarchy_systems_match_a_flat_oracle_over_random_edits() {
 /// depth and the tangent of the half fields of view), including rotated and non-uniformly scaled boxes; then the
 /// window conversions: a world point's viewport position is the textbook one, and the ray under that position
 /// passes through the point (HiDPI scale and a rotated, offset camera included).
-#[test]
+#[test_case]
 fn camera_frustum_viewport_and_look_at_match_plain_geometry() {
     let proj = Projection {
         fov: 1.1,
@@ -234,7 +225,7 @@ fn camera_frustum_viewport_and_look_at_match_plain_geometry() {
     let view_from_world = cam.affine().inverse();
     let ty = (proj.fov * 0.5).tan();
     let tx = ty * proj.aspect_ratio;
-    let frustum = proj.compute_frustum(&cam);
+    let frustum = frustum_from_cached_clip(proj.get_clip_from_view(), &cam, proj.far);
 
     let mut rng = Rng(7);
     let (mut inside, mut outside) = (0, 0);
@@ -286,24 +277,18 @@ fn camera_frustum_viewport_and_look_at_match_plain_geometry() {
         let some_plane_excludes_all = [0, 1, 2, 3, 5].iter().any(|&k| best[k] < -1e-2);
         if some_plane_excludes_all {
             outside += 1;
-            assert!(!got, "a box entirely outside plane {best:?} was kept");
+            assert!(!got);
         } else if best.iter().all(|&b| b > 1e-2) {
             inside += 1;
-            assert!(
-                got,
-                "a box with a corner inside every plane was culled: {best:?}"
-            );
+            assert!(got);
         }
     }
-    assert!(
-        inside > 200 && outside > 200,
-        "the sample did not cover both outcomes: {inside} in, {outside} out"
-    );
+    assert!(inside > 200 && outside > 200);
 
     let mut camera = Camera::default();
-    assert_eq!(
-        camera.screen_projection(&cam).world_to_viewport(Vec3::ZERO),
-        Err(ViewportConversionError::NoTargetSize)
+    assert!(
+        camera.screen_projection(&cam).world_to_viewport(Vec3::ZERO)
+            == Err(ViewportConversionError::NoTargetSize)
     );
     camera.target_size = UVec2::new(1280, 720);
     camera.target_scale = 2.0;
@@ -317,42 +302,27 @@ fn camera_frustum_viewport_and_look_at_match_plain_geometry() {
             rng.unit() * 0.95 * depth * ty,
         );
         let world = cam.affine().transform_point3(Vec3::new(x, y, -depth));
-        let at = screen.world_to_viewport(world).unwrap();
+        let at = screen.world_to_viewport(world).ok().unwrap();
         let want = Vec2::new(
             (x / (depth * tx) + 1.0) * 0.5 * logical.x,
             (1.0 - y / (depth * ty)) * 0.5 * logical.y,
         );
-        assert!(
-            at.abs_diff_eq(want, 2e-2),
-            "viewport position {at:?} instead of {want:?}"
-        );
+        assert!(at.abs_diff_eq(want, 2e-2));
 
-        let ray = screen.viewport_to_world(at).unwrap();
+        let ray = screen.viewport_to_world(at).ok().unwrap();
         let to_point = world - ray.origin;
-        assert!(
-            to_point.dot(*ray.direction) > 0.0,
-            "the ray points away from the point"
-        );
+        assert!(to_point.dot(*ray.direction) > 0.0);
         let miss = (to_point - *ray.direction * to_point.dot(*ray.direction)).length();
-        assert!(miss < 2e-3 * depth, "the ray misses the point by {miss}");
+        assert!(miss < 2e-3 * depth);
         let origin_depth = -view_from_world.transform_point3(ray.origin).z;
-        assert!(
-            (origin_depth - proj.near).abs() < 1e-3,
-            "the ray starts at depth {origin_depth}, not on the near plane"
-        );
+        assert!((origin_depth - proj.near).abs() < 1e-3);
     }
     let behind = cam.affine().transform_point3(Vec3::new(0.0, 0.0, 3.0));
     let too_close = cam
         .affine()
         .transform_point3(Vec3::new(0.0, 0.0, -proj.near * 0.5));
-    assert_eq!(
-        screen.world_to_viewport(behind),
-        Err(ViewportConversionError::OutOfView)
-    );
-    assert_eq!(
-        screen.world_to_viewport(too_close),
-        Err(ViewportConversionError::OutOfView)
-    );
+    assert!(screen.world_to_viewport(behind) == Err(ViewportConversionError::OutOfView));
+    assert!(screen.world_to_viewport(too_close) == Err(ViewportConversionError::OutOfView));
 
     // `looking_at`: forward is the aim, the basis is right-handed, and degenerate aims stay finite.
     let mut rng = Rng(11);
@@ -363,17 +333,10 @@ fn camera_frustum_viewport_and_look_at_match_plain_geometry() {
         let want = (target - eye).normalize();
         let t = Transform::from_translation(eye).looking_at(target, up);
         assert!(t.rotation.is_normalized());
-        assert!(
-            t.forward().abs_diff_eq(want, 1e-4),
-            "forward {:?} instead of {want:?}",
-            *t.forward()
-        );
-        assert!(
-            t.right().cross(*t.up()).abs_diff_eq(*t.back(), 1e-4),
-            "the basis is not right-handed"
-        );
+        assert!(t.forward().abs_diff_eq(want, 1e-4));
+        assert!(t.right().cross(*t.up()).abs_diff_eq(*t.back(), 1e-4));
         if want.cross(up).length() > 0.05 {
-            assert!(t.up().dot(up) > 0.0, "the camera is upside down");
+            assert!(t.up().dot(up) > 0.0);
         }
     }
     // The aim parallel to `up`, anti-parallel, and no aim at all: finite, normalised, and still on target.
@@ -404,7 +367,7 @@ fn camera_frustum_viewport_and_look_at_match_plain_geometry() {
 
 /// A box that lies between the camera and the near plane is outside the near plane. The extracted near plane is
 /// `row3 - row2` of the clip matrix, which for the reverse-Z infinite projection is `z_view <= -near`.
-#[test]
+#[test_case]
 fn frustum_near_plane_culls_what_is_closer_than_near() {
     let proj = Projection {
         fov: 1.1,
@@ -412,7 +375,11 @@ fn frustum_near_plane_culls_what_is_closer_than_near() {
         near: 0.5,
         far: 60.0,
     };
-    let frustum = proj.compute_frustum(&GlobalTransform::IDENTITY);
+    let frustum = frustum_from_cached_clip(
+        proj.get_clip_from_view(),
+        &GlobalTransform::IDENTITY,
+        proj.far,
+    );
     let speck = |z: f32| Aabb {
         center: Vec3A::new(0.0, 0.0, z),
         half_extents: Vec3A::splat(0.01),
@@ -425,27 +392,19 @@ fn frustum_near_plane_culls_what_is_closer_than_near() {
 /// Handles keep assets alive, ids carry the slot's generation, and a tracked type reports each interval's edits
 /// once: the mesh bounds refresh on `Modified`, so a `Modified` that never comes again after the first would leave
 /// a stale `Aabb` forever.
-#[test]
+#[test_case]
 fn assets_recycle_slots_without_reviving_ids_and_report_each_edit_once() {
     let mut assets: Assets<u32> = Assets::new(Tracking::All);
     let a = assets.add(1u32);
     let a_id = a.id();
     *assets.get_mut(&a).unwrap() += 1;
     assets.flush();
-    assert_eq!(
-        assets.events(),
-        [AssetEvent::Added { id: a_id }],
-        "an edit in the interval of the add is part of the Added"
-    );
-    for round in 0..3 {
+    assert!(assets.events() == [AssetEvent::Added { id: a_id }]);
+    for _ in 0..3 {
         *assets.get_mut(&a).unwrap() += 1;
         *assets.get_mut(&a).unwrap() += 1;
         assets.flush();
-        assert_eq!(
-            assets.events(),
-            [AssetEvent::Modified { id: a_id }],
-            "interval {round}: one Modified per interval"
-        );
+        assert!(assets.events() == [AssetEvent::Modified { id: a_id }]);
     }
     assets.flush();
     assert!(assets.events().is_empty());
@@ -453,44 +412,34 @@ fn assets_recycle_slots_without_reviving_ids_and_report_each_edit_once() {
     let a2 = a.clone();
     drop(a);
     assets.flush();
-    assert!(
-        assets.contains(a_id),
-        "freed while a clone of the handle lives"
-    );
+    assert!(assets.contains(a_id));
     drop(a2);
-    assert!(assets.contains(a_id), "freed before the flush");
+    assert!(assets.contains(a_id));
     assets.flush();
-    assert_eq!(assets.events(), [AssetEvent::Removed { id: a_id }]);
+    assert!(assets.events() == [AssetEvent::Removed { id: a_id }]);
     assert!(!assets.contains(a_id) && assets.get_mut(a_id).is_none() && assets.is_empty());
 
     let b = assets.add(7u32);
     let b_id = b.id();
-    assert_ne!(b_id, a_id, "a recycled slot must name a new asset");
-    assert!(
-        assets.get(a_id).is_none(),
-        "a stale id reached the asset that took its slot"
-    );
-    assert_eq!(assets.get(b_id), Some(&7));
+    assert!(b_id != a_id);
+    assert!(assets.get(a_id).is_none());
+    assert!(assets.get(b_id) == Some(&7));
     let c = assets.add(8u32);
     let c_id = c.id();
     drop(c);
     assets.flush();
-    assert_eq!(
-        assets.events(),
-        [
-            AssetEvent::Added { id: b_id },
-            AssetEvent::Added { id: c_id },
-            AssetEvent::Removed { id: c_id }
-        ]
+    assert!(
+        assets.events()
+            == [
+                AssetEvent::Added { id: b_id },
+                AssetEvent::Added { id: c_id },
+                AssetEvent::Removed { id: c_id }
+            ]
     );
-    assert_eq!(assets.len(), 1);
+    assert!(assets.len() == 1);
     *assets.get_mut(&b).unwrap() = 9;
     assets.flush();
-    assert_eq!(
-        assets.events(),
-        [AssetEvent::Modified { id: b_id }],
-        "the edit after the slot churn was not reported"
-    );
+    assert!(assets.events() == [AssetEvent::Modified { id: b_id }]);
 
     // An asset whose value owns handles to its own type: freeing it queues the inner ids, which go at the next flush.
     struct Link(Option<Handle<Link>>);
@@ -511,38 +460,19 @@ fn image_byte_len_follows_block_and_mip_rules() {
     let size = |w, h, layers, mips, format| {
         crate::image::checked_image_byte_len(w, h, layers, mips, format).unwrap()
     };
-    assert_eq!(
-        size(5, 3, 1, 3, Rgba8Unorm),
-        60 + 8 + 4,
-        "mips round down to at least 1x1"
-    );
-    assert_eq!(
-        size(5, 3, 6, 3, Rgba8Unorm),
-        6 * 72,
-        "layers are whole mip chains"
-    );
-    assert_eq!(
-        crate::image::checked_image_byte_len(5, 3, 1, 0, Rgba8Unorm),
-        None,
-        "zero levels"
-    );
-    assert_eq!(
-        size(6, 6, 1, 3, Bc1RgbaUnorm),
-        32 + 8 + 8,
-        "blocks round up; a 1x1 mip is one block"
-    );
-    assert_eq!(size(7, 5, 1, 1, Bc3RgbaUnorm), 4 * 16);
-    assert_eq!(size(1, 1, 1, 1, Bc2RgbaUnorm), 16);
-    assert_eq!(size(3, 3, 1, 2, Rg16Float), 36 + 4);
-    assert_eq!(size(2, 2, 1, 1, Rgba16Float), 32);
-    assert_eq!(size(4, 4, 1, 1, Depth16Unorm), 32);
-    assert_eq!(
-        Image::new(4, 4, Bc1RgbaUnorm, alloc::vec![0; 8]).byte_len(),
-        8
-    );
+    assert!(size(5, 3, 1, 3, Rgba8Unorm) == 60 + 8 + 4);
+    assert!(size(5, 3, 6, 3, Rgba8Unorm) == 6 * 72);
+    assert!(crate::image::checked_image_byte_len(5, 3, 1, 0, Rgba8Unorm).is_none());
+    assert!(size(6, 6, 1, 3, Bc1RgbaUnorm) == 32 + 8 + 8);
+    assert!(size(7, 5, 1, 1, Bc3RgbaUnorm) == 4 * 16);
+    assert!(size(1, 1, 1, 1, Bc2RgbaUnorm) == 16);
+    assert!(size(3, 3, 1, 2, Rg16Float) == 36 + 4);
+    assert!(size(2, 2, 1, 1, Rgba16Float) == 32);
+    assert!(size(4, 4, 1, 1, Depth16Unorm) == 32);
+    assert!(Image::new(4, 4, Bc1RgbaUnorm, anvil_platform::vec![0; 8]).byte_len() == 8);
 
     let mut img = Image::fill(3, 2, 2, Rgba8Unorm, &[1, 2, 3, 4]);
-    assert_eq!(img.data.as_ref().unwrap().len(), img.byte_len());
+    assert!(img.data.as_ref().unwrap().len() == img.byte_len());
     assert!(
         img.data
             .as_ref()
@@ -552,18 +482,14 @@ fn image_byte_len_follows_block_and_mip_rules() {
     );
     img.mip_levels = 2;
     img.resize(2, 2);
-    assert_eq!(
-        img.data.as_ref().unwrap().len(),
-        img.byte_len(),
-        "resize must leave data exactly one chain per layer"
-    );
+    assert!(img.data.as_ref().unwrap().len() == img.byte_len());
 }
 
 /// For a block-compressed format a "texel" of `fill` is a block, but the repeat count is `width * height`.
-#[test]
+#[test_case]
 fn image_fill_of_a_block_format_matches_byte_len() {
     let img = Image::fill(8, 8, 1, TextureFormat::Bc1RgbaUnorm, &[0; 8]);
-    assert_eq!(img.data.as_ref().unwrap().len(), img.byte_len());
+    assert!(img.data.as_ref().unwrap().len() == img.byte_len());
 }
 
 /// Builders: equal attribute lengths, indices in range, CCW winding agreeing with the stored normals, the
@@ -574,44 +500,40 @@ fn mesh_builders_are_consistent_and_skin_bounds_ignore_zero_weights() {
         let n = mesh.positions.len();
         assert!(mesh.normals.len() == n && mesh.uv0.len() == n);
         let Indices::U32(idx) = &mesh.indices else {
-            panic!("quads index with u32")
+            panic!()
         };
         assert!(idx.len() % 3 == 0 && idx.iter().all(|&i| (i as usize) < n));
         for tri in idx.chunks(3) {
             let p = |k: usize| Vec3::from_array(mesh.positions[tri[k] as usize]);
             let face = (p(1) - p(0)).cross(p(2) - p(0));
             let normal = Vec3::from_array(mesh.normals[tri[0] as usize]);
-            assert!(
-                face.dot(normal) > 0.0,
-                "a triangle winds against its normal"
-            );
+            assert!(face.dot(normal) > 0.0);
         }
     };
     let plane = Mesh::plane(2.0, 4.0);
     quad_checks(&plane);
     for (p, uv) in plane.positions.iter().zip(&plane.uv0) {
         assert!(
-            Vec2::new(p[0] / 2.0 + 0.5, p[2] / 4.0 + 0.5).abs_diff_eq(Vec2::from_array(*uv), 1e-6),
-            "plane uv"
+            Vec2::new(p[0] / 2.0 + 0.5, p[2] / 4.0 + 0.5).abs_diff_eq(Vec2::from_array(*uv), 1e-6)
         );
     }
     quad_checks(&Mesh::rectangle(2.0, 4.0));
 
     let mut mesh = Mesh {
-        positions: alloc::vec![
+        positions: anvil_platform::vec![
             [0.0, 0.0, 0.0],
             [2.0, 0.0, 0.0],
             [4.0, 1.0, 0.0],
             [9.0, 9.0, 9.0]
         ],
-        joints: alloc::vec![[0, 1, 0, 0], [1, 2, 0, 0], [2, 0, 0, 0], [7, 0, 0, 0]],
-        weights: alloc::vec![
+        joints: anvil_platform::vec![[0, 1, 0, 0], [1, 2, 0, 0], [2, 0, 0, 0], [7, 0, 0, 0]],
+        weights: anvil_platform::vec![
             [0.5, 0.5, 0.0, 0.0],
             [1.0, 0.0, 0.0, 0.0],
             [1.0, 0.0, 0.0, 0.0],
             [1.0, 0.0, 0.0, 0.0]
         ],
-        indices: Indices::U16(alloc::vec![0, 1, 2, 2, 3, 0]),
+        indices: Indices::U16(anvil_platform::vec![0, 1, 2, 2, 3, 0]),
         ..Mesh::default()
     };
     assert!(mesh.generate_skin_bounds(&mut crate::mesh::SkinBoundsScratch::default()));
@@ -626,32 +548,30 @@ fn mesh_builders_are_consistent_and_skin_bounds_ignore_zero_weights() {
             )
         })
         .collect();
-    assert_eq!(
-        boxes,
-        [
-            (0, Vec3::ZERO, Vec3::ZERO),
-            (1, Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)),
-            (2, Vec3::new(4.0, 1.0, 0.0), Vec3::ZERO),
-            (7, Vec3::splat(9.0), Vec3::ZERO),
-        ]
+    assert!(
+        boxes
+            == [
+                (0, Vec3::ZERO, Vec3::ZERO),
+                (1, Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)),
+                (2, Vec3::new(4.0, 1.0, 0.0), Vec3::ZERO),
+                (7, Vec3::splat(9.0), Vec3::ZERO),
+            ]
     );
-    mesh.indices = Indices::U16(alloc::vec![0, 1, 4]);
+    mesh.indices = Indices::U16(anvil_platform::vec![0, 1, 4]);
     assert!(
         !mesh.generate_skin_bounds(&mut crate::mesh::SkinBoundsScratch::default())
-            && mesh.skin_bounds.is_empty(),
-        "an index past the vertices"
+            && mesh.skin_bounds.is_empty()
     );
-    mesh.indices = Indices::U32(alloc::vec![0, 1, 2]);
+    mesh.indices = Indices::U32(anvil_platform::vec![0, 1, 2]);
     mesh.weights.pop();
     assert!(
         !mesh.generate_skin_bounds(&mut crate::mesh::SkinBoundsScratch::default())
-            && mesh.skin_bounds.is_empty(),
-        "a weight array shorter than the positions"
+            && mesh.skin_bounds.is_empty()
     );
 }
 
 /// Mesh and image data layout invariants (the two helpers above).
-#[test]
+#[test_case]
 fn mesh_and_image_layouts_are_consistent() {
     image_byte_len_follows_block_and_mip_rules();
     mesh_builders_are_consistent_and_skin_bounds_ignore_zero_weights();
@@ -660,21 +580,21 @@ fn mesh_and_image_layouts_are_consistent() {
 /// A skinned entity's dynamic box is the union of each joint's bind-space box carried by
 /// `joint_world * inverse_bindpose[joint]` (the documented palette order, with non-commuting transforms), then
 /// re-expressed in the entity's own space; it follows a joint that moves and an entity that moves.
-#[test]
+#[test_case]
 fn dynamic_skin_bounds_pose_joint_boxes_by_world_times_inverse_bind() {
     let mut app = App::new();
     app.add_plugins((TaskPoolPlugin, TransformPlugin, ScenePlugin));
     let mesh = {
         let mut m = Mesh {
-            positions: alloc::vec![
+            positions: anvil_platform::vec![
                 [0.0, 0.0, 0.0],
                 [1.0, 1.0, 1.0],
                 [2.0, 0.0, 0.0],
                 [3.0, 2.0, 1.0]
             ],
-            joints: alloc::vec![[0, 0, 0, 0], [0, 0, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0]],
-            weights: alloc::vec![[1.0, 0.0, 0.0, 0.0]; 4],
-            indices: Indices::U16(alloc::vec![0, 1, 2, 2, 3, 0]),
+            joints: anvil_platform::vec![[0, 0, 0, 0], [0, 0, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0]],
+            weights: anvil_platform::vec![[1.0, 0.0, 0.0, 0.0]; 4],
+            indices: Indices::U16(anvil_platform::vec![0, 1, 2, 2, 3, 0]),
             ..Mesh::default()
         };
         assert!(m.generate_skin_bounds(&mut crate::mesh::SkinBoundsScratch::default()));
@@ -684,7 +604,7 @@ fn dynamic_skin_bounds_pose_joint_boxes_by_world_times_inverse_bind() {
         (Vec3::ZERO, Vec3::ONE),
         (Vec3::new(2.0, 0.0, 0.0), Vec3::new(3.0, 2.0, 1.0)),
     ];
-    let inverse_bind = alloc::vec![
+    let inverse_bind = anvil_platform::vec![
         Mat4::from_rotation_z(0.4) * Mat4::from_translation(Vec3::new(-1.0, 0.0, 0.5)),
         Mat4::from_translation(Vec3::new(0.0, 2.0, 0.0)) * Mat4::from_rotation_x(-0.7),
     ];
@@ -697,10 +617,12 @@ fn dynamic_skin_bounds_pose_joint_boxes_by_world_times_inverse_bind() {
         Mat4::from_translation(Vec3::new(4.0, 1.0, -2.0)) * Mat4::from_rotation_y(0.9),
         Mat4::from_rotation_z(-0.5) * Mat4::from_translation(Vec3::new(0.0, 3.0, 1.0)),
     ];
-    let joints: Vec<Entity> = joint_world
-        .iter()
-        .map(|m| app.world_mut().spawn(GlobalTransform::from(*m)).id())
-        .collect();
+    let skeleton = app
+        .world_mut()
+        .spawn(JointPoses(
+            joint_world.iter().map(|m| Affine3A::from_mat4(*m)).collect(),
+        ))
+        .id();
     let entity_transform =
         Transform::from_xyz(5.0, -1.0, 2.0).with_rotation(Quat::from_rotation_x(0.3));
     let entity = app
@@ -709,7 +631,7 @@ fn dynamic_skin_bounds_pose_joint_boxes_by_world_times_inverse_bind() {
             Mesh3d(mesh),
             SkinnedMesh {
                 inverse_bindposes: bindposes,
-                joints: joints.clone(),
+                skeleton,
             },
             DynamicSkinnedMeshBounds,
             entity_transform,
@@ -743,7 +665,7 @@ fn dynamic_skin_bounds_pose_joint_boxes_by_world_times_inverse_bind() {
         }
         (llo, lhi)
     };
-    let check = |app: &App, joint_world: &[Mat4; 2], entity_world: Mat4, what: &str| {
+    let check = |app: &App, joint_world: &[Mat4; 2], entity_world: Mat4| {
         let aabb = *app
             .world()
             .get::<Aabb>(entity)
@@ -751,40 +673,21 @@ fn dynamic_skin_bounds_pose_joint_boxes_by_world_times_inverse_bind() {
         let (lo, hi) = expected(joint_world, entity_world);
         assert!(
             Vec3::from(aabb.min()).abs_diff_eq(lo, 1e-3)
-                && Vec3::from(aabb.max()).abs_diff_eq(hi, 1e-3),
-            "{what}: box {:?}..{:?} instead of {lo:?}..{hi:?}",
-            aabb.min(),
-            aabb.max()
+                && Vec3::from(aabb.max()).abs_diff_eq(hi, 1e-3)
         );
     };
     app.update();
     app.update();
-    check(
-        &app,
-        &joint_world,
-        entity_transform.to_matrix(),
-        "first pose",
-    );
+    check(&app, &joint_world, entity_transform.to_matrix());
 
     joint_world[1] = Mat4::from_translation(Vec3::new(6.0, -2.0, 1.0)) * Mat4::from_rotation_y(2.0);
-    *app.world_mut()
-        .get_mut::<GlobalTransform>(joints[1])
-        .unwrap() = GlobalTransform::from(joint_world[1]);
+    app.world_mut().get_mut::<JointPoses>(skeleton).unwrap().0[1] =
+        Affine3A::from_mat4(joint_world[1]);
     app.update();
-    check(
-        &app,
-        &joint_world,
-        entity_transform.to_matrix(),
-        "after a joint moved",
-    );
+    check(&app, &joint_world, entity_transform.to_matrix());
 
     let moved = Transform::from_xyz(-3.0, 2.0, 0.0).with_rotation(Quat::from_rotation_z(1.1));
     *app.world_mut().get_mut::<Transform>(entity).unwrap() = moved;
     app.update();
-    check(
-        &app,
-        &joint_world,
-        moved.to_matrix(),
-        "after the entity moved",
-    );
+    check(&app, &joint_world, moved.to_matrix());
 }

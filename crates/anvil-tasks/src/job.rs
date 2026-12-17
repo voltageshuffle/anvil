@@ -11,7 +11,8 @@
 //! handles inert). Spawning costs one allocation. There are no futures, wakers or executor: this is not the
 //! fork-join [`TaskPool`](crate::TaskPool) the ECS schedules run on.
 
-use alloc::{boxed::Box, collections::VecDeque, format, vec::Vec};
+use anvil_platform::text;
+use anvil_platform::{boxed::Box, collections::Deque, vec::Vec};
 use anvil_platform::{
     sync::{Mutex, Parker},
     thread,
@@ -88,7 +89,7 @@ type ReleaseFn = unsafe fn(*mut u8, Live);
 
 /// Placeholder of a slot that was never allocated; never called.
 unsafe fn vacant(_: *mut u8, _: Live) {
-    unreachable!("released a vacant job slot");
+    unreachable!();
 }
 
 /// One entry of the result table.
@@ -130,7 +131,7 @@ struct Work {
 unsafe impl Send for Work {}
 
 struct Pool {
-    work: VecDeque<Work>,
+    work: Deque<Work>,
     /// Workers waiting for work, most recently idle first.
     idle: Vec<&'static Parker>,
     /// Indices of free slots.
@@ -145,17 +146,16 @@ impl Pool {
             return i;
         }
         let i = self.len;
-        assert!((i as usize) < CHUNKS * CHUNK, "job table full");
+        assert!((i as usize) < CHUNKS * CHUNK);
         if i as usize & (CHUNK - 1) == 0 {
-            let chunk: Box<[Slot]> = (0..CHUNK)
+            let chunk: Vec<Slot> = (0..CHUNK)
                 .map(|_| Slot {
                     state: AtomicU32::new(FREE),
                     task: UnsafeCell::new(ptr::null_mut()),
                     release: UnsafeCell::new(vacant),
                 })
                 .collect();
-            TABLE[(i >> CHUNK_SHIFT) as usize]
-                .store(Box::leak(chunk).as_mut_ptr(), Ordering::Release);
+            TABLE[(i >> CHUNK_SHIFT) as usize].store(chunk.leak().as_mut_ptr(), Ordering::Release);
         }
         self.len += 1;
         i
@@ -163,7 +163,7 @@ impl Pool {
 }
 
 static POOL: Mutex<Pool> = Mutex::new(Pool {
-    work: VecDeque::new(),
+    work: Deque::new(),
     idle: Vec::new(),
     free: Vec::new(),
     len: 0,
@@ -189,10 +189,7 @@ pub struct Job<T> {
 impl<T: Send + 'static> Job<T> {
     /// Queues `f` for the workers ([`start_jobs`] must have run).
     pub fn spawn<F: FnOnce() -> T + Send + 'static>(f: F) -> Self {
-        assert!(
-            WORKERS.load(Ordering::Relaxed) != 0,
-            "anvil_tasks::start_jobs was not called (anvil_appcore::TaskPoolPlugin does)"
-        );
+        assert!(WORKERS.load(Ordering::Relaxed) != 0);
         let task = Box::into_raw(Box::new(Task::<T, F> {
             result: MaybeUninit::uninit(),
             f: ManuallyDrop::new(f),
@@ -301,7 +298,8 @@ pub fn start_jobs(threads: usize) {
     }
     for i in 0..threads {
         let parker: &'static Parker = Box::leak(Box::new(Parker::new()));
-        thread::spawn(&format!("Job ({i})"), move || worker(parker))
+        thread::spawn(&text!("Job (", i, ")"), move || worker(parker))
+            .ok()
             .expect("Failed to spawn thread.");
     }
 }

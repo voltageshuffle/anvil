@@ -4,7 +4,7 @@
 //! A ring lives for the process: [`channel`] leaks one (a bus's voice inbox and grave, made once per bus), and
 //! [`crate::stream`] keeps a static table of them for decoder / live-audio queues. [`Tx`] and [`Rx`] are `&'static`
 //! ends, so no reference count is shared. Values still queued when the process ends are not dropped.
-use alloc::boxed::Box;
+use anvil_platform::boxed::Box;
 use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicUsize, Ordering};
@@ -157,7 +157,7 @@ impl<const N: usize> Rx<[f32; 2], N> {
     #[inline]
     pub(crate) fn append_stereo(
         &mut self,
-        dst: &mut alloc::vec::Vec<f32>,
+        dst: &mut anvil_platform::vec::Vec<f32>,
         max_frames: usize,
     ) -> usize {
         let r = self.0;

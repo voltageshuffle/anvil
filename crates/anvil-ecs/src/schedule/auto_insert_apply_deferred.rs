@@ -1,10 +1,9 @@
-use alloc::{borrow::ToOwned, vec::Vec};
-
-use anvil_base::collections::HashMap;
+use anvil_platform::{borrow::ToOwned, vec, vec::Vec};
 
 use crate::{
     schedule::{
-        Dag, Direction, NodeId, ScheduleBuildError, ScheduleGraph, SystemKey, SystemSetKey,
+        Dag, Direction, GraphNodeId, NodeId, ScheduleBuildError, ScheduleGraph, SystemKey,
+        SystemSetKey,
     },
     system::{ErasedSystem, SystemStateFlags},
 };
@@ -48,24 +47,36 @@ impl ScheduleGraph {
                     })
         }
 
-        let mut system_has_conditions_cache = HashMap::<SystemKey, bool>::default();
+        // Every key below comes from `topo` / `flat_graph`, so it is below the current system count
+        // (the sync points added later are never looked up). Tables are indexed by `SystemKey::dense()`.
+        let sys_count = self.systems.len();
+        // 0: not computed, 1: no conditions, 2: has conditions.
+        let mut system_has_conditions_cache = vec![0u8; sys_count];
         let mut is_valid_explicit_sync_point = |graph: &ScheduleGraph, key: SystemKey| {
-            graph.systems.node(key).entry.is_apply_deferred()
-                && !*system_has_conditions_cache
-                    .entry(key)
-                    .or_insert_with(|| system_has_conditions(graph, key))
+            graph.systems.node(key).entry.is_apply_deferred() && {
+                let cached = &mut system_has_conditions_cache[key.dense()];
+                if *cached == 0 {
+                    *cached = 1 + u8::from(system_has_conditions(graph, key));
+                }
+                *cached == 1
+            }
         };
 
-        let mut distances: HashMap<SystemKey, u32> =
-            HashMap::with_capacity_and_hasher(topo.len(), Default::default());
+        // Distance from the start by system, 0 until reached.
+        let mut distances = vec![0u32; sys_count];
 
-        let mut distance_to_explicit_sync_node: HashMap<u32, SystemKey> = HashMap::default();
+        // Explicit sync point by distance; distances are below the number of systems.
+        let mut distance_to_explicit_sync_node: Vec<Option<SystemKey>> = Vec::new();
 
         for &key in topo.iter() {
-            let node_distance = distances.get(&key).copied().unwrap_or_default();
+            let node_distance = distances[key.dense()];
 
             let node_needs_sync = if is_valid_explicit_sync_point(self, key) {
-                distance_to_explicit_sync_node.insert(node_distance, key);
+                let at = node_distance as usize;
+                if at >= distance_to_explicit_sync_node.len() {
+                    distance_to_explicit_sync_node.resize(at + 1, None);
+                }
+                distance_to_explicit_sync_node[at] = Some(key);
                 false
             } else {
                 self.systems
@@ -77,16 +88,16 @@ impl ScheduleGraph {
             for target in flat_graph.neighbors_directed(key, Direction::Outgoing) {
                 let weight =
                     u32::from(node_needs_sync || is_valid_explicit_sync_point(self, target));
-                let target_distance = distances.entry(target).or_default();
+                let target_distance = &mut distances[target.dense()];
                 *target_distance = (node_distance + weight).max(*target_distance);
             }
         }
 
         for &key in topo.iter() {
-            let node_distance = distances.get(&key).copied().unwrap_or_default();
+            let node_distance = distances[key.dense()];
 
             for target in flat_graph.neighbors_directed(key, Direction::Outgoing) {
-                let target_distance = distances.get(&target).copied().unwrap_or_default();
+                let target_distance = distances[target.dense()];
 
                 if node_distance == target_distance {
                     continue;
@@ -97,8 +108,9 @@ impl ScheduleGraph {
                 }
 
                 let sync_point = distance_to_explicit_sync_node
-                    .get(&target_distance)
+                    .get(target_distance as usize)
                     .copied()
+                    .flatten()
                     .unwrap_or_else(|| self.get_sync_point(target_distance));
 
                 flat_dependency.add_edge(key, sync_point);
@@ -111,13 +123,16 @@ impl ScheduleGraph {
     }
 
     fn get_sync_point(&mut self, distance: u32) -> SystemKey {
-        if let Some(&key) = self.auto_sync_points.get(&distance) {
+        if let Some(&Some(key)) = self.auto_sync_points.get(distance as usize) {
             return key;
         }
         let key = self
             .systems
             .insert(ErasedSystem::system(ApplyDeferred), Vec::new());
-        self.auto_sync_points.insert(distance, key);
+        if distance as usize >= self.auto_sync_points.len() {
+            self.auto_sync_points.resize(distance as usize + 1, None);
+        }
+        self.auto_sync_points[distance as usize] = Some(key);
         key
     }
 }

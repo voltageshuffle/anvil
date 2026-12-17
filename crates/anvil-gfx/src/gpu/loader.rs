@@ -1,15 +1,17 @@
 //! The Vulkan loader and instance: `libvulkan.so.1` (fallback `libvulkan.so`) / `vulkan-1.dll` through
 //! `anvil_platform::dylib`, `vkGetInstanceProcAddr`, the instance at API 1.3 with `VK_KHR_surface` plus the surface
 //! extension of the window's [`anvil_window::RawWindow`] variant, and with `validation` the Khronos validation layer
-//! and a `VK_EXT_debug_utils` messenger logging through `log` (when both are present). It also tells which of
+//! and a `VK_EXT_debug_utils` messenger logging through `anvil_platform::log` (when both are present). It also tells which of
 //! `VK_EXT_memory_priority` and `VK_EXT_pageable_device_local_memory` an adapter offers ([`PrioritySupport`]).
 
-use alloc::string::String;
-use alloc::vec::Vec;
+use anvil_platform::string::CStrExt;
+use anvil_platform::string::String;
+use anvil_platform::vec::Vec;
 use core::ffi::{CStr, c_char, c_void};
 use core::ptr::{null, null_mut};
 
 use anvil_platform::dylib::Library;
+use anvil_platform::fmt;
 use anvil_vk as vk;
 use anvil_window::RawWindow;
 
@@ -33,7 +35,7 @@ pub fn enumerate_adapters() -> Vec<AdapterInfo> {
     let instance = match Instance::new(None, false) {
         Ok(i) => i,
         Err(e) => {
-            log::warn!("gpu: adapter enumeration: {e}");
+            anvil_platform::warn!("gpu: adapter enumeration: ", e);
             return Vec::new();
         }
     };
@@ -54,7 +56,6 @@ pub(super) struct PrioritySupport {
 }
 
 /// Why [`super::create`] failed.
-#[derive(Debug)]
 pub enum InitError {
     Loader,
     Instance(vk::VkResult),
@@ -65,18 +66,18 @@ pub enum InitError {
     Surface(vk::VkResult),
 }
 
-impl core::fmt::Display for InitError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl anvil_platform::fmt::Fmt for InitError {
+    fn fmt<S: anvil_platform::fmt::Sink + ?Sized>(&self, out: &mut S) {
         match self {
-            Self::Loader => f.write_str("no Vulkan loader"),
-            Self::Instance(r) => write!(f, "Vulkan instance creation failed: {}", r.name()),
-            Self::NoAdapter => f.write_str("no Vulkan 1.3 adapter"),
-            Self::AdapterNotFound(name) => write!(f, "render adapter '{name}' not found"),
+            Self::Loader => out.put("no Vulkan loader"),
+            Self::Instance(r) => fmt!(out, "Vulkan instance creation failed: ", r.name()),
+            Self::NoAdapter => out.put("no Vulkan 1.3 adapter"),
+            Self::AdapterNotFound(name) => fmt!(out, "render adapter '", name, "' not found"),
             Self::MissingCommand(name) => {
-                write!(f, "Vulkan command {} missing", name.to_string_lossy())
+                fmt!(out, "Vulkan command ", name.to_string_lossy(), " missing")
             }
-            Self::Device(r) => write!(f, "Vulkan device creation failed: {}", r.name()),
-            Self::Surface(r) => write!(f, "window surface creation failed: {}", r.name()),
+            Self::Device(r) => fmt!(out, "Vulkan device creation failed: ", r.name()),
+            Self::Surface(r) => fmt!(out, "window surface creation failed: ", r.name()),
         }
     }
 }
@@ -86,7 +87,7 @@ pub(super) fn enumerate<T: Default + Clone>(
 ) -> Vec<T> {
     let mut n = 0u32;
     f(&mut n, null_mut());
-    let mut v = alloc::vec![T::default(); n as usize];
+    let mut v = anvil_platform::vec![T::default(); n as usize];
     // INCOMPLETE (the list grew between the calls) just returns the first `n`.
     f(&mut n, v.as_mut_ptr());
     v.truncate(n as usize);
@@ -140,7 +141,7 @@ impl Instance {
         let has_ext = |name: &CStr| exts.iter().any(|e| c_name(&e.extension_name) == name);
         let mut ext_names: Vec<*const c_char> = Vec::new();
         // `VK_KHR_surface` is always on: the instance command table needs its commands even without a window.
-        let mut wanted = alloc::vec![vk::KHR_SURFACE_NAME];
+        let mut wanted = anvil_platform::vec![vk::KHR_SURFACE_NAME];
         if let Some(w) = window {
             wanted.push(match w {
                 #[cfg(all(unix, feature = "wayland"))]
@@ -176,7 +177,7 @@ impl Instance {
                 ext_names.push(vk::EXT_DEBUG_UTILS_NAME.as_ptr());
                 debug_utils = true;
             } else {
-                log::warn!(
+                anvil_platform::warn!(
                     "gpu: validation requested but VK_LAYER_KHRONOS_validation is not installed"
                 );
             }
@@ -449,7 +450,7 @@ unsafe extern "system" fn debug_callback(
         let d = &*data;
         let text = |p: *const c_char| {
             if p.is_null() {
-                alloc::borrow::Cow::Borrowed("")
+                anvil_platform::borrow::Cow::Borrowed("")
             } else {
                 CStr::from_ptr(p).to_string_lossy()
             }
@@ -457,9 +458,9 @@ unsafe extern "system" fn debug_callback(
         (text(d.p_message_id_name), text(d.p_message))
     };
     if severity.contains(vk::DebugUtilsMessageSeverityFlagsEXT::ERROR) {
-        log::error!("vulkan: {id}: {message}");
+        anvil_platform::error!("vulkan: ", id, ": ", message);
     } else {
-        log::warn!("vulkan: {id}: {message}");
+        anvil_platform::warn!("vulkan: ", id, ": ", message);
     }
     vk::FALSE
 }
