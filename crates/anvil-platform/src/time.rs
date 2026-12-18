@@ -1,8 +1,10 @@
 //! A monotonic clock, a precise sleep, the wall clock, and the local time of day ([`local_now`]: on Linux our
-//! own reading of the TZif zone, `zone`).
+//! own reading of the TZif zone, `zone`). [`Duration`] is our `core`'s: one `u64` of nanoseconds, like
+//! [`Instant`].
 
 use core::ops::{Add, AddAssign, Sub};
-use core::time::Duration;
+
+pub use core::time::Duration;
 
 /// A point on the OS monotonic clock, in nanoseconds since an arbitrary origin.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -28,20 +30,20 @@ impl Instant {
     }
 
     pub fn checked_add(&self, d: Duration) -> Option<Instant> {
-        let ns = u64::try_from(d.as_nanos()).ok()?;
-        self.0.checked_add(ns).map(Instant)
+        self.0.checked_add(d.as_nanos()).map(Instant)
     }
 
     pub fn checked_sub(&self, d: Duration) -> Option<Instant> {
-        let ns = u64::try_from(d.as_nanos()).ok()?;
-        self.0.checked_sub(ns).map(Instant)
+        self.0.checked_sub(d.as_nanos()).map(Instant)
     }
 }
 
+/// Assumes no overflow (as [`Duration`]'s arithmetic).
 impl Add<Duration> for Instant {
     type Output = Instant;
+    #[inline]
     fn add(self, d: Duration) -> Instant {
-        self.checked_add(d).expect("Instant overflow")
+        Instant(self.0 + d.as_nanos())
     }
 }
 
@@ -51,10 +53,12 @@ impl AddAssign<Duration> for Instant {
     }
 }
 
+/// Assumes no underflow (as [`Duration`]'s arithmetic).
 impl Sub<Duration> for Instant {
     type Output = Instant;
+    #[inline]
     fn sub(self, d: Duration) -> Instant {
-        self.checked_sub(d).expect("Instant underflow")
+        Instant(self.0 - d.as_nanos())
     }
 }
 
@@ -79,7 +83,7 @@ fn now_ns() -> u64 {
 pub fn sleep(d: Duration) {
     use crate::sys::linux::*;
     let mut req = Timespec {
-        sec: d.as_secs().min(i64::MAX as u64) as i64,
+        sec: d.as_secs() as i64,
         nsec: i64::from(d.subsec_nanos()),
     };
     loop {
@@ -103,8 +107,8 @@ pub fn sleep(d: Duration) {
 
 #[cfg(windows)]
 fn now_ns() -> u64 {
+    use crate::sync::atomic::{AtomicU64, Ordering::Relaxed};
     use crate::sys::windows::*;
-    use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
     static FREQ: AtomicU64 = AtomicU64::new(0);
     let mut f = FREQ.load(Relaxed);
     if f == 0 {
@@ -129,25 +133,24 @@ pub fn sleep(d: Duration) {
         return;
     }
     let start = Instant::now();
+    // 100 ns units; at most 1.9e17, so the negated relative due time fits an `i64`.
     let ticks = d.as_nanos().div_ceil(100);
-    if ticks <= i64::MAX as u128 {
-        // SAFETY: plain Win32 calls; the timer is closed on every path after creation.
-        unsafe {
-            let timer = CreateWaitableTimerExW(
-                core::ptr::null(),
-                core::ptr::null(),
-                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-                TIMER_ALL_ACCESS,
-            );
-            if !timer.is_null() {
-                let due = -(ticks as i64);
-                let signaled =
-                    SetWaitableTimer(timer, &due, 0, core::ptr::null(), core::ptr::null(), 0) != 0
-                        && WaitForSingleObject(timer, INFINITE) == WAIT_OBJECT_0;
-                CloseHandle(timer);
-                if signaled && start.elapsed() >= d {
-                    return;
-                }
+    // SAFETY: plain Win32 calls; the timer is closed on every path after creation.
+    unsafe {
+        let timer = CreateWaitableTimerExW(
+            core::ptr::null(),
+            core::ptr::null(),
+            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+            TIMER_ALL_ACCESS,
+        );
+        if !timer.is_null() {
+            let due = -(ticks as i64);
+            let signaled =
+                SetWaitableTimer(timer, &due, 0, core::ptr::null(), core::ptr::null(), 0) != 0
+                    && WaitForSingleObject(timer, INFINITE) == WAIT_OBJECT_0;
+            CloseHandle(timer);
+            if signaled && start.elapsed() >= d {
+                return;
             }
         }
     }
@@ -162,10 +165,7 @@ fn sleep_remaining(start: Instant, d: Duration) {
         if remaining.is_zero() {
             return;
         }
-        let ms = remaining
-            .as_nanos()
-            .div_ceil(1_000_000)
-            .min(u128::from(INFINITE - 1));
+        let ms = remaining.as_millis_ceil().min(u64::from(INFINITE - 1));
         // SAFETY: always valid; ms is a finite wait.
         unsafe { Sleep(ms as u32) };
     }
@@ -227,7 +227,7 @@ pub fn local_now() -> LocalTime {
 pub fn unix_now() -> Duration {
     use crate::sys::linux::*;
     let ts = clock_gettime(CLOCK_REALTIME);
-    Duration::new(ts.sec.max(0) as u64, ts.nsec as u32)
+    Duration::from_nanos(ts.sec.max(0) as u64 * 1_000_000_000 + ts.nsec as u64)
 }
 
 /// The wall clock: time since the Unix epoch (not monotonic; for seeds and timestamps only).
@@ -238,5 +238,5 @@ pub fn unix_now() -> Duration {
     // SAFETY: valid out pointer.
     unsafe { GetSystemTimePreciseAsFileTime(&mut ft) };
     let ticks = ft.ticks().saturating_sub(FILETIME_UNIX_EPOCH);
-    Duration::new(ticks / 10_000_000, (ticks % 10_000_000) as u32 * 100)
+    Duration::from_nanos(ticks * 100)
 }

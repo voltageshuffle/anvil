@@ -18,6 +18,7 @@
 //!   (`name`). Names differ near their end; keys that share their last 64 bytes and length collide.
 //!
 //! [`id_hash`] is the one-multiply hash of `collections::IdMap`'s integer keys; only its high bits are mixed.
+//! [`NoOpHash`] passes a key that already is a good 64-bit hash (`TypeId`) straight through.
 
 use core::hash::{BuildHasher, Hasher};
 
@@ -40,6 +41,37 @@ fn fold(a: u64, b: u64) -> u64 {
 #[inline(always)]
 pub const fn id_hash(x: u64) -> u64 {
     x.wrapping_mul(ID_K)
+}
+
+/// Hasher state for keys that write one `u64` that is already a high-quality hash ([module](self)).
+#[derive(Clone, Copy, Default)]
+pub struct NoOpHash;
+
+impl BuildHasher for NoOpHash {
+    type Hasher = NoOpHasher;
+    #[inline(always)]
+    fn build_hasher(&self) -> NoOpHasher {
+        NoOpHasher(0)
+    }
+}
+
+/// The hasher of [`NoOpHash`]: `finish` returns the last `u64` written. Keys write exactly one `u64`.
+pub struct NoOpHasher(u64);
+
+impl Hasher for NoOpHasher {
+    #[inline(always)]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, _: &[u8]) {
+        debug_assert!(false);
+    }
+
+    #[inline(always)]
+    fn write_u64(&mut self, i: u64) {
+        self.0 = i;
+    }
 }
 
 /// The general hasher state ([module](self)); stateless.
@@ -318,16 +350,13 @@ pub fn hash_name(b: &[u8]) -> u64 {
 /// correct, only slower).
 #[inline(always)]
 fn name(acc: u64, b: &[u8]) -> u64 {
-    use core::arch::x86_64::_mm_crc32_u64 as crc;
+    use crate::arch::_mm_crc32_u64 as crc;
     let len = b.len();
     if len <= 32 {
         return bytes(acc, b);
     }
     let (s, e) = (len.saturating_sub(64), len - 32);
-    let chunk = |init: u64, at: usize| {
-        // SAFETY: SSE4.2 is the baseline.
-        unsafe { crc(crc(init, read_u64(b, at)), read_u64(b, at + 8)) }
-    };
+    let chunk = |init: u64, at: usize| crc(crc(init, read_u64(b, at)), read_u64(b, at + 8));
     let (w, x) = (chunk(K2 ^ len as u64, s), chunk(K3, s + 16));
     let (y, z) = (chunk(K4, e), chunk(K0, e + 16));
     fold((w | x << 32) ^ acc ^ K0, (y | z << 32) ^ K1)
@@ -373,17 +402,14 @@ fn bytes(acc: u64, b: &[u8]) -> u64 {
 /// flipped bits), and the final multiply spreads the three results and the length over every output bit.
 #[inline(always)]
 fn medium(acc: u64, b: &[u8]) -> u64 {
-    use core::arch::x86_64::_mm_crc32_u64 as crc;
+    use crate::arch::_mm_crc32_u64 as crc;
     let len = b.len();
     debug_assert!((33..=96).contains(&len));
     let block = |init: u64, at: usize| {
-        // SAFETY: SSE4.2 is the baseline.
-        unsafe {
-            let x = crc(init, read_u64(b, at));
-            let x = crc(x, read_u64(b, at + 8));
-            let x = crc(x, read_u64(b, at + 16));
-            crc(x, read_u64(b, at + 24))
-        }
+        let x = crc(init, read_u64(b, at));
+        let x = crc(x, read_u64(b, at + 8));
+        let x = crc(x, read_u64(b, at + 16));
+        crc(x, read_u64(b, at + 24))
     };
     let x = block(K2, 0);
     let y = block(K3, (len - 32) / 2);
@@ -399,7 +425,7 @@ fn medium(acc: u64, b: &[u8]) -> u64 {
 #[inline(never)]
 #[target_feature(enable = "aes")]
 unsafe fn long(acc: u64, b: &[u8]) -> u64 {
-    use core::arch::x86_64::{
+    use crate::arch::{
         __m128i, _mm_aesenc_si128, _mm_cvtsi128_si64, _mm_extract_epi64, _mm_loadu_si128,
         _mm_set_epi64x, _mm_xor_si128,
     };
@@ -440,6 +466,6 @@ unsafe fn long(acc: u64, b: &[u8]) -> u64 {
     // SAFETY: SSE4.1 (x86-64-v3 baseline) for the extract.
     fold(
         _mm_cvtsi128_si64(w) as u64 ^ K3,
-        unsafe { _mm_extract_epi64::<1>(w) } as u64 ^ K4,
+        _mm_extract_epi64::<1>(w) as u64 ^ K4,
     )
 }

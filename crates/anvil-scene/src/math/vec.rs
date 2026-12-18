@@ -4,13 +4,13 @@
 //! Invariant: the build targets x86-64-v3 (SSE4.1, AVX2, FMA), which `.cargo/config.toml` sets, so the intrinsics
 //! are called without detection; another architecture does not compile. Layouts match the shader side: `Vec3` is
 //! 12 bytes, `Vec3A` / `Vec4` are 16 aligned (`Vec3A`'s fourth lane is padding and never compared), so
-//! `anvil_base::pod` casts upload them as they are.
+//! `anvil_platform::pod` casts upload them as they are.
 //!
 //! Precision: every operation is IEEE `f32` arithmetic (`sqrt` is `sqrtss` / `sqrtps`, `mul_add` is fused).
 
+use anvil_platform::arch::*;
 use anvil_platform::fmt;
 use anvil_platform::fmt::{Fmt, Join, Sink};
-use core::arch::x86_64::*;
 use core::iter::Sum;
 use core::ops::{
     Add, AddAssign, Deref, DerefMut, Div, DivAssign, Index, Mul, MulAssign, Neg, Sub, SubAssign,
@@ -22,10 +22,8 @@ use anvil_platform::math::Float as _;
 /// The sum of all four lanes in every lane.
 #[inline(always)]
 unsafe fn sum_splat(p: __m128) -> __m128 {
-    unsafe {
-        let t = _mm_add_ps(p, _mm_shuffle_ps::<0b10_11_00_01>(p, p));
-        _mm_add_ps(t, _mm_shuffle_ps::<0b01_00_11_10>(t, t))
-    }
+    let t = _mm_add_ps(p, _mm_shuffle_ps::<0b10_11_00_01>(p, p));
+    _mm_add_ps(t, _mm_shuffle_ps::<0b01_00_11_10>(t, t))
 }
 
 const _: () = assert!(cfg!(all(target_feature = "avx2", target_feature = "fma")));
@@ -499,23 +497,20 @@ macro_rules! simd_vec {
 
             #[inline]
             pub fn abs(self) -> Self {
-                // SAFETY: as above.
-                Self(unsafe { _mm_andnot_ps(_mm_set1_ps(SIGN), self.0) })
+                Self(_mm_andnot_ps(_mm_set1_ps(SIGN), self.0))
             }
 
             /// `self * a + b`, fused.
             #[inline]
             pub fn mul_add(self, a: Self, b: Self) -> Self {
-                // SAFETY: as above, and FMA is in the baseline.
-                Self(unsafe { _mm_fmadd_ps(self.0, a.0, b.0) })
+                Self(_mm_fmadd_ps(self.0, a.0, b.0))
             }
 
             #[cfg(test)]
             /// Whether every counted lane differs from `rhs`'s by at most `max_abs_diff`.
             #[inline]
             pub fn abs_diff_eq(self, rhs: Self, max_abs_diff: f32) -> bool {
-                // SAFETY: as above.
-                unsafe {
+                {
                     let d = _mm_andnot_ps(_mm_set1_ps(SIGN), _mm_sub_ps(self.0, rhs.0));
                     let ok = _mm_cmple_ps(d, _mm_set1_ps(max_abs_diff));
                     _mm_movemask_ps(ok) & $mask == $mask
@@ -541,8 +536,7 @@ macro_rules! simd_vec {
             /// step is slower over a slice).
             #[inline]
             pub fn normalize(self) -> Self {
-                // SAFETY: as above.
-                Self(unsafe { _mm_div_ps(self.0, _mm_sqrt_ps(self.len_sq_splat())) })
+                Self(_mm_div_ps(self.0, _mm_sqrt_ps(self.len_sq_splat())))
             }
 
             /// `None` when the length is zero, infinite or NaN.
@@ -571,8 +565,7 @@ macro_rules! simd_vec {
             /// Whether every counted lane is finite.
             #[inline]
             pub fn is_finite(self) -> bool {
-                // SAFETY: as above. `|x| < inf` is false for NaN too.
-                unsafe {
+                {
                     let a = _mm_andnot_ps(_mm_set1_ps(SIGN), self.0);
                     _mm_movemask_ps(_mm_cmplt_ps(a, _mm_set1_ps(f32::INFINITY))) & $mask == $mask
                 }
@@ -633,8 +626,7 @@ macro_rules! simd_vec {
         impl PartialEq for $T {
             #[inline]
             fn eq(&self, r: &Self) -> bool {
-                // SAFETY: as above.
-                unsafe { _mm_movemask_ps(_mm_cmpeq_ps(self.0, r.0)) & $mask == $mask }
+                _mm_movemask_ps(_mm_cmpeq_ps(self.0, r.0)) & $mask == $mask
             }
         }
 
@@ -659,8 +651,7 @@ macro_rules! simd_vec {
             type Output = Self;
             #[inline]
             fn neg(self) -> Self {
-                // SAFETY: as above.
-                Self(unsafe { _mm_xor_ps(self.0, _mm_set1_ps(SIGN)) })
+                Self(_mm_xor_ps(self.0, _mm_set1_ps(SIGN)))
             }
         }
 
@@ -673,28 +664,25 @@ macro_rules! simd_vec {
             type Output = $T;
             #[inline]
             fn mul(self, r: $T) -> $T {
-                // SAFETY: as above.
-                $T(unsafe { _mm_mul_ps(_mm_set1_ps(self), r.0) })
+                $T(_mm_mul_ps(_mm_set1_ps(self), r.0))
             }
         }
 
-        anvil_base::unsafe_pod!($T);
+        anvil_platform::unsafe_pod!($T);
     };
     (@op $T:ident, $Op:ident, $op:ident, $OpA:ident, $opa:ident, $f:ident) => {
         impl $Op for $T {
             type Output = Self;
             #[inline]
             fn $op(self, r: Self) -> Self {
-                // SAFETY: SSE (see the module docs).
-                Self(unsafe { $f(self.0, r.0) })
+                Self($f(self.0, r.0))
             }
         }
         impl $Op<f32> for $T {
             type Output = Self;
             #[inline]
             fn $op(self, r: f32) -> Self {
-                // SAFETY: as above.
-                Self(unsafe { $f(self.0, _mm_set1_ps(r)) })
+                Self($f(self.0, _mm_set1_ps(r)))
             }
         }
         impl $OpA for $T {
@@ -762,8 +750,7 @@ impl Vec3A {
     /// `(x·x' + y·y') + z·z'` (shuffles and adds: much faster than `dpps` when only the scalar is wanted).
     #[inline]
     pub fn dot(self, r: Self) -> f32 {
-        // SAFETY: SSE baseline.
-        unsafe {
+        {
             let p = _mm_mul_ps(self.0, r.0);
             let sum = _mm_add_ss(
                 _mm_add_ss(p, _mm_shuffle_ps::<1>(p, p)),
@@ -775,8 +762,7 @@ impl Vec3A {
 
     #[inline]
     pub fn cross(self, r: Self) -> Self {
-        // SAFETY: SSE + FMA baseline. `cross = yzx(a * yzx(b) - yzx(a) * b)`.
-        unsafe {
+        {
             let a_yzx = _mm_shuffle_ps::<0xC9>(self.0, self.0);
             let b_yzx = _mm_shuffle_ps::<0xC9>(r.0, r.0);
             let t = _mm_fmsub_ps(self.0, b_yzx, _mm_mul_ps(a_yzx, r.0));
@@ -787,22 +773,19 @@ impl Vec3A {
     /// `(x, y, z, w)`.
     #[inline]
     pub fn extend(self, w: f32) -> Vec4 {
-        // SAFETY: SSE4.1 baseline.
-        Vec4(unsafe { _mm_blend_ps::<8>(self.0, _mm_set1_ps(w)) })
+        Vec4(_mm_blend_ps::<8>(self.0, _mm_set1_ps(w)))
     }
 
     /// Whether `self <= rhs` in all three lanes (false with a NaN).
     #[inline]
     pub fn all_le(self, rhs: Self) -> bool {
-        // SAFETY: as above.
-        unsafe { _mm_movemask_ps(_mm_cmple_ps(self.0, rhs.0)) & 7 == 7 }
+        _mm_movemask_ps(_mm_cmple_ps(self.0, rhs.0)) & 7 == 7
     }
 
     /// Whether `self > rhs` in any of the three lanes.
     #[inline]
     pub fn any_gt(self, rhs: Self) -> bool {
-        // SAFETY: as above.
-        unsafe { _mm_movemask_ps(_mm_cmpgt_ps(self.0, rhs.0)) & 7 != 0 }
+        _mm_movemask_ps(_mm_cmpgt_ps(self.0, rhs.0)) & 7 != 0
     }
 }
 
@@ -866,8 +849,7 @@ impl Vec4 {
     /// `(x·x' + z·z') + (y·y' + w·w')` (shuffles and adds: much faster than `dpps` when only the scalar is wanted).
     #[inline]
     pub fn dot(self, r: Self) -> f32 {
-        // SAFETY: SSE baseline.
-        unsafe {
+        {
             let p = _mm_mul_ps(self.0, r.0);
             let t = _mm_add_ps(p, _mm_movehl_ps(p, p));
             _mm_cvtss_f32(_mm_add_ss(t, _mm_shuffle_ps::<1>(t, t)))
@@ -1127,4 +1109,4 @@ impl Vec3 {
 }
 
 // SAFETY: `repr(C)` of equal-size plain numbers: no padding, any bit pattern is a value.
-anvil_base::unsafe_pod!(Vec2, Vec3, Mat2, DVec2, UVec2, UVec3, UVec4, IVec2, IVec3);
+anvil_platform::unsafe_pod!(Vec2, Vec3, Mat2, DVec2, UVec2, UVec3, UVec4, IVec2, IVec3);

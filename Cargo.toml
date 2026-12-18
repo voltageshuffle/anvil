@@ -1,24 +1,40 @@
-cargo-features = ["panic-immediate-abort"]
 [workspace]
 resolver = "3"
 members = ["crates/*"]
 
+# Licence per crate: the Bevy fork is MIT OR Apache-2.0, the rest MIT.
 [workspace.package]
-version = "0.5.0"
+version = "0.6.0"
+edition = "2024"
 
-# Module docs are the in-source reference and link the private helpers they describe. The links resolve
-# (rust-analyzer, `cargo doc --document-private-items`); a game's docs are not published, so none dangle.
+# `core` and `compiler_builtins` are ours (anvil-core's module doc: "How crates get it").
+[workspace.dependencies]
+anvil-app = { path = "crates/anvil-app" }
+anvil-appcore = { path = "crates/anvil-appcore" }
+anvil-codec = { path = "crates/anvil-codec" }
+anvil-ecs = { path = "crates/anvil-ecs" }
+anvil-platform = { path = "crates/anvil-platform" }
+anvil-ptr = { path = "crates/anvil-ptr" }
+anvil-scene = { path = "crates/anvil-scene" }
+anvil-shader-build = { path = "crates/anvil-shader-build" }
+anvil-tasks = { path = "crates/anvil-tasks" }
+anvil-utils = { path = "crates/anvil-utils" }
+anvil-vk = { path = "crates/anvil-vk" }
+anvil-window = { path = "crates/anvil-window" }
+core = { package = "anvil-core", path = "crates/anvil-core" }
+compiler_builtins = { package = "anvil-builtins", path = "crates/anvil-builtins" }
+
+# Shipped builds pass `--cfg anvil_unchecked` (`anvil-core`'s `panicking`).
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(anvil_unchecked)"] }
+
+# Module docs link the private helpers they describe.
 [workspace.lints.rustdoc]
 private_intra_doc_links = "allow"
 
-# Clippy yields to speed (AGENTS.md): no style, safety-ceremony, docs or error-discard lints.
+# Clippy yields to speed (AGENTS.md).
 [workspace.lints.clippy]
-# No stubs; `debug_assert!` is the invariant tool, so keep its side-effect check.
-todo = "warn"
-unimplemented = "warn"
 debug_assert_with_mut_call = "warn"
-# Flat argument lists and spelled-out query types beat wrapper structs and aliases on hot paths.
 too_many_arguments = "allow"
 type_complexity = "allow"
-# The forked ECS spells its lifetimes out.
 needless_lifetimes = "allow"

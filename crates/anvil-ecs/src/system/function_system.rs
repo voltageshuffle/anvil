@@ -7,7 +7,7 @@ use crate::{
     world::{DeferredWorld, World, WorldId, unsafe_world_cell::UnsafeWorldCell},
 };
 
-use anvil_base::all_tuples;
+use anvil_platform::all_tuples;
 use anvil_utils::prelude::DebugName;
 use core::marker::PhantomData;
 
@@ -164,7 +164,7 @@ where
         }
         impl Drop for LastTickGuard<'_> {
             fn drop(&mut self) {
-                // SAFETY: The guard was only created under exclusive access to.
+                // SAFETY: the guard is only created for an exclusive system, which has sole access to the world.
                 let world = unsafe { self.world.world_mut() };
                 world.last_change_tick = self.last_tick;
             }

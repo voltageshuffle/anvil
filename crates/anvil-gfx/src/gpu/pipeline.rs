@@ -22,10 +22,10 @@
 //! validation reports each one.
 
 use anvil_platform::string::String;
+use anvil_platform::sync::atomic::Ordering;
 use anvil_platform::vec::Vec;
 use core::ffi::c_void;
 use core::ptr::null;
-use core::sync::atomic::Ordering;
 
 use anvil_platform::{fs, path};
 use anvil_vk as vk;
@@ -200,7 +200,7 @@ struct CacheFileHeader {
     hash: u64,
 }
 
-anvil_base::unsafe_pod!(CacheFileHeader);
+anvil_platform::unsafe_pod!(CacheFileHeader);
 
 const HEADER_LEN: usize = size_of::<CacheFileHeader>();
 
@@ -227,7 +227,7 @@ fn load_cache_file(path: &str, key: &CacheKey) -> Option<Vec<u8>> {
     if bytes.len() < HEADER_LEN {
         return None;
     }
-    let h: CacheFileHeader = anvil_base::pod::pod_read_unaligned(&bytes[..HEADER_LEN]);
+    let h: CacheFileHeader = anvil_platform::pod::pod_read_unaligned(&bytes[..HEADER_LEN]);
     let data = &bytes[HEADER_LEN..];
     let found = CacheKey {
         vendor: h.vendor,
@@ -330,7 +330,7 @@ impl super::device::DeviceInner {
             len: size as u64,
             hash: payload_hash(&bytes[HEADER_LEN..]),
         };
-        bytes[..HEADER_LEN].copy_from_slice(anvil_base::pod::bytes_of(&header));
+        bytes[..HEADER_LEN].copy_from_slice(anvil_platform::pod::bytes_of(&header));
         if let Some(dir) = path::parent(file)
             && !dir.is_empty()
             && let Err(e) = fs::create_dir_all(dir)

@@ -245,7 +245,7 @@ impl Image {
 }
 
 fn layout_len(width: u32, height: u32, layers: u32, mips: u32, format: TextureFormat) -> usize {
-    checked_image_byte_len(width, height, layers, mips, format).expect("valid image layout")
+    checked_image_byte_len(width, height, layers, mips, format).unwrap()
 }
 
 /// The bytes of `layers` layers of a `mip_levels`-level chain (layer-major, each chain largest first, rows tightly

@@ -47,7 +47,9 @@ pub unsafe trait Bundle: DynamicBundle + Send + Sync + 'static {
 /// That is, there is no safe way to implement this trait, and you must not do so.
 /// It is implemented for every `Component`, for tuples of bundles and for `()`.
 pub unsafe trait BundleFromComponents {
-    /// Calls `func`, which should return data for each component in the bundle, in the order of
+    /// Calls `func`, which should return data for each component in the bundle, in the order of this bundle's
+    /// [`Component`]s.
+    ///
     /// # Safety
     /// Caller must return data for each component in the bundle, in the order of this bundle's
     /// [`Component`]s

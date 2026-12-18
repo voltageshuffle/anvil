@@ -23,10 +23,10 @@
 use anvil_platform::boxed::Box;
 use anvil_platform::slice::SliceExt;
 use anvil_platform::string::String;
+use anvil_platform::sync::atomic::{AtomicBool, AtomicUsize};
 use anvil_platform::vec::Vec;
 use core::ffi::c_void;
 use core::ptr::null;
-use core::sync::atomic::{AtomicBool, AtomicUsize};
 
 use anvil_platform::sync::Mutex;
 use anvil_vk as vk;
@@ -48,12 +48,12 @@ use super::types::{
 };
 use super::upload::Uploads;
 
-/// Panics when a command that cannot fail short of device loss or memory exhaustion did.
-#[track_caller]
+/// Ends the process when a command that cannot fail short of device loss or memory exhaustion did (in every build:
+/// both happen to correct programs).
 pub(super) fn check(r: vk::VkResult, what: &str) {
     if r != vk::VkResult::SUCCESS {
         anvil_platform::error!(what, " failed: ", r.name());
-        panic!();
+        anvil_platform::process::abort();
     }
 }
 
@@ -532,7 +532,7 @@ impl DeviceInner {
                     "-byte buffer: ",
                     e.name()
                 );
-                panic!()
+                anvil_platform::process::abort()
             }
         }
     }
@@ -805,7 +805,7 @@ impl Device {
                     " texture: ",
                     e.name()
                 );
-                panic!();
+                anvil_platform::process::abort();
             }
         };
         // SAFETY: the memory fits the requirements; the image is unbound.

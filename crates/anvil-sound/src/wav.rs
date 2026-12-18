@@ -53,7 +53,7 @@ impl Encoding {
                 }
             }
             Encoding::I24 => {
-                use core::arch::x86_64::*;
+                use anvil_platform::arch::*;
                 let n = out.len();
                 let mut i = 0;
                 // 8 samples per step: two 16-byte loads (bytes 0..12 and 12..24 of the 24 used) shuffled so each

@@ -20,11 +20,13 @@ use crate::{
     storage::{ComponentSparseSet, Table, TableRow},
     world::{World, unsafe_world_cell::UnsafeWorldCell},
 };
-use anvil_base::all_tuples;
+use anvil_platform::all_tuples;
 use anvil_ptr::{ThinSlicePtr, UnsafeCellDeref};
 use core::{cell::UnsafeCell, marker::PhantomData};
 
 /// Types that filter the results of a [`Query`](crate::system::Query): [`With`], [`Without`], [`Added`], [`Changed`],
+/// [`Or`] and tuples of filters.
+///
 /// # Safety
 ///
 /// The [`WorldQuery`] implementation must not take any mutable access.
@@ -36,7 +38,9 @@ use core::{cell::UnsafeCell, marker::PhantomData};
 pub unsafe trait QueryFilter: WorldQuery {
     const IS_ARCHETYPAL: bool;
 
-    /// Returns true if the entity should be included in the query results, after the matched tables and
+    /// Returns true if the entity should be included in the query results; called only on the tables and
+    /// archetypes the filter already matched.
+    ///
     /// # Safety
     ///
     /// Must be called after [`WorldQuery::set_table`] / [`WorldQuery::set_archetype`], with an `entity` and
@@ -233,7 +237,7 @@ macro_rules! impl_or_query_filter {
             clippy::unused_unit,
             reason = "Zero-length tuples will generate some function bodies equivalent to `()`; however, this macro is meant for all applicable tuples, and as such it makes no sense to rewrite it just for that case."
         )]
-        // SAFETY: [`QueryFilter::filter_fetch`] accesses are a subset of the subqueries' accesses This is sound because `update_component_access` adds accesses according to the implementations of all the subqueries. `update_component_access` replace the filters with a disjunction where every element is a conjunction of the previous filters and the filters of one of the subqueries. This is sound because `matches_component_set` returns a disjunction of the results of the subqueries' implementations.
+        // SAFETY: [`QueryFilter::filter_fetch`] accesses are a subset of the subqueries' accesses. This is sound because `update_component_access` adds accesses according to the implementations of all the subqueries. `update_component_access` replace the filters with a disjunction where every element is a conjunction of the previous filters and the filters of one of the subqueries. This is sound because `matches_component_set` returns a disjunction of the results of the subqueries' implementations.
         unsafe impl<$($filter: QueryFilter),*> WorldQuery for Or<($($filter,)*)> {
             type Fetch<'w> = ($(OrFetch<'w, $filter>,)*);
             type State = ($($filter::State,)*);

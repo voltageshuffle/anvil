@@ -7,7 +7,7 @@
 //! longest match is then the best of the entries before it in its bucket, which is found by a vector scan over the
 //! columns, one column at a time while the earlier columns are equal. Every earlier position is looked at, up to
 //! [`DEPTH`], so the length is exact, and the distance of a match of 4 to 15 bytes is only worked out for the
-//! matches the parse keeps. The scans use AVX2 when the build enables it (the engine's baseline does).
+//! matches the parse keeps. The scans are AVX2 (the engine's baseline, build scripts included).
 //!
 //! Two variants of the finder: modules of up to a window (64 KiB) need no distance check, and larger inputs bound
 //! each scan by the window.
@@ -68,7 +68,6 @@ fn common(s: &[u8], a: usize, b: usize, max: usize) -> usize {
 /// scoring `t ^ (t - 1)` with `t = last ^ last_w`: all ones when `last` is equal (or differs in bit 31 alone), otherwise
 /// a run of ones one longer than the equal low bits, so a larger score is a longer shared prefix; 0 when no entry
 /// qualifies. The columns carry 8 spare entries past the last position.
-#[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
 #[inline(always)]
 fn top_score<const K: usize>(
     prefix: [(&[u32], u32); K],
@@ -77,9 +76,9 @@ fn top_score<const K: usize>(
     lo: usize,
     hi: usize,
 ) -> u32 {
-    use core::arch::x86_64::*;
+    use anvil_platform::arch::*;
     debug_assert!(prefix.iter().all(|c| hi + 8 <= c.0.len()) && hi + 8 <= last.len());
-    // SAFETY: AVX2 is enabled for the whole crate; every 8-entry load from `j < hi` stays inside the columns' spare
+    // SAFETY: AVX2 is the baseline; every 8-entry load from `j < hi` stays inside the columns' spare
     // entries; lanes at or past `hi` are masked out.
     unsafe {
         let vl = _mm256_set1_epi32(last_w as i32);
@@ -106,31 +105,12 @@ fn top_score<const K: usize>(
         }
         let m = _mm_max_epu32(
             _mm256_castsi256_si128(best),
-            _mm256_extracti128_si256(best, 1),
+            _mm256_extracti128_si256::<1>(best),
         );
-        let m = _mm_max_epu32(m, _mm_shuffle_epi32(m, 0b01_00_11_10));
-        let m = _mm_max_epu32(m, _mm_shuffle_epi32(m, 0b10_11_00_01));
+        let m = _mm_max_epu32(m, _mm_shuffle_epi32::<0b01_00_11_10>(m));
+        let m = _mm_max_epu32(m, _mm_shuffle_epi32::<0b10_11_00_01>(m));
         _mm_cvtsi128_si32(m) as u32
     }
-}
-
-#[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
-#[inline(always)]
-fn top_score<const K: usize>(
-    prefix: [(&[u32], u32); K],
-    last: &[u32],
-    last_w: u32,
-    lo: usize,
-    hi: usize,
-) -> u32 {
-    let mut best = 0;
-    for j in lo..hi {
-        if prefix.iter().all(|(col, w)| col[j] == *w) {
-            let x = last[j] ^ last_w;
-            best = best.max(x ^ x.wrapping_sub(1));
-        }
-    }
-    best
 }
 
 /// The whole bytes a [`top_score`] result says the two columns share, at most 3 (a difference in bit 31 alone and an
@@ -141,12 +121,11 @@ fn shared(score: u32) -> usize {
 }
 
 /// Bit `k` set when entry `j + k` of the columns holds `key_w` and `tail_w` (entries at or past `hi` are not reported).
-#[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
 #[inline(always)]
 fn equal_mask(key: &[u32], tail: &[u32], j: usize, hi: usize, key_w: u32, tail_w: u32) -> u32 {
-    use core::arch::x86_64::*;
+    use anvil_platform::arch::*;
     debug_assert!(hi + 8 <= key.len() && hi + 8 <= tail.len());
-    // SAFETY: AVX2 is enabled for the whole crate; `j < hi` and the columns carry 8 spare entries.
+    // SAFETY: `j < hi` and the columns carry 8 spare entries.
     unsafe {
         let k = _mm256_loadu_si256(key.as_ptr().add(j).cast());
         let t = _mm256_loadu_si256(tail.as_ptr().add(j).cast());
@@ -158,24 +137,13 @@ fn equal_mask(key: &[u32], tail: &[u32], j: usize, hi: usize, key_w: u32, tail_w
     }
 }
 
-#[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
-#[inline(always)]
-fn equal_mask(key: &[u32], tail: &[u32], j: usize, hi: usize, key_w: u32, tail_w: u32) -> u32 {
-    let mut mask = 0;
-    for k in 0..(hi - j).min(8) {
-        mask |= u32::from(key[j + k] == key_w && tail[j + k] == tail_w) << k;
-    }
-    mask
-}
-
 /// Lowers `price[at..at + count]` to `step` where it is higher, recording a match of length `len0`, `len0 + 1`, ... in
 /// `info`. Prices stay below 2^31; both arrays carry 8 spare entries past the last position.
-#[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
 #[inline(always)]
 fn relax(price: &mut [u32], info: &mut [u32], at: usize, count: usize, step: u32, len0: u32) {
-    use core::arch::x86_64::*;
+    use anvil_platform::arch::*;
     debug_assert!(at + count + 8 <= price.len() && price.len() == info.len());
-    // SAFETY: AVX2 is enabled for the whole crate; the masked stores write only inside `at..at + count`, and the
+    // SAFETY: the masked stores write only inside `at..at + count`, and the
     // 8-entry loads end at most 7 entries past it, inside the spare entries.
     unsafe {
         let vstep = _mm256_set1_epi32(step as i32);
@@ -193,21 +161,6 @@ fn relax(price: &mut [u32], info: &mut [u32], at: usize, count: usize, step: u32
             lens = _mm256_add_epi32(lens, eight);
             left = _mm256_sub_epi32(left, eight);
             k += 8;
-        }
-    }
-}
-
-#[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
-#[inline(always)]
-fn relax(price: &mut [u32], info: &mut [u32], at: usize, count: usize, step: u32, len0: u32) {
-    for (k, (p, i)) in price[at..at + count]
-        .iter_mut()
-        .zip(&mut info[at..at + count])
-        .enumerate()
-    {
-        if step < *p {
-            *p = step;
-            *i = MATCH | (len0 + k as u32);
         }
     }
 }
@@ -255,7 +208,7 @@ impl Encoder {
         self.padded.clear();
         self.padded.extend_from_slice(src);
         self.padded.resize(src.len() + 16, 0);
-        let key = |p: usize| u32::from_le_bytes(self.padded[p..p + 4].try_into().expect("4 bytes"));
+        let key = |p: usize| u32::from_le_bytes(self.padded[p..p + 4].try_into().unwrap());
         let mut start = core::mem::take(&mut self.start);
         start.clear();
         start.resize((1 << bits) + 1, 0);

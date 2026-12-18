@@ -44,6 +44,7 @@ mod cache;
 
 pub use cache::{ALGO_VERSION, KeyHasher, Prepare};
 
+use anvil_platform::slice::SliceSort as _;
 use anvil_platform::vec::Vec;
 
 use crate::math::{Vec3, Vec3A};
@@ -970,7 +971,7 @@ impl Simplify {
             }
             // One candidate per source vertex: the key is a total order, so the result is the sort's only one.
             self.candidates
-                .sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+                .unstable_sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
             // `dirty` becomes the next pass's: the touched vertices and the deferred collapses' sources.
             self.dirty.fill(false);
             let mut collapsed = false;
@@ -1160,17 +1161,17 @@ impl Simplify {
             }
             self.ring.extend(t.iter().filter(|&&c| c != a && c != b));
         }
-        self.ring.sort_unstable();
+        self.ring.unstable_sort();
         self.ring.dedup();
         self.common.clear();
         for k in self.offsets[b as usize]..self.offsets[b as usize + 1] {
             let t = self.tri(idx, self.adj[k as usize]);
             self.common.extend(
                 t.iter()
-                    .filter(|&&c| c != a && c != b && self.ring.binary_search(&c).is_ok()),
+                    .filter(|&&c| c != a && c != b && self.ring.search(&c).is_ok()),
             );
         }
-        self.common.sort_unstable();
+        self.common.unstable_sort();
         self.common.dedup();
         self.common.len() == shared
     }

@@ -7,11 +7,13 @@ use crate::{
     storage::{ComponentSparseSet, Table, TableRow},
     world::{Mut, Ref, World, unsafe_world_cell::UnsafeWorldCell},
 };
-use anvil_base::all_tuples;
+use anvil_platform::all_tuples;
 use anvil_ptr::{ThinSlicePtr, UnsafeCellDeref};
 use core::{cell::UnsafeCell, marker::PhantomData};
 
-/// Types that can be fetched from a [`World`] using a [`Query`](crate::system::Query): `&T`, `&mut T`, [`Entity`], [`Option`], [`Has`]
+/// Types that can be fetched from a [`World`] using a [`Query`](crate::system::Query): `&T`, `&mut T`, `Ref<T>`,
+/// `Mut<T>`, [`Entity`], [`Option`], [`Has`], [`AnyOf`] and tuples of them.
+///
 /// # Safety
 ///
 /// Component access of `Self::ReadOnly` must be a subset of `Self`

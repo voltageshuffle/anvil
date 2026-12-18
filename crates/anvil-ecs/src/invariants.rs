@@ -13,8 +13,9 @@ use crate::query::QueryFilter;
 use crate::schedule::{ScheduleConfigs, SystemSet};
 use crate::system::ErasedSystem;
 use anvil_platform::slice::SliceExt;
+use anvil_platform::slice::SliceSort as _;
+use anvil_platform::sync::atomic::{AtomicU32, Ordering};
 use anvil_platform::{collections::SortedMap, vec, vec::Vec};
-use core::sync::atomic::{AtomicU32, Ordering};
 
 struct Lcg(u64);
 
@@ -262,7 +263,7 @@ fn storage_matches_a_model_under_random_structural_changes() {
                 .iter(&world)
                 .map(|(e, t)| (e.index_u32(), t.0.slot))
                 .collect();
-            got.sort_unstable();
+            got.unstable_sort();
             let want: Vec<_> = rows(&|h| h[0].is_some())
                 .into_iter()
                 .map(|(i, h)| (i, h[0].unwrap()))
@@ -274,7 +275,7 @@ fn storage_matches_a_model_under_random_structural_changes() {
                 .iter(&world)
                 .map(|(e, s, t)| (e.index_u32(), s.0.slot, t.0.slot))
                 .collect();
-            got.sort_unstable();
+            got.unstable_sort();
             let want: Vec<_> = rows(&|h| h[1].is_some() && h[2].is_some())
                 .into_iter()
                 .map(|(i, h)| (i, h[2].unwrap(), h[1].unwrap()))
@@ -287,7 +288,7 @@ fn storage_matches_a_model_under_random_structural_changes() {
                 .iter(&world)
                 .map(|(e, s)| (e.index_u32(), s.0.slot))
                 .collect();
-            got.sort_unstable();
+            got.unstable_sort();
             let want: Vec<_> = rows(&|h| h[3].is_some() && h[1].is_none() && h[2].is_none())
                 .into_iter()
                 .map(|(i, h)| (i, h[3].unwrap()))
@@ -300,7 +301,7 @@ fn storage_matches_a_model_under_random_structural_changes() {
                 .iter(&world)
                 .map(|(e, s, t, s2)| (e.index_u32(), s.map(|s| s.0.slot), t, s2))
                 .collect();
-            got.sort_unstable();
+            got.unstable_sort();
             let want: Vec<_> = rows(&|_| true)
                 .into_iter()
                 .map(|(i, h)| (i, h[2], h[0].is_some(), h[3].is_some()))
@@ -309,7 +310,7 @@ fn storage_matches_a_model_under_random_structural_changes() {
 
             let mut q = world.query_filtered::<Entity, (With<Mark>, Or<(With<T2>, With<S2>)>)>();
             let mut got: Vec<_> = q.iter(&world).map(|e| e.index_u32()).collect();
-            got.sort_unstable();
+            got.unstable_sort();
             let want: Vec<_> = rows(&|h| h[1].is_some() || h[3].is_some())
                 .into_iter()
                 .map(|(i, _)| i)
@@ -356,13 +357,13 @@ crate::resources!(Seen);
 
 fn see_added(q: Query<&A, Added<A>>, mut seen: ResMut<Seen>) {
     let mut v: Vec<u32> = q.iter().map(|a| a.0).collect();
-    v.sort_unstable();
+    v.unstable_sort();
     seen.added = v;
 }
 
 fn see_changed(q: Query<&A, Changed<A>>, mut seen: ResMut<Seen>) {
     let mut v: Vec<u32> = q.iter().map(|a| a.0).collect();
-    v.sort_unstable();
+    v.unstable_sort();
     seen.changed = v;
 }
 
@@ -386,7 +387,7 @@ fn change_detection_survives_tick_wraparound_and_the_check_pass() {
         let seen = world.resource::<Seen>();
         assert!(seen.added == [round]);
         let mut changed = vec![world.get::<A>(first).unwrap().0, round];
-        changed.sort_unstable();
+        changed.unstable_sort();
         assert!(seen.changed == changed);
         schedule.run(&mut world);
         let seen = world.resource::<Seen>();
@@ -455,7 +456,7 @@ fn hits<const N: usize, F: QueryFilter + 'static>(q: Query<Entity, F>, mut hits:
     }
     assert!(q.iter().count() == v.len());
     assert!(q.is_empty() == v.is_empty());
-    v.sort_unstable();
+    v.unstable_sort();
     hits.0[N] = v;
 }
 
@@ -473,7 +474,7 @@ fn run_hits(world: &mut World, schedule: &mut Schedule) -> [Vec<Entity>; 4] {
 }
 
 fn sorted<const K: usize>(mut v: [Entity; K]) -> Vec<Entity> {
-    v.sort_unstable();
+    v.unstable_sort();
     v.to_vec()
 }
 

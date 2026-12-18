@@ -1,14 +1,14 @@
 //! The OS wait-on-address primitive under the locks of [`super`].
 
-use core::sync::atomic::AtomicU32;
-use core::time::Duration;
+use crate::sync::atomic::AtomicU32;
+use crate::time::Duration;
 
 /// Blocks while `*word == expected`, until woken or `timeout` passes. Spurious returns are allowed.
 #[cfg(target_os = "linux")]
 pub fn wait(word: &AtomicU32, expected: u32, timeout: Option<Duration>) {
     use crate::sys::linux::*;
     let ts = timeout.map(|d| Timespec {
-        sec: d.as_secs().min(i64::MAX as u64) as i64,
+        sec: d.as_secs() as i64,
         nsec: i64::from(d.subsec_nanos()),
     });
     let ts_ptr = ts.as_ref().map_or(0, |t| t as *const Timespec as usize);
@@ -52,10 +52,7 @@ pub fn wait(word: &AtomicU32, expected: u32, timeout: Option<Duration>) {
     let ms = match timeout {
         None => INFINITE,
         // Round up so a short wait never degenerates into a spin.
-        Some(d) => d
-            .as_nanos()
-            .div_ceil(1_000_000)
-            .min(u128::from(INFINITE - 1)) as DWORD,
+        Some(d) => d.as_millis_ceil().min(u64::from(INFINITE - 1)) as DWORD,
     };
     // SAFETY: `word` and `expected` are live 4-byte values.
     unsafe {

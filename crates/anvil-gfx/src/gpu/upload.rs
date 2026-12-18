@@ -31,7 +31,7 @@ use super::barriers::Batch;
 use super::conv::{align_up, mip_dim};
 use super::device::{Device, DeviceInner, Init};
 use super::memory::{Allocation, Place};
-use core::sync::atomic::Ordering;
+use anvil_platform::sync::atomic::Ordering;
 
 use super::resources::{Buffer, Texture, TextureHot};
 use super::types::{

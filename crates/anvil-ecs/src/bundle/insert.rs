@@ -1,3 +1,4 @@
+use anvil_platform::slice::SliceSort as _;
 use anvil_platform::vec::Vec;
 use anvil_ptr::{ConstNonNull, MovingPtr};
 use core::ptr::NonNull;
@@ -137,7 +138,7 @@ impl<'w> BundleInserter<'w> {
             }
         }
 
-        // SAFETY: Archetype gets borrowed when running the on_discard observers above.
+        // SAFETY: Archetype gets borrowed when running the on_discard hooks above.
         let archetype = unsafe { archetype.as_mut() };
 
         match archetype_move_type {
@@ -195,7 +196,7 @@ impl<'w> BundleInserter<'w> {
             ArchetypeMoveType::NewArchetypeNewTable { new_archetype } => {
                 // SAFETY: Points to valid archetype, doesn't conflict with other references, will not outlive `BundleInserter::insert`
                 let new_archetype = unsafe { new_archetype.as_mut() };
-                // Read after the on_discard observers above, which may have advanced it.
+                // Read after the on_discard hooks above, which may have advanced it.
                 let present = world.change_tick();
 
                 // SAFETY: Mutable references do not alias and will be dropped after this block
@@ -306,7 +307,7 @@ impl<'w> BundleInserter<'w> {
         bundle: MovingPtr<'_, T>,
         insert_mode: InsertMode,
     ) -> EntityLocation {
-        // SAFETY: Points to valid data; the reference doesn't escape this function; This points to data in the world, but.
+        // SAFETY: Points to valid data in the world; the reference doesn't escape this function.
         let archetype_after_insert = unsafe { self.archetype_after_insert.as_ref() };
 
         let (new_archetype, new_location) = {
@@ -484,7 +485,7 @@ impl BundleInfo {
                     current_archetype.table_components().collect()
                 } else {
                     new_table_components.extend(current_archetype.table_components());
-                    new_table_components.sort_unstable();
+                    new_table_components.unstable_sort();
                     // SAFETY: all component ids in `new_table_components` exist
                     table_id = unsafe {
                         storages
@@ -499,7 +500,7 @@ impl BundleInfo {
                     current_archetype.sparse_set_components().collect()
                 } else {
                     new_sparse_set_components.extend(current_archetype.sparse_set_components());
-                    new_sparse_set_components.sort_unstable();
+                    new_sparse_set_components.unstable_sort();
                     new_sparse_set_components
                 };
             };

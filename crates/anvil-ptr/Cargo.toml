@@ -1,14 +1,19 @@
-lints.workspace = true
-
 [package]
 name = "anvil-ptr"
 version.workspace = true
-edition = "2024"
+edition.workspace = true
 description = "Type-encoded untyped pointers for the engine ECS"
 license = "MIT OR Apache-2.0"
 
 [lib]
 doctest = false
 
+[dependencies]
+core = { workspace = true }
+compiler_builtins = { workspace = true }
+
 [dev-dependencies]
-anvil-platform = { path = "../anvil-platform" }
+anvil-platform = { workspace = true }
+
+[lints]
+workspace = true

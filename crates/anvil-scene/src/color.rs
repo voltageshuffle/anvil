@@ -3,13 +3,12 @@
 //! function; alpha is never converted.
 //!
 //! Precision: the conversions evaluate `x^2.4` / `x^(1/2.4)` as `exp2(p · log2(x))` with short polynomial
-//! kernels over AVX2 / FMA lanes (one colour is four lanes), not a scalar `powf`. Finite inputs only. Measured against an `f64` reference over `[0, 1]`
-//! and `[0, 16]` (HDR) at two million points each: relative error ≤ 1.1·10⁻⁶ (sRGB → linear) and ≤ 5.3·10⁻⁷
-//! (linear → sRGB), so ≤ 1.1·10⁻⁶ absolute on a `[0, 1]` channel (< 0.001 of an 8-bit level); inputs ≤ 0 pass
-//! through unchanged. Against a scalar `powf` it is ~20× faster per colour.
+//! kernels over AVX2 / FMA lanes (one colour is four lanes), much faster than a scalar `powf`. Finite inputs only.
+//! Relative error against an `f64` reference over `[0, 1]` and `[0, 16]` (HDR): ≤ 1.1·10⁻⁶ (sRGB → linear) and
+//! ≤ 5.3·10⁻⁷ (linear → sRGB), so ≤ 1.1·10⁻⁶ absolute on a `[0, 1]` channel (< 0.001 of an 8-bit level); inputs
+//! ≤ 0 pass through unchanged.
 
-use anvil_platform::simd::{max_ps256, min_ps256};
-use core::arch::x86_64::{
+use anvil_platform::arch::{
     __m256, _CMP_LE_OQ, _mm_loadu_ps, _mm_storeu_ps, _mm256_add_epi32, _mm256_add_ps,
     _mm256_and_si256, _mm256_blend_ps, _mm256_blendv_ps, _mm256_castps_si256,
     _mm256_castps256_ps128, _mm256_castsi256_ps, _mm256_cmp_ps, _mm256_cvtepi32_ps,
@@ -17,6 +16,7 @@ use core::arch::x86_64::{
     _mm256_set1_ps, _mm256_setzero_ps, _mm256_slli_epi32, _mm256_srai_epi32, _mm256_sub_epi32,
     _mm256_sub_ps, _mm256_zextps128_ps256,
 };
+use anvil_platform::simd::{max_ps256, min_ps256};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Color {
@@ -258,7 +258,7 @@ impl From<LinearRgba> for Srgba {
 #[inline(always)]
 unsafe fn log2_lanes(x: __m256) -> __m256 {
     const OFFSET: i32 = 0x3f35_04f3; // bits of √½
-    unsafe {
+    {
         let i = _mm256_sub_epi32(_mm256_castps_si256(x), _mm256_set1_epi32(OFFSET));
         let e = _mm256_cvtepi32_ps(_mm256_srai_epi32::<23>(i));
         let m = _mm256_castsi256_ps(_mm256_add_epi32(
@@ -290,26 +290,24 @@ unsafe fn log2_lanes(x: __m256) -> __m256 {
 /// degree-6 polynomial for the fraction in `[−½, ½]`.
 #[inline(always)]
 unsafe fn exp2_lanes(x: __m256) -> __m256 {
-    unsafe {
-        let x = max_ps256(min_ps256(x, _mm256_set1_ps(126.0)), _mm256_set1_ps(-126.0));
-        let i = _mm256_cvtps_epi32(x);
-        let f = _mm256_sub_ps(x, _mm256_cvtepi32_ps(i));
-        let mut p = _mm256_set1_ps(0.000_154_697_32);
-        for c in [
-            0.001_339_086_6,
-            0.009_618_03,
-            0.055_503_57,
-            0.240_226_5,
-            core::f32::consts::LN_2,
-        ] {
-            p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(c));
-        }
-        p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(1.0));
-        _mm256_castsi256_ps(_mm256_add_epi32(
-            _mm256_castps_si256(p),
-            _mm256_slli_epi32::<23>(i),
-        ))
+    let x = max_ps256(min_ps256(x, _mm256_set1_ps(126.0)), _mm256_set1_ps(-126.0));
+    let i = _mm256_cvtps_epi32(x);
+    let f = _mm256_sub_ps(x, _mm256_cvtepi32_ps(i));
+    let mut p = _mm256_set1_ps(0.000_154_697_32);
+    for c in [
+        0.001_339_086_6,
+        0.009_618_03,
+        0.055_503_57,
+        0.240_226_5,
+        core::f32::consts::LN_2,
+    ] {
+        p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(c));
     }
+    p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(1.0));
+    _mm256_castsi256_ps(_mm256_add_epi32(
+        _mm256_castps_si256(p),
+        _mm256_slli_epi32::<23>(i),
+    ))
 }
 
 /// Alpha lanes (3 and 7) keep their input.

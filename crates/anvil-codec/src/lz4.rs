@@ -31,12 +31,12 @@
 //!   with it; slots older than the window read as `base`, and every candidate is verified.
 //!
 //! Output is written through a raw pointer into a buffer allocated at the format's worst-case size.
-use anvil_platform::vec::Vec;
-use core::arch::x86_64::{
+use anvil_platform::arch::{
     _mm_loadu_si128, _mm256_broadcastsi128_si256, _mm256_cmpeq_epi8, _mm256_loadu_si256,
     _mm256_movemask_epi8, _mm256_set1_epi16, _mm256_shuffle_epi8, _mm256_storeu_si256,
     _mm256_subs_epu16,
 };
+use anvil_platform::vec::Vec;
 
 const MIN_MATCH: usize = 4;
 /// A match must start at least this many bytes before the end of the input.

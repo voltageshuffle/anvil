@@ -141,7 +141,7 @@ impl Column {
         self.summary_tick.raise(change_tick);
     }
 
-    /// Removes the element from `src` at `src_row` and inserts it
+    /// Removes the element from `src` at `src_row` and inserts it into this column at `dst_row`.
     /// # Safety
     ///  - `src` must have the same data layout as `self`
     ///  - `src_row` must be in bounds for `src`
@@ -198,7 +198,7 @@ impl Column {
         }
     }
 
-    /// Calls [`Tick::check_tick`] on all of the ticks stored in this column, as
+    /// Calls [`Tick::check_tick`] on all of the ticks stored in this column.
     /// # Safety
     /// `len` is the actual length of this column
     #[inline]
@@ -279,7 +279,7 @@ impl Column {
         unsafe { self.changed_ticks.as_slice(len) }
     }
 
-    /// Fetches a read-only reference to the data at `row`. This does not
+    /// Fetches a read-only reference to the data at `row`. This does not do any bounds checking.
     /// # Safety
     /// - `row` must be within the range `[0, self.len())`.
     /// - no other mutable reference to the data of the same row can exist at the same time

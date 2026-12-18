@@ -1,7 +1,6 @@
 use crate::{change_detection::Tick, message::MessageRegistry, system::Local, world::World};
 
 #[doc(hidden)]
-#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct MessageUpdateSystems;
 crate::system_sets!(MessageUpdateSystems);
 

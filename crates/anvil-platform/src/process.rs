@@ -171,8 +171,7 @@ impl Drain {
             // SAFETY: the slot outlives the thread (freed only after `finish` joins it) and only it writes there.
             unsafe { *(slot as *mut Vec<u8>) = pipe.read_to_end() };
         })
-        .ok()
-        .expect("thread spawn");
+        .or_abort();
         Drain { thread, bytes }
     }
 
@@ -645,7 +644,6 @@ mod sys {
 #[cfg(windows)]
 mod sys {
     use super::*;
-    use crate::slice::SliceExt;
     use crate::sync::Mutex;
     use crate::sys::windows::*;
     use core::ptr::{null, null_mut};

@@ -338,7 +338,7 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
         INIT: Fn() -> T + Sync + Send,
     {
         use crate::inline_stack::InlineStack;
-        use anvil_base::sync::Mutex;
+        use anvil_platform::sync::Mutex;
         use anvil_platform::thread::MAX_THREADS;
         use anvil_tasks::{UnitScope, UnitSlot};
         use core::mem::MaybeUninit;

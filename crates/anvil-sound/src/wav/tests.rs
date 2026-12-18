@@ -33,8 +33,8 @@ fn fmt(tag: u16, channels: u16, bits: u16) -> Vec<u8> {
 }
 
 fn samples(bytes: &[u8]) -> Vec<f32> {
-    let id = bank::insert(bytes.into(), None).expect("bank slot");
-    Decoder::new(Reader::new(id)).expect("a WAV").collect()
+    let id = bank::insert(bytes.into(), None).unwrap();
+    Decoder::new(Reader::new(id)).unwrap().collect()
 }
 
 /// The chunk walk: an odd-sized chunk's pad byte is skipped, a `data` size that claims more than the file holds is
@@ -50,7 +50,7 @@ fn chunk_walk_and_data_bounds() {
         .collect();
     let odd_list = [0xAA, 0xBB, 0xCC];
     let file = riff(&[(b"LIST", &odd_list), (b"fmt ", &stereo16), (b"data", &pcm)]);
-    let w = parse(&file).expect("odd LIST chunk before fmt");
+    let w = parse(&file).unwrap();
     assert!(w.data.end - w.data.start == 12);
     assert!(file[w.data.start..w.data.start + 4] == [1, 0, 0xFF, 0xFF]);
     assert!(samples(&file) == [1.0, -1.0, 2.0, -2.0, 3.0, -3.0].map(|s| s / 32768.0));
@@ -60,7 +60,7 @@ fn chunk_walk_and_data_bounds() {
         let mut f = riff(&[(b"fmt ", &stereo16), (b"data", &pcm)]);
         let at = f.len() - pcm.len() - 4;
         f[at..at + 4].copy_from_slice(&claimed.to_le_bytes());
-        let w = parse(&f).expect("oversized data chunk");
+        let w = parse(&f).unwrap();
         assert!(w.data.end - w.data.start == 12);
         assert!(w.data.end <= f.len());
     }

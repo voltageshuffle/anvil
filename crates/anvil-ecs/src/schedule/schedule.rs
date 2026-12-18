@@ -3,7 +3,7 @@
     reason = "`schedule::schedule` holds the `Schedule` type"
 )]
 use crate::bitset::BitSet;
-use anvil_base::collections::HashSet;
+use anvil_platform::collections::HashSet;
 use anvil_platform::slice::SliceExt;
 use anvil_platform::{
     format,

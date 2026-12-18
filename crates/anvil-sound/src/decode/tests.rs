@@ -27,7 +27,7 @@ fn stream(shape: &Shape, seq: &[Pkt], seed: u64, one_per_page: bool) -> (Vec<u8>
 
 /// Every sample the file decodes to, after its channel count and rate.
 fn decode(bytes: &[u8]) -> Option<(u16, u32, Vec<f32>)> {
-    let id = bank::insert(bytes.into(), None).expect("bank slot");
+    let id = bank::insert(bytes.into(), None).unwrap();
     let mut d = Decoder::new(Reader::new(id))?;
     let (channels, rate) = (d.channels(), d.rate());
     // A damaged or tiny stream must end long before this.
@@ -89,7 +89,7 @@ fn vorbis_frame_counts_and_no_stale_samples() {
         );
         let (file, _) = stream(&shape, &seq, 7, false);
         assert!(file.len() > 32 << 10);
-        let (got_channels, rate, samples) = decode(&file).expect("a valid stream");
+        let (got_channels, rate, samples) = decode(&file).unwrap();
         assert!((got_channels, rate) == (channels as u16, 44_100));
         let per_packet = frames(&shape, &seq);
         assert!(samples.len() == (per_packet.iter().sum::<usize>() * channels as usize));
@@ -129,7 +129,7 @@ fn truncated_vorbis_is_a_prefix_of_the_whole() {
     };
     let seq = pattern(&shape, &[(30, true), (10, false), (10, true)]);
     let (file, ends) = stream(&shape, &seq, 3, true);
-    let (_, _, whole) = decode(&file).expect("the whole file");
+    let (_, _, whole) = decode(&file).unwrap();
     let per_packet = frames(&shape, &seq);
     let mut cuts: Vec<usize> = vec![0, 1, 27, file.len() - 1, file.len()];
     for &e in &ends {
@@ -178,7 +178,7 @@ fn vorbis_output_matches_the_reference_decoder() {
         seq[0].long = true;
         seq[1].long = true;
         let (file, _) = stream(&shape, &seq, 99, false);
-        let (_, _, samples) = decode(&file).expect("a valid stream");
+        let (_, _, samples) = decode(&file).unwrap();
         assert!(samples.len() == len);
         let got_abs: f64 = samples.iter().map(|&s| s.abs() as f64).sum();
         let got_square: f64 = samples.iter().map(|&s| s as f64 * s as f64).sum();
@@ -263,7 +263,7 @@ fn eight_channels_at_the_largest_block_size_decode() {
         floors: 0xFF,
     }; 3];
     let (file, _) = stream(&shape, &seq, 5, true);
-    let (channels, _, samples) = decode(&file).expect("a valid 8-channel stream");
+    let (channels, _, samples) = decode(&file).unwrap();
     assert!(channels == 8);
     // Two packets of 4096 frames.
     assert!(samples.len() == 2 * 4096 * 8);

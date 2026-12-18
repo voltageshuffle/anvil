@@ -1,0 +1,15 @@
+# Every crate depends on this one as `core` (the module doc: "How crates get it").
+[package]
+name = "anvil-core"
+version.workspace = true
+edition.workspace = true
+description = "The engine's own core: language items, Option/Result, the operator/iterator/Fn/Try traits, built-in macros, parsing, UTF-8, sorts, x86-64-v3 intrinsics, atomics"
+license = "MIT"
+
+[lib]
+name = "core"
+doctest = false
+test = false
+
+[lints]
+workspace = true

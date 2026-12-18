@@ -4,8 +4,8 @@
 //! no trait objects: systems, run conditions and observers are fn-pointer records over a byte arena of their state
 //! (`system::erased`), schedule labels and system sets are `u32` ids (`label`) and schedules a `Vec` indexed by label
 //! id; resources are slots of a dense `Vec` indexed by a `u32` cached in `Res` / `ResMut` (`storage::resources`),
-//! not entities; non-send thread checks and the entity allocator run on `anvil_platform` (futex mutex, thread ids, yield) and
-//! `anvil_base`'s mutex; there are no `catch_unwind` / `resume_unwind` paths (every profile aborts on panic); cold
+//! not entities; non-send thread checks and the entity allocator run on `anvil_platform` (futex mutex, thread ids,
+//! yield); there are no `catch_unwind` / `resume_unwind` paths (every profile aborts on panic); cold
 //! registration paths (system-param init, command flush, required components, query access setup,
 //! the bundle insert / spawn / remove set-up and the insert pre- / postlude) are shared `#[inline(never)]` functions
 //! instead of copies per type (binary size).

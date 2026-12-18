@@ -5,9 +5,9 @@
 //! [`crate::stream`] keeps a static table of them for decoder / live-audio queues. [`Tx`] and [`Rx`] are `&'static`
 //! ends, so no reference count is shared. Values still queued when the process ends are not dropped.
 use anvil_platform::boxed::Box;
+use anvil_platform::sync::atomic::{AtomicUsize, Ordering};
 use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
-use core::sync::atomic::{AtomicUsize, Ordering};
 
 /// Keeps the producer's and the consumer's index on separate cache lines.
 #[repr(align(64))]

@@ -169,7 +169,7 @@ impl FrameArena {
         }
         let at = self.offset;
         self.offset += size;
-        let c = self.chunks.last().expect("the arena has a chunk");
+        let c = self.chunks.last().unwrap();
         let range = ArenaRange {
             address: c.address + at,
             range: BufferRange {
@@ -191,16 +191,16 @@ impl FrameArena {
         self.push_chunk((last * 2).max(size));
     }
 
-    pub fn push<T: anvil_base::pod::Pod>(&mut self, v: &T) -> u64 {
+    pub fn push<T: anvil_platform::pod::Pod>(&mut self, v: &T) -> u64 {
         let (bytes, range) = self.alloc(core::mem::size_of::<T>());
-        bytes[..core::mem::size_of::<T>()].copy_from_slice(anvil_base::pod::bytes_of(v));
+        bytes[..core::mem::size_of::<T>()].copy_from_slice(anvil_platform::pod::bytes_of(v));
         range.address
     }
 
-    pub fn push_slice<T: anvil_base::pod::Pod>(&mut self, v: &[T]) -> ArenaRange {
+    pub fn push_slice<T: anvil_platform::pod::Pod>(&mut self, v: &[T]) -> ArenaRange {
         let n = core::mem::size_of_val(v);
         let (bytes, range) = self.alloc(n);
-        bytes[..n].copy_from_slice(anvil_base::pod::cast_slice(v));
+        bytes[..n].copy_from_slice(anvil_platform::pod::cast_slice(v));
         range
     }
 }

@@ -1,5 +1,6 @@
 //! [`SliceExt`]: the slice methods `alloc` adds (owned copies, joins, the stable sorts), for any slice, array or
-//! [`Vec`]. `core`'s `sort_unstable*` stay the choice where equal elements are interchangeable.
+//! [`Vec`]. `core::slice::SliceSort`'s `unstable_sort*` (in the prelude) are the choice where equal elements
+//! are interchangeable.
 //!
 //! The stable sort is a top-down merge sort: runs of up to [`INSERTION`] elements by insertion sort, halves whose
 //! boundary is already ordered are not merged (sorted and presorted input costs one compare per run), and a merge
@@ -18,8 +19,71 @@ use core::ptr;
 /// Runs this long or shorter are insertion-sorted.
 const INSERTION: usize = 20;
 
+pub use core::slice::SliceSort;
+
+/// A key [`SliceExt::radix_sort_by_key`] sorts by: `BYTES` low bytes of `bits()`, whose unsigned order is the
+/// key's order (signed integers flip the sign bit, floats map to their total order).
+pub trait RadixKey: Copy {
+    const BYTES: usize;
+    fn bits(self) -> u64;
+}
+
+macro_rules! radix_unsigned {
+    ($($t:ty),*) => {$(
+        impl RadixKey for $t {
+            const BYTES: usize = size_of::<$t>();
+            #[inline(always)]
+            fn bits(self) -> u64 {
+                self as u64
+            }
+        }
+    )*};
+}
+radix_unsigned!(u8, u16, u32, u64, usize);
+
+macro_rules! radix_signed {
+    ($($t:ty => $u:ty),*) => {$(
+        impl RadixKey for $t {
+            const BYTES: usize = size_of::<$t>();
+            #[inline(always)]
+            fn bits(self) -> u64 {
+                ((self as $u) ^ (1 << (<$u>::BITS - 1))) as u64
+            }
+        }
+    )*};
+}
+radix_signed!(i8 => u8, i16 => u16, i32 => u32, i64 => u64, isize => usize);
+
+impl RadixKey for f32 {
+    const BYTES: usize = 4;
+    /// `total_cmp` order: negatives have every bit flipped, positives only the sign bit.
+    #[inline(always)]
+    fn bits(self) -> u64 {
+        let b = self.to_bits();
+        u64::from(b ^ (((b as i32 >> 31) as u32) | 0x8000_0000))
+    }
+}
+
+impl RadixKey for f64 {
+    const BYTES: usize = 8;
+    /// `total_cmp` order, as for `f32`.
+    #[inline(always)]
+    fn bits(self) -> u64 {
+        let b = self.to_bits();
+        b ^ (((b as i64 >> 63) as u64) | 0x8000_0000_0000_0000)
+    }
+}
+
 /// Slice methods that allocate or sort stably.
 pub trait SliceExt<T> {
+    /// Stable sort by an integer or float key ([`RadixKey`]), for many elements: least-significant-digit radix
+    /// sort by bytes. One pass counts every byte of every key; then one scatter per byte, skipping bytes every key
+    /// shares. No compares, so its time does not depend on the order of the input. `scratch` is reused buffer
+    /// space (cleared, grown to `len`). Up to [`RADIX_MIN`] elements it insertion-sorts instead (stable, no
+    /// allocation).
+    fn radix_sort_by_key<K: RadixKey>(&mut self, scratch: &mut Vec<T>, key: impl FnMut(&T) -> K)
+    where
+        T: Copy;
     /// An owned copy (a `memcpy` for `Copy` elements).
     fn to_vec(&self) -> Vec<T>
     where
@@ -48,7 +112,64 @@ pub trait SliceExt<T> {
         Self: Concat<Item>;
 }
 
+/// Up to this many elements [`SliceExt::radix_sort_by_key`] insertion-sorts: the histogram clear and prefix sums
+/// cost more than the compares.
+pub const RADIX_MIN: usize = core::slice::sort::LEAF;
+
 impl<T> SliceExt<T> for [T] {
+    fn radix_sort_by_key<K: RadixKey>(&mut self, scratch: &mut Vec<T>, mut key: impl FnMut(&T) -> K)
+    where
+        T: Copy,
+    {
+        let n = self.len();
+        if n <= RADIX_MIN {
+            self.sort_presorted_by_key(|x| key(x).bits());
+            return;
+        }
+        debug_assert!(n <= u32::MAX as usize);
+        let mut hist = [[0u32; 256]; 8];
+        for x in self.iter() {
+            let k = key(x).bits();
+            for (d, h) in hist.iter_mut().enumerate().take(K::BYTES) {
+                h[(k >> (8 * d)) as usize & 0xFF] += 1;
+            }
+        }
+        scratch.clear();
+        scratch.reserve(n);
+        let first = key(&self[0]).bits();
+        let (mut src, mut dst) = (self.as_mut_ptr(), scratch.as_mut_ptr());
+        let mut in_scratch = false;
+        for (d, h) in hist.iter().enumerate().take(K::BYTES) {
+            // Every key has the same byte here: the pass would not move anything.
+            if h[(first >> (8 * d)) as usize & 0xFF] as usize == n {
+                continue;
+            }
+            let mut off = [0u32; 256];
+            let mut sum = 0;
+            for (o, &c) in off.iter_mut().zip(h) {
+                *o = sum;
+                sum += c;
+            }
+            // SAFETY: `src` holds `n` elements, `dst` has room for `n`; the offsets of all bytes sum to `n`, so every
+            // write lands below `dst + n`, each slot once. `T: Copy`: bitwise copies.
+            unsafe {
+                for i in 0..n {
+                    let x = src.add(i);
+                    let b = (key(&*x).bits() >> (8 * d)) as usize & 0xFF;
+                    let o = off.get_unchecked_mut(b);
+                    ptr::copy_nonoverlapping(x, dst.add(*o as usize), 1);
+                    *o += 1;
+                }
+            }
+            (src, dst) = (dst, src);
+            in_scratch = !in_scratch;
+        }
+        if in_scratch {
+            // SAFETY: `src` is the scratch buffer holding all `n` sorted elements.
+            unsafe { ptr::copy_nonoverlapping(src, self.as_mut_ptr(), n) };
+        }
+    }
+
     #[inline]
     fn to_vec(&self) -> Vec<T>
     where
@@ -103,7 +224,7 @@ impl<T> SliceExt<T> for [T] {
             .map(|(i, x)| (key(x), i as u32))
             .collect();
         // Index order breaks ties, so an unstable sort of the pairs is stable for the elements.
-        keys.sort_unstable();
+        SliceSort::unstable_sort(&mut keys[..]);
         for i in 0..len {
             let mut j = keys[i].1 as usize;
             while j < i {

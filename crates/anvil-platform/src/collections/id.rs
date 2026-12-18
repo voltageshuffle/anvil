@@ -32,13 +32,13 @@
 //! (a 64-bit key whose low 40 bits never change) collide. Use [`HashMap`](super::HashMap) for those.
 
 use super::raw::capacity_overflow;
-use crate::hash::id_hash;
-use crate::heap::{alloc_zeroed, dealloc};
-use core::alloc::Layout;
-use core::arch::x86_64::{
+use crate::arch::{
     __m256i, _mm256_cmpeq_epi32, _mm256_cmpeq_epi64, _mm256_load_si256, _mm256_or_si256,
     _mm256_set1_epi32, _mm256_setzero_si256, _mm256_store_si256,
 };
+use crate::hash::id_hash;
+use crate::heap::{alloc_zeroed, dealloc};
+use core::alloc::Layout;
 use core::clone::TrivialClone;
 use core::iter::FusedIterator;
 use core::marker::PhantomData;
@@ -152,14 +152,12 @@ impl Lane for u32 {
 
     #[inline(always)]
     fn eq(a: __m256i, b: __m256i) -> u32 {
-        // SAFETY: x86-64-v3 baseline (AVX2).
-        unsafe { movemask_ps(_mm256_cmpeq_epi32(a, b)) }
+        movemask_ps(_mm256_cmpeq_epi32(a, b))
     }
 
     #[inline(always)]
     fn full(g: __m256i) -> u32 {
-        // SAFETY: x86-64-v3 baseline (AVX2).
-        unsafe {
+        {
             let free = _mm256_or_si256(
                 _mm256_cmpeq_epi32(g, _mm256_setzero_si256()),
                 _mm256_cmpeq_epi32(g, _mm256_set1_epi32(-1)),
@@ -206,14 +204,12 @@ impl Lane for u64 {
 
     #[inline(always)]
     fn eq(a: __m256i, b: __m256i) -> u32 {
-        // SAFETY: x86-64-v3 baseline (AVX2).
-        unsafe { movemask_pd(_mm256_cmpeq_epi64(a, b)) }
+        movemask_pd(_mm256_cmpeq_epi64(a, b))
     }
 
     #[inline(always)]
     fn full(g: __m256i) -> u32 {
-        // SAFETY: x86-64-v3 baseline (AVX2).
-        unsafe {
+        {
             let free = _mm256_or_si256(
                 _mm256_cmpeq_epi64(g, _mm256_setzero_si256()),
                 _mm256_cmpeq_epi64(g, _mm256_set1_epi32(-1)),
@@ -436,15 +432,13 @@ impl<K: IdKey, V> IdMap<K, V> {
     /// `EMPTY` in every lane (zero).
     #[inline(always)]
     fn splat_empty() -> __m256i {
-        // SAFETY: x86-64-v3 baseline (AVX2).
-        unsafe { _mm256_setzero_si256() }
+        _mm256_setzero_si256()
     }
 
     /// `DELETED` in every lane (all ones).
     #[inline(always)]
     fn splat_deleted() -> __m256i {
-        // SAFETY: x86-64-v3 baseline (AVX2).
-        unsafe { _mm256_set1_epi32(-1) }
+        _mm256_set1_epi32(-1)
     }
 
     #[inline(always)]
@@ -982,7 +976,7 @@ impl<K: IdKey, V> Index<&K> for IdMap<K, V> {
 
     #[inline]
     fn index(&self, key: &K) -> &V {
-        self.get(key).expect("no entry found for key")
+        self.get(key).unwrap()
     }
 }
 

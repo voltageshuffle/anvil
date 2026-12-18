@@ -38,12 +38,12 @@ use crate::{
         error::{EntityDespawnError, TryRunScheduleError},
     },
 };
-use anvil_base::{
+use anvil_platform::log::warn;
+use anvil_platform::vec::Vec;
+use anvil_platform::{
     cell::SyncUnsafeCell,
     sync::atomic::{AtomicU32, Ordering},
 };
-use anvil_platform::log::warn;
-use anvil_platform::vec::Vec;
 use anvil_ptr::{MovingPtr, OwningPtr, move_as_ptr};
 use anvil_utils::prelude::DebugName;
 use core::{any::TypeId, mem::ManuallyDrop};
@@ -578,7 +578,7 @@ impl World {
         &mut self,
     ) -> Mut<'_, R> {
         self.insert_resource_if_not_exists(R::from_world);
-        self.get_resource_mut().expect("Resource must exist")
+        self.get_resource_mut().unwrap()
     }
 
     pub fn resource_scope<R: Resource, U>(&mut self, f: impl FnOnce(&mut World, Mut<R>) -> U) -> U {

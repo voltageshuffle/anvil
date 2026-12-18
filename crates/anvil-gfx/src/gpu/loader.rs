@@ -182,6 +182,12 @@ impl Instance {
                 );
             }
         }
+        // Section labels need only the extension, not the layer.
+        #[cfg(feature = "labels")]
+        if !debug_utils && has_ext(vk::EXT_DEBUG_UTILS_NAME) {
+            ext_names.push(vk::EXT_DEBUG_UTILS_NAME.as_ptr());
+            debug_utils = true;
+        }
 
         let mut app = vk::ApplicationInfo::default();
         app.p_application_name = c"anvil".as_ptr();
@@ -225,7 +231,9 @@ impl Instance {
             debug_utils,
             _lib: lib,
         };
-        if debug_utils && let Some(create) = instance.fns.create_debug_utils_messenger_ext {
+        if !layer_names.is_empty()
+            && let Some(create) = instance.fns.create_debug_utils_messenger_ext
+        {
             let mut m = vk::DebugUtilsMessengerCreateInfoEXT::default();
             m.message_severity = vk::DebugUtilsMessageSeverityFlagsEXT::WARNING
                 | vk::DebugUtilsMessageSeverityFlagsEXT::ERROR;

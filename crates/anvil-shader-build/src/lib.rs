@@ -33,12 +33,13 @@
 use anvil_platform::collections::SortedMap;
 use anvil_platform::process::Command;
 use anvil_platform::slice::SliceExt;
-use anvil_platform::string::{String, ToString as _};
+use anvil_platform::slice::SliceSort as _;
+use anvil_platform::string::{StrExt as _, String, ToString as _};
 use anvil_platform::sync::Mutex;
+use anvil_platform::sync::atomic::{AtomicUsize, Ordering};
 use anvil_platform::vec::Vec;
 use anvil_platform::{env, fs, path, println, thread};
 use anvil_platform::{fmt, fmtln, format, vec};
-use core::sync::atomic::{AtomicUsize, Ordering};
 
 /// Reports a build failure (the pieces go to stderr, where cargo shows them) and aborts.
 macro_rules! die {
@@ -89,7 +90,7 @@ fn find_slangc() -> String {
                 .map(|w| w.strip_prefix('v').unwrap_or(w))
                 .find(|w| w.starts_with(|c: char| c.is_ascii_digit()))?
                 .to_string();
-            let mut parts = v.split('.').map(|p| p.parse::<u32>().ok());
+            let mut parts = v.split('.').map(|p| p.parse_as::<u32>());
             let (major, minor) = (parts.next()??, parts.next()??);
             Some((v, (major, minor)))
         });
@@ -336,9 +337,7 @@ fn write_layouts(built: &[(String, &Built)], layouts: &[(&str, &str)], out: &str
             );
         }
     }
-    fs::write(&format!(out, "/shader_layouts.rs"), text.as_bytes())
-        .ok()
-        .expect("write shader layouts");
+    fs::write(&format!(out, "/shader_layouts.rs"), text.as_bytes()).unwrap();
 }
 
 /// Compiles every variant of `entries` from the Slang modules in `shader_dir` (plus the `include_dirs` the modules
@@ -357,7 +356,7 @@ pub fn build(
     for dir in include_dirs {
         println!("cargo:rerun-if-changed=", dir);
     }
-    let out = env::var(c"OUT_DIR").expect("out dir");
+    let out = env::var(c"OUT_DIR").unwrap();
 
     let mut jobs: Vec<Job> = Vec::new();
     for entry in entries {
@@ -373,7 +372,7 @@ pub fn build(
                 .zip(&on)
                 .filter_map(|(flag, on)| on.then_some(*flag))
                 .collect();
-            names.sort_unstable();
+            names.unstable_sort();
             jobs.push(Job {
                 entry,
                 on,
@@ -384,12 +383,12 @@ pub fn build(
 
     let slangc = find_slangc();
     let spv_dir = path::join(&out, "spv");
-    fs::create_dir_all(&spv_dir).ok().expect("create spv dir");
+    fs::create_dir_all(&spv_dir).unwrap();
     let next = AtomicUsize::new(0);
     let results: Mutex<Vec<Option<Built>>> = Mutex::new((0..jobs.len()).map(|_| None).collect());
     // Cargo's `-j` reaches build scripts as `NUM_JOBS`.
     let workers = env::var(c"NUM_JOBS")
-        .and_then(|n| n.parse::<usize>().ok())
+        .and_then(|n| n.parse_as::<usize>())
         .unwrap_or_else(thread::available_parallelism)
         .clamp(1, jobs.len().max(1));
     thread::scope(|scope| {
@@ -407,7 +406,7 @@ pub fn build(
     let built: Vec<Built> = results
         .into_inner()
         .into_iter()
-        .map(|b| b.expect("every job ran"))
+        .map(|b| b.unwrap())
         .collect();
     let reflections: Vec<(String, &Built)> = jobs
         .iter()
@@ -468,18 +467,14 @@ pub fn build(
         blob.len(),
         "] = *include_bytes!(concat!(env!(\"OUT_DIR\"), \"/shaders.lz4\"));\npub static SHADERS: &[Shader] = &[\n"
     );
-    fs::write(&format!(out, "/shaders.lz4"), &blob)
-        .ok()
-        .expect("write shader words");
-    fs::write(&format!(out, "/shaders.rs"), (head + &table).as_bytes())
-        .ok()
-        .expect("write shader table");
+    fs::write(&format!(out, "/shaders.lz4"), &blob).unwrap();
+    fs::write(&format!(out, "/shaders.rs"), (head + &table).as_bytes()).unwrap();
 }
 
 /// LZ4-compresses every module on `workers` threads (the largest first); the result is in module order.
 fn compress_all(modules: &[&[u32]], workers: usize) -> Vec<Vec<u8>> {
     let mut order: Vec<usize> = (0..modules.len()).collect();
-    order.sort_by_key(|&i| core::cmp::Reverse(modules[i].len()));
+    order.unstable_sort_by_key(|&i| core::cmp::Reverse(modules[i].len()));
     let next = AtomicUsize::new(0);
     let mut packed = vec![Vec::new(); modules.len()];
     let done: Mutex<&mut [Vec<u8>]> = Mutex::new(&mut packed);

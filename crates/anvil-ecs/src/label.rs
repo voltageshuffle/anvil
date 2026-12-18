@@ -9,15 +9,15 @@
 //! Set ids carry their kind in the top bits: [`SYSTEM_TYPE`] sets (one per system function, made by
 //! [`type_set_id`]) and [`ANONYMOUS`] sets (made by a schedule for a shared run condition).
 
-use anvil_base::sync::{
+use anvil_platform::boxed::Box;
+use anvil_platform::hash::FixedState;
+use anvil_platform::sync::{
     Mutex,
     atomic::{
         AtomicPtr, AtomicU32,
         Ordering::{Acquire, Relaxed, Release},
     },
 };
-use anvil_platform::boxed::Box;
-use anvil_platform::hash::FixedState;
 use anvil_platform::vec::Vec;
 use core::any::TypeId;
 use core::hash::BuildHasher;

@@ -262,7 +262,7 @@ impl<K: IdKey, V> Index<&K> for DenseMap<K, V> {
 
     #[inline]
     fn index(&self, key: &K) -> &V {
-        self.get(key).expect("no entry found for key")
+        self.get(key).unwrap()
     }
 }
 

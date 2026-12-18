@@ -1,9 +1,7 @@
-lints.workspace = true
-
 [package]
 name = "anvil-gfx"
 version.workspace = true
-edition = "2024"
+edition.workspace = true
 description = "The engine's Vulkan render infrastructure: device, buffers, textures, meshes, pipelines, view and material data, the shader table and the quad UI"
 license = "MIT"
 # The shader directory reaches dependents as `DEP_ANVIL_GFX_SHADERS` (build.rs).
@@ -17,6 +15,8 @@ doctest = false
 ui = []
 # GPU timestamps (`gputime`).
 gputime = []
+# Command-buffer labels GPU profilers show (`CommandEncoder::section`).
+labels = []
 # Window system surfaces (Linux): which `RawWindow` variants the instance and surface code handles.
 wayland = ["anvil-window/wayland"]
 x11 = ["anvil-window/x11"]
@@ -36,18 +36,23 @@ sync-timeline = []
 skin-affine = []
 
 [dependencies]
-anvil-appcore = { path = "../anvil-appcore" }
-anvil-ecs = { path = "../anvil-ecs" }
-anvil-base = { path = "../anvil-base" }
-anvil-utils = { path = "../anvil-utils" }
-anvil-app = { path = "../anvil-app" }
-anvil-platform = { path = "../anvil-platform" }
-anvil-scene = { path = "../anvil-scene" }
-anvil-vk = { path = "../anvil-vk" }
-anvil-window = { path = "../anvil-window" }
-# The shader table's SPIR-V is stored LZ4-compressed (anvil-shader-build); this is the decoder.
-anvil-codec = { path = "../anvil-codec" }
+core = { workspace = true }
+compiler_builtins = { workspace = true }
+anvil-app = { workspace = true }
+anvil-appcore = { workspace = true }
+anvil-codec = { workspace = true }
+anvil-ecs = { workspace = true }
+anvil-platform = { workspace = true }
+anvil-scene = { workspace = true }
+anvil-utils = { workspace = true }
+anvil-vk = { workspace = true }
+anvil-window = { workspace = true }
 
 [build-dependencies]
-anvil-shader-build = { path = "../anvil-shader-build" }
-anvil-platform = { path = "../anvil-platform" }
+core = { workspace = true }
+compiler_builtins = { workspace = true }
+anvil-platform = { workspace = true }
+anvil-shader-build = { workspace = true }
+
+[lints]
+workspace = true

@@ -84,7 +84,8 @@ pub trait System: Send + Sync + 'static {
     fn type_set(&self) -> u32;
 }
 
-/// [`System`]s that do not modify the [`World`] when run (all parameters are [`ReadOnlySystemParam`](crate::system::ReadOnlySystemParam));
+/// [`System`]s that do not modify the [`World`] when run (all parameters are [`ReadOnlySystemParam`](crate::system::ReadOnlySystemParam)).
+///
 /// # Safety
 ///
 /// This must only be implemented for system types which do not mutate the `World` when [`System::run_unsafe`] is called.

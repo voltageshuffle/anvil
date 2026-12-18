@@ -6,6 +6,7 @@ mod once;
 mod parker;
 mod per_thread;
 
+pub use core::sync::atomic;
 pub use mutex::{Mutex, MutexGuard};
 pub use once::{LazyLock, Once};
 pub use parker::Parker;

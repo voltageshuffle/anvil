@@ -13,12 +13,12 @@
 //! API: the part of the usual map surface the engine uses (`get`, `insert`, `remove`, `entry`, `retain`, `iter`,
 //! ...), built with `default()` / `with_capacity`; there is no hasher parameter.
 
-use crate::heap::{alloc_zeroed, dealloc};
-use core::alloc::Layout;
-use core::arch::x86_64::{
+use crate::arch::{
     __m256i, _mm256_cmpeq_epi8, _mm256_cmpeq_epi32, _mm256_cmpeq_epi64, _mm256_loadu_si256,
     _mm256_movemask_epi8, _mm256_set1_epi8, _mm256_set1_epi32, _mm256_set1_epi64x,
 };
+use crate::heap::{alloc_zeroed, dealloc};
+use core::alloc::Layout;
 use core::clone::TrivialClone;
 use core::iter::FusedIterator;
 use core::marker::PhantomData;
@@ -94,8 +94,7 @@ fn position32(keys: *const u8, len: usize, key: u32) -> Option<usize> {
     if len > 32 {
         return position_wide::<4, 8>(keys, len, u64::from(key));
     }
-    // SAFETY: x86-64-v3 baseline (AVX2).
-    let pattern = unsafe { _mm256_set1_epi32(key as i32) };
+    let pattern = _mm256_set1_epi32(key as i32);
     let load = |c: usize| {
         // SAFETY: a load at an index below `len` stays inside the allocation (padding).
         eq32(
@@ -126,8 +125,7 @@ fn position64(keys: *const u8, len: usize, key: u64) -> Option<usize> {
     if len > 16 {
         return position_wide::<8, 4>(keys, len, key);
     }
-    // SAFETY: x86-64-v3 baseline (AVX2).
-    let pattern = unsafe { _mm256_set1_epi64x(key as i64) };
+    let pattern = _mm256_set1_epi64x(key as i64);
     let load = |c: usize| {
         // SAFETY: as in `position32`.
         eq64(
@@ -161,11 +159,9 @@ fn position_wide<const BYTES: usize, const LANES: usize>(
         // SAFETY: a load at an index below `len` stays inside the allocation (padding).
         let g = unsafe { _mm256_loadu_si256(keys.add(i * BYTES).cast()) };
         let mut m = if BYTES == 4 {
-            // SAFETY: x86-64-v3 baseline (AVX2).
-            eq32(g, unsafe { _mm256_set1_epi32(key as i32) })
+            eq32(g, _mm256_set1_epi32(key as i32))
         } else {
-            // SAFETY: as above.
-            eq64(g, unsafe { _mm256_set1_epi64x(key as i64) })
+            eq64(g, _mm256_set1_epi64x(key as i64))
         };
         if len - i < LANES {
             m &= (1 << (len - i)) - 1;
@@ -645,7 +641,7 @@ impl<K: SmallKey, V> Index<&K> for SmallMap<K, V> {
 
     #[inline]
     fn index(&self, key: &K) -> &V {
-        self.get(key).expect("no entry found for key")
+        self.get(key).unwrap()
     }
 }
 

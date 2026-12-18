@@ -1,7 +1,7 @@
 //! The gfx view: per-camera matrices, frustum and viewport, derived from the camera's world
 //! transform and projection.
 //!
-//! The view uniform is a scalar-layout struct (explicit padding, `anvil_base::pod::Pod`) that `anvil_view.slang` declares again;
+//! The view uniform is a scalar-layout struct (explicit padding, `anvil_platform::pod::Pod`) that `anvil_view.slang` declares again;
 //! `build.rs` checks the two agree.
 //!
 //! The world projection is reverse-Z perspective.
@@ -27,7 +27,7 @@ pub struct DollRig {
 }
 anvil_ecs::components!(DollRig);
 
-anvil_base::unsafe_pod!(DollRig);
+anvil_platform::unsafe_pod!(DollRig);
 
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -45,7 +45,7 @@ pub struct ViewUniform {
     pub _pad: [f32; 3],
 }
 
-anvil_base::unsafe_pod!(ViewUniform);
+anvil_platform::unsafe_pod!(ViewUniform);
 
 #[derive(Clone)]
 pub struct GfxView {
@@ -111,7 +111,7 @@ pub struct Globals {
     pub _pad: [f32; 3],
 }
 
-anvil_base::unsafe_pod!(Globals);
+anvil_platform::unsafe_pod!(Globals);
 
 impl Globals {
     pub fn new(time: f32) -> Self {
@@ -180,4 +180,4 @@ pub struct DrawData {
     pub bone_count: u32,
 }
 
-anvil_base::unsafe_pod!(DrawData);
+anvil_platform::unsafe_pod!(DrawData);

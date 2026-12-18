@@ -13,7 +13,7 @@ use crate::{
     storage::{ComponentSparseSet, Storages, Table},
     system::Commands,
 };
-use anvil_base::sync::atomic::Ordering;
+use anvil_platform::sync::atomic::Ordering;
 use anvil_ptr::Ptr;
 use core::{any::TypeId, cell::UnsafeCell, marker::PhantomData, ptr::NonNull};
 
@@ -105,7 +105,7 @@ impl<'w> UnsafeWorldCell<'w> {
         unsafe { self.unsafe_world() }
     }
 
-    /// Like [`UnsafeWorldCell::world`] but allows live mutable borrows of components and resources;
+    /// Like [`UnsafeWorldCell::world`] but allows live mutable borrows of components and resources.
     /// # Safety
     /// - must not be used in a way that would conflict with any
     ///   live exclusive borrows of world data
@@ -214,8 +214,8 @@ impl<'w> UnsafeWorldCell<'w> {
     #[inline]
     pub unsafe fn get_resource<R: Resource>(self) -> Option<&'w R> {
         let component_id = self.components().get_valid_id(TypeId::of::<R>())?;
-        // SAFETY: caller ensures `self` has permission to access the resource
-        //  caller also ensure that no mutable reference to the resource exists
+        // SAFETY: caller ensures `self` has permission to access the resource and that no mutable reference to it
+        // exists.
         unsafe {
             self.get_resource_by_id(component_id)
                 // SAFETY: `component_id` was obtained from the type ID of `R`.
@@ -558,7 +558,6 @@ impl<'w> UnsafeWorldCell<'w> {
 /// Get an untyped pointer to a particular [`Component`] on a particular [`Entity`] in the provided [`World`].
 /// # Safety
 /// - `location` must refer to an archetype that contains `entity`
-///   the archetype
 /// - `component_id` must be valid
 /// - `storage_type` must accurately reflect where the components for `component_id` are stored.
 /// - the caller must ensure that no aliasing rules are violated
@@ -625,7 +624,6 @@ unsafe fn get_component_and_ticks(
 /// Get the [`ComponentTicks`] on a particular [`Entity`]
 /// # Safety
 /// - `location` must refer to an archetype that contains `entity`
-///   the archetype
 /// - `component_id` must be valid
 /// - `storage_type` must accurately reflect where the components for `component_id` are stored.
 /// - the caller must ensure that no aliasing rules are violated

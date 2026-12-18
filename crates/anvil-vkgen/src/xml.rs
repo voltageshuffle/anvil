@@ -334,7 +334,7 @@ impl Parser<'_> {
     /// The first `stop` byte at or after the cursor (the input's end when none), and whether a `&` precedes it.
     #[cfg(target_arch = "x86_64")]
     fn scan(&self, stop: u8) -> (usize, bool) {
-        use core::arch::x86_64::*;
+        use anvil_platform::arch::*;
         let (b, mut j) = (self.b, self.i);
         // SAFETY: SSE2 is part of x86-64; each 16-byte load lies inside `b` (`j + 16 <= len`).
         unsafe {

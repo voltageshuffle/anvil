@@ -34,8 +34,8 @@ impl Aabb {
     /// NaN coordinates are ignored where they would otherwise poison the box (`minps` / `maxps` keep the
     /// accumulator); an all-NaN mesh gives an infinite box.
     pub fn from_positions(positions: &[[f32; 3]]) -> Option<Self> {
+        use anvil_platform::arch::{_mm256_loadu_ps, _mm256_set1_ps, _mm256_storeu_ps};
         use anvil_platform::simd::{max_ps256, min_ps256};
-        use core::arch::x86_64::{_mm256_loadu_ps, _mm256_set1_ps, _mm256_storeu_ps};
         if positions.is_empty() {
             return None;
         }

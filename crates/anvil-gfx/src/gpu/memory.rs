@@ -530,10 +530,7 @@ impl Allocator {
                     mapped,
                 };
                 // A fresh block always has room: it is at least `need` bytes.
-                let (off, node) = fresh
-                    .allocator
-                    .allocate(units)
-                    .expect("fresh block holds requested units");
+                let (off, node) = fresh.allocator.allocate(units).unwrap();
                 let pool = &mut self.pools[ty as usize][pool_index];
                 pool.next_size = (pool.next_size * 2).min(MAX_BLOCK);
                 let i = match pool.blocks.iter().position(Option::is_none) {
@@ -670,9 +667,7 @@ impl Allocator {
             unsafe { (raw.fns.free_memory)(raw.device, a.memory, null()) };
         } else {
             let pool = &mut self.pools[a.memory_type as usize][usize::from(a.slot)];
-            let block = pool.blocks[a.block as usize]
-                .as_mut()
-                .expect("a live allocation's block exists");
+            let block = pool.blocks[a.block as usize].as_mut().unwrap();
             block.allocator.free(a.node);
             // An empty block other than the pool's first goes back to the driver (the pool regrows from its size).
             if block.allocator.is_empty()

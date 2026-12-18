@@ -1,6 +1,6 @@
 //! [`Vec`]: the engine's growable array, in place of `alloc`'s. 16 bytes (pointer, `u32` length, `u32`
 //! capacity) instead of 24: no buffer the engine or game holds reaches 2^32 elements, and growth past it aborts.
-//! It also serves where `alloc` code used `Box<[T]>`: the same 16 bytes, so there is one owned-slice type.
+//! It also serves where `alloc` code uses `Box<[T]>`: the same 16 bytes, so there is one owned-slice type.
 //!
 //! It calls [`crate::heap`] directly. Growth doubles (at least 8 elements of 1 byte, 4 up to 1 KiB, else 1);
 //! within one size class a reallocation is free. Panics abort (there is no unwinding), so no operation carries a

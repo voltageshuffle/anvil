@@ -365,14 +365,14 @@ impl<T> Index<usize> for Deque<T> {
     type Output = T;
     #[inline]
     fn index(&self, i: usize) -> &T {
-        self.get(i).expect("Deque index out of range")
+        self.get(i).unwrap()
     }
 }
 
 impl<T> IndexMut<usize> for Deque<T> {
     #[inline]
     fn index_mut(&mut self, i: usize) -> &mut T {
-        self.get_mut(i).expect("Deque index out of range")
+        self.get_mut(i).unwrap()
     }
 }
 

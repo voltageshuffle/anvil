@@ -2,13 +2,13 @@
 //! A thread arriving while another initialises sleeps on the futex (no spinning). No poisoning: a panic aborts.
 
 use super::futex;
-use core::cell::UnsafeCell;
-use core::mem::MaybeUninit;
-use core::ops::Deref;
-use core::sync::atomic::{
+use crate::sync::atomic::{
     AtomicU32,
     Ordering::{Acquire, Relaxed, Release},
 };
+use core::cell::UnsafeCell;
+use core::mem::MaybeUninit;
+use core::ops::Deref;
 
 const EMPTY: u32 = 0;
 const RUNNING: u32 = 1;

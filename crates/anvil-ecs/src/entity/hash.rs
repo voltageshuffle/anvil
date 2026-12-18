@@ -1,5 +1,5 @@
 use super::Entity;
-use anvil_base::collections::HashMap;
+use anvil_platform::collections::map::HashMap;
 use core::hash::{BuildHasher, Hasher};
 
 /// A [`HashMap`] keyed by [`Entity`] that hashes with [`EntityHash`].

@@ -33,9 +33,11 @@
 
 use crate::env;
 use crate::format;
+use crate::parse::Parse as _;
 use crate::process::{Command, Stdio};
 use crate::slice::SliceExt as _;
-use crate::string::String;
+use crate::slice::SliceSort as _;
+use crate::string::{StrExt as _, String};
 use crate::sync::Mutex;
 use crate::thread;
 use crate::time::Instant;
@@ -143,10 +145,10 @@ fn parse(args: &[String]) -> Options {
                 };
                 match flag {
                     "--skip" => o.skips.push(String::from(v)),
-                    "--test-threads" => o.threads = v.parse().unwrap_or(0),
+                    "--test-threads" => o.threads = v.parse_as().unwrap_or(0),
                     "--format" => o.terse = v == "terse",
                     "--anvil-shard" => {
-                        let mut p = v.split('/').map(|x| x.parse::<usize>().unwrap_or(0));
+                        let mut p = v.split('/').map(|x| x.parse_as::<usize>().unwrap_or(0));
                         o.shard = Some((
                             p.next().unwrap_or(0),
                             p.next().unwrap_or(1),
@@ -211,7 +213,7 @@ pub fn runner(tests: &[&dyn Testable]) -> ! {
     let s = select(tests, &names, &o);
     if o.list {
         let mut all: Vec<usize> = s.run.iter().chain(&s.ignored).copied().collect();
-        all.sort_unstable();
+        all.unstable_sort();
         for &i in &all {
             crate::println!(names[i], ": test");
         }
@@ -273,12 +275,7 @@ fn scan(buf: &[u8], keep_output: bool, r: &mut ShardResult) -> Option<(usize, us
         };
         // Anything but `\x1e[BE]<digits>\n` is the test's own output.
         let pos = (nl > 2 && matches!(buf[m + 1], b'B' | b'E'))
-            .then(|| {
-                core::str::from_utf8(&buf[m + 2..m + nl])
-                    .ok()?
-                    .parse::<usize>()
-                    .ok()
-            })
+            .then(|| usize::parse(&buf[m + 2..m + nl]))
             .flatten();
         let Some(pos) = pos else {
             i = m + 1;

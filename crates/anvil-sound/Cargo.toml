@@ -1,9 +1,7 @@
-lints.workspace = true
-
 [package]
 name = "anvil-sound"
 version.workspace = true
-edition = "2024"
+edition.workspace = true
 description = "The engine's sound core: output devices, voice queue, WAV / Ogg Vorbis decoding and the mixer"
 license = "MIT"
 
@@ -21,6 +19,10 @@ alsa = []
 wasapi = []
 
 [dependencies]
-anvil-platform = { path = "../anvil-platform" }
-# Ogg demuxing and Vorbis decoding (`decode`); WAVs are read by `wav`.
-anvil-codec = { path = "../anvil-codec", optional = true }
+core = { workspace = true }
+compiler_builtins = { workspace = true }
+anvil-codec = { workspace = true, optional = true }
+anvil-platform = { workspace = true }
+
+[lints]
+workspace = true

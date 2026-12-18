@@ -1,7 +1,7 @@
 //! Transparent (LLVM-foldable) `minps` / `maxps`: `core::arch`'s `_mm*_min_ps` call an opaque `llvm.x86.*`
 //! builtin, so constants and clamp chains never fold through it. These select forms have the exact same
 //! semantics (the second operand wins on NaN or equal) and still compile to `vminps` / `vmaxps`.
-use core::arch::x86_64::{__m128, __m256};
+use crate::arch::{__m128, __m256};
 use core::intrinsics::simd::{simd_gt, simd_lt, simd_select};
 
 #[repr(simd)]

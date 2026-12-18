@@ -1,9 +1,7 @@
-lints.workspace = true
-
 [package]
 name = "anvil-utils"
 version.workspace = true
-edition = "2024"
+edition.workspace = true
 description = "Small shared utilities for the engine: TypeId hash maps, DebugName, OnDrop"
 license = "MIT OR Apache-2.0"
 
@@ -16,5 +14,9 @@ doctest = false
 debug = []
 
 [dependencies]
-anvil-base = { path = "../anvil-base" }
-anvil-platform = { path = "../anvil-platform" }
+core = { workspace = true }
+compiler_builtins = { workspace = true }
+anvil-platform = { workspace = true }
+
+[lints]
+workspace = true

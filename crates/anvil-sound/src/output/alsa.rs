@@ -2,18 +2,18 @@
 //!
 //! The `default` PCM is configured by `snd_pcm_set_params` (float LE, interleaved, stereo, [`OUT_HZ`], software
 //! resampling allowed, 50 ms of buffering) and fed from a thread that fills 256-frame blocks and writes them
-//! with `snd_pcm_writei`, the PCM is opened non-blocking and every wait and recovery step is bounded and checks for shutdown. ALSA lists no devices
-//! here: only the default one exists.
+//! with `snd_pcm_writei`. The PCM is opened non-blocking, and every wait and recovery step is bounded and checks
+//! for shutdown. ALSA lists no devices here: only the default one exists.
 
 use super::{Fill, OUT_HZ};
 use anvil_platform::boxed::Box;
 use anvil_platform::dylib::Library;
 use anvil_platform::sync::Mutex;
+use anvil_platform::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use anvil_platform::thread::{self, JoinHandle};
+use anvil_platform::time::Duration;
 use core::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void};
 use core::ptr;
-use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use core::time::Duration;
 
 const SND_PCM_STREAM_PLAYBACK: c_int = 0;
 const SND_PCM_FORMAT_FLOAT_LE: c_int = 14;

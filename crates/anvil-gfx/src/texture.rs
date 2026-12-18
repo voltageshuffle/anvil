@@ -8,6 +8,7 @@
 //! One cache for every texture. The view is the image's own view dimension; the sampler is its linear filter with
 //! repeat or clamp addressing.
 
+use anvil_platform::slice::SliceSort as _;
 use anvil_platform::vec::Vec;
 
 use super::gpu::{Extent3d, TextureFormat, TextureUsages, TextureViewDimension};
@@ -126,7 +127,7 @@ impl GpuTextures {
         changed.clear();
         changed.extend(events.into_iter().map(|event| event.id()));
         // Index order, oldest generation first: a slot's removal lands before its successor's upload.
-        changed.sort_unstable();
+        changed.unstable_sort();
         changed.dedup();
         for &id in &changed {
             if let Some(img) = images.get(id) {

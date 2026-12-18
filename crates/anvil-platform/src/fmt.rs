@@ -20,7 +20,7 @@
 //! | `{p:p}` | `"0x", Hex(p as usize)` |
 //!
 //! Only what the code prints exists: integers up to 64 bits (no `u128`/`i128`/`NonZero` text), floats, text.
-//! Numbers print as `core::fmt`'s `Display` did: integers in decimal; a float as the shortest text that reads back
+//! Numbers print as `core::fmt`'s `Display` does: integers in decimal; a float as the shortest text that reads back
 //! as the same value, positional, no exponent (`1`, `0.1`, `-0`, `1e20` as `100000000000000000000`, `NaN`, `inf`);
 //! `Fixed` rounds the exact binary value half to even ([`float`]).
 
@@ -80,7 +80,7 @@ impl Sink for Vec<u8> {
 const INLINE: usize = 128;
 
 /// Short text on the stack: up to [`INLINE`] bytes in place (never zero-filled), longer text moves to a heap
-/// `String` once. Dereferences to `str`, so `&text!(..)` stands wherever `&format!(..)` fed a `&str`.
+/// `String` once. Dereferences to `str`, so `&text!(..)` stands wherever `&format!(..)` would feed a `&str`.
 pub struct StrBuf {
     /// Bytes in `inline`; unused once `heap` holds the text.
     len: usize,
@@ -130,7 +130,7 @@ impl StrBuf {
     fn spill(&mut self, s: &str) {
         // SAFETY: `inline[..len]` holds whole `str`s; a field borrow apart from `heap`.
         let old = unsafe {
-            str::from_utf8_unchecked(core::slice::from_raw_parts(
+            crate::utf8::unchecked(core::slice::from_raw_parts(
                 self.inline.as_ptr().cast::<u8>(),
                 self.len,
             ))
@@ -144,7 +144,7 @@ impl StrBuf {
     fn as_inline(&self) -> &str {
         // SAFETY: `inline[..len]` was written from whole `str`s.
         unsafe {
-            str::from_utf8_unchecked(core::slice::from_raw_parts(
+            crate::utf8::unchecked(core::slice::from_raw_parts(
                 self.inline.as_ptr().cast::<u8>(),
                 self.len,
             ))
@@ -392,7 +392,7 @@ pub(crate) fn dec(mut n: u64, min: usize, buf: &mut [u8]) -> usize {
 #[inline]
 fn put_ascii<S: Sink + ?Sized>(out: &mut S, b: &[u8]) {
     // SAFETY: callers pass ASCII digits and signs.
-    out.put(unsafe { str::from_utf8_unchecked(b) });
+    out.put(unsafe { crate::utf8::unchecked(b) });
 }
 
 /// Writes `neg` as a sign, then `mag`'s digits, zero-padded to `width` chars in all (`width <= 40`).
@@ -451,7 +451,7 @@ macro_rules! signed {
                 put_int(out, self.0 < 0, self.0.unsigned_abs() as u64, self.1);
             }
         }
-        /// Two's complement, as `core::fmt`'s `{:x}` printed a negative value.
+        /// Two's complement, as `core::fmt`'s `{:x}` prints a negative value.
         impl Fmt for Hex<$t> {
             #[inline]
             fn fmt<S: Sink + ?Sized>(&self, out: &mut S) {
@@ -556,15 +556,5 @@ where
             first = false;
             x.fmt(out);
         }
-    }
-}
-
-impl Fmt for core::str::Utf8Error {
-    fn fmt<S: Sink + ?Sized>(&self, out: &mut S) {
-        crate::fmt!(
-            out,
-            "invalid utf-8 sequence from index ",
-            self.valid_up_to()
-        );
     }
 }

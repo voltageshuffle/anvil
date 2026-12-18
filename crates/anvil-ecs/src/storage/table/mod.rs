@@ -10,7 +10,8 @@ use crate::{
     query::DebugCheckedUnwrap,
     storage::{AbortOnPanic, ImmutableSparseSet, SparseSet},
 };
-use anvil_base::collections::HashMap;
+use anvil_platform::collections::HashMap;
+use anvil_platform::slice::SliceSort as _;
 use anvil_platform::{vec, vec::Vec};
 use anvil_ptr::{OwningPtr, Ptr};
 use core::{
@@ -87,7 +88,7 @@ impl TableBuilder {
 
     #[must_use]
     pub fn build(self) -> Table {
-        assert!(self.columns.indices().is_sorted());
+        assert!(self.columns.indices().is_ascending());
         Table {
             columns: self.columns.into_immutable(),
             entities: self.entities,
@@ -111,7 +112,7 @@ impl Table {
         self.entities.capacity()
     }
 
-    /// Removes the entity at the given row and returns the entity swapped in to replace it (if an
+    /// Removes the entity at the given row and returns the entity swapped in to replace it (if any).
     /// # Safety
     /// `row` must be in-bounds (`row.as_usize()` < `self.len()`)
     pub(crate) unsafe fn swap_remove_unchecked(&mut self, row: TableRow) -> Option<Entity> {
@@ -344,7 +345,7 @@ impl Tables {
         unsafe { self.tables.get_unchecked_mut(id.as_usize()) }
     }
 
-    /// Attempts to fetch a table based on the provided components,
+    /// The table of the provided components, created if it does not exist yet.
     /// # Safety
     /// `component_ids` must only contain components that exist in `components`.
     pub(crate) unsafe fn get_id_or_insert(
@@ -381,7 +382,8 @@ impl Tables {
         }
     }
 
-    /// Moves the `row` column values from `old_table_id` to a new row in `new_table_id`,
+    /// Moves the `row` column values from `old_table_id` to a new row in `new_table_id`, returning the new row
+    /// and the entity swapped into `row` (if any).
     /// # Safety
     /// - `old_table_id` and `new_table_id` must not be equal.
     /// - `old_table_id` and `new_table_id` must be valid indices for this [`Tables`].

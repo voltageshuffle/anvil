@@ -5,8 +5,9 @@
 //! above `k`). Values from 2^-11 up to 2^64 never leave the first two or three limbs; the rest stay exact at the
 //! same cost per limb.
 //!
-//! - Plain `Fmt` ([`shortest`]): the fewest significant digits that read back (`str::parse`) as the same value,
-//!   tried from one digit up; at each length the nearest candidate (a tie rounds up, as `core::fmt` did), then the
+//! - Plain `Fmt` ([`shortest`]): the fewest significant digits that read back (`parse::f64_exact` / `f32_exact`,
+//!   correctly rounded) as the same value,
+//!   tried from one digit up; at each length the nearest candidate (a tie rounds up, as `core::fmt` does), then the
 //!   one on the other side of the value (the interval is lopsided at powers of two). `f32` checks against `f32`,
 //!   so `0.1f32` prints `0.1`.
 //! - [`Fixed`] (`{:.p}`) and [`significant`] (`%.Ng`) round half to even on the exact value, as `core::fmt` and C's
@@ -373,12 +374,11 @@ fn reads_back(r: &Digits, bits: u64, f32: bool) -> bool {
     let s = dec(r.exp.unsigned_abs() as u64, 0, &mut eb);
     b[n..n + 40 - s].copy_from_slice(&eb[s..]);
     n += 40 - s;
-    // SAFETY: ASCII digits, point, sign and `e`.
-    let t = unsafe { core::str::from_utf8_unchecked(&b[..n]) };
+    let t = &b[..n];
     if f32 {
-        t.parse::<f32>().is_ok_and(|v| v.to_bits() as u64 == bits)
+        crate::parse::f32_exact(t).is_some_and(|v| v.to_bits() as u64 == bits)
     } else {
-        t.parse::<f64>().is_ok_and(|v| v.to_bits() == bits)
+        crate::parse::f64_exact(t).is_some_and(|v| v.to_bits() == bits)
     }
 }
 
@@ -412,7 +412,7 @@ pub fn significant(x: f64, n: usize) -> Digits {
     cut(&lead(m, e), n, Mode::HalfEven).unwrap()
 }
 
-/// `NaN`, `inf`, `-inf` as `core::fmt` wrote them; `false` for a finite value.
+/// `NaN`, `inf`, `-inf` as `core::fmt` writes them; `false` for a finite value.
 #[inline]
 fn special<S: Sink + ?Sized>(out: &mut S, x: f64) -> bool {
     if x.is_finite() {

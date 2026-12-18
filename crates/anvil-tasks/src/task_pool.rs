@@ -1,18 +1,14 @@
 //! The worker threads behind [`TaskPool::run_unit`](crate::UnitScope): they drain one queue of unit jobs and park
 //! on a stack of idle parkers when it is empty. Pools live until the process exits.
 
-use anvil_base::sync::Once;
+use anvil_platform::sync::Once;
+use anvil_platform::sync::atomic::{AtomicBool, Ordering};
 use anvil_platform::{boxed::Box, vec::Vec};
 use anvil_platform::{
     sync::{Mutex, Parker},
     thread::{self, MAX_THREADS},
 };
-use core::{
-    mem::MaybeUninit,
-    ops::Deref,
-    ptr,
-    sync::atomic::{AtomicBool, Ordering},
-};
+use core::{mem::MaybeUninit, ops::Deref, ptr};
 
 use crate::unit_scope::{Packet, UnitQueue, UnitSlot};
 use anvil_platform::text;
@@ -98,9 +94,7 @@ impl TaskPool {
         }));
         for i in 0..num_threads {
             let parker: &'static Parker = Box::leak(Box::new(Parker::new()));
-            thread::spawn(&text!("TaskPool (", i, ")"), move || shared.work(parker))
-                .ok()
-                .expect("Failed to spawn thread.");
+            thread::spawn(&text!("TaskPool (", i, ")"), move || shared.work(parker)).or_abort();
         }
         Self {
             shared,
@@ -190,9 +184,7 @@ impl ComputeTaskPool {
     /// The global instance; it is initialized by the first multi-threaded schedule run or `TaskPoolPlugin`.
     #[inline]
     pub fn get() -> &'static Self {
-        COMPUTE_TASK_POOL
-            .get()
-            .expect("ComputeTaskPool not initialized")
+        COMPUTE_TASK_POOL.get().unwrap()
     }
 }
 

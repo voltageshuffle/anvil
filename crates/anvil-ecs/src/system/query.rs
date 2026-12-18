@@ -197,15 +197,6 @@ impl<'w, 's, D: QueryData, F: QueryFilter> Query<'w, 's, D, F> {
     }
 
     #[inline]
-    pub fn iter_many<'e>(
-        &self,
-        entities: impl IntoIterator<Item = &'e Entity>,
-    ) -> impl Iterator<Item = Result<ROQueryItem<'_, D>, QueryEntityError>> {
-        let query = self.as_readonly();
-        entities.into_iter().map(move |&e| query.get_inner(e))
-    }
-
-    #[inline]
     pub fn single(&self) -> Option<ROQueryItem<'_, D>> {
         self.as_readonly().single_inner()
     }

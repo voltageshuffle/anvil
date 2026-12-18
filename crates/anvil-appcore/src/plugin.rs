@@ -22,7 +22,7 @@ pub trait Plugins<Marker>: sealed::Plugins<Marker> {}
 impl<Marker, T> Plugins<Marker> for T where T: sealed::Plugins<Marker> {}
 
 mod sealed {
-    use anvil_base::all_tuples;
+    use anvil_platform::all_tuples;
 
     use crate::{App, Plugin};
 

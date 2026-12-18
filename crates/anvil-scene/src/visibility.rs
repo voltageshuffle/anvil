@@ -23,7 +23,6 @@ use crate::transform::GlobalTransform;
 
 /// The system sets of the visibility pass in `PostUpdate`, in this order: `UpdateFrusta`,
 /// `CalculateBounds`, `VisibilityPropagate` (all after transform propagation), then `CheckVisibility`.
-#[derive(Clone, Eq, Hash, PartialEq)]
 pub enum VisibilitySystems {
     UpdateFrusta,
     CalculateBounds,

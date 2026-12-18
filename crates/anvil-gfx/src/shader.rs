@@ -6,6 +6,7 @@
 //! bindless set's, not numbered per module (see `gpu::bindless`).
 
 use anvil_platform::slice::SliceExt;
+use anvil_platform::slice::SliceSort as _;
 use anvil_platform::string::String;
 use anvil_platform::vec;
 use anvil_platform::vec::Vec;
@@ -27,7 +28,7 @@ pub struct Shader {
 include!(concat!(env!("OUT_DIR"), "/shaders.rs"));
 
 // The compile-time check that every shader-visible struct has the same size and field offsets as its Rust mirror
-// (`build.rs`, `LAYOUTS`).
+// (`build.rs`, `UI_LAYOUTS`).
 include!(concat!(env!("OUT_DIR"), "/shader_layouts.rs"));
 
 impl Shader {
@@ -38,9 +39,11 @@ impl Shader {
     pub fn words(&self) -> Vec<u32> {
         let mut words = vec![0u32; self.words];
         let packed = &self.blob[self.bytes.clone()];
-        let written =
-            anvil_codec::lz4::decompress_into(packed, anvil_base::pod::cast_slice_mut(&mut words))
-                .expect("the built shader words decode");
+        let written = anvil_codec::lz4::decompress_into(
+            packed,
+            anvil_platform::pod::cast_slice_mut(&mut words),
+        )
+        .unwrap();
         debug_assert!(written == self.words * 4);
         words
     }
@@ -58,7 +61,7 @@ pub fn find(
         .iter()
         .filter_map(|(flag, on)| on.then_some(*flag))
         .collect();
-    on.sort_unstable();
+    on.unstable_sort();
     let key = on.join("+");
     table
         .iter()

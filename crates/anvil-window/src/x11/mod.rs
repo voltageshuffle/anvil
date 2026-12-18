@@ -20,11 +20,13 @@ use crate::{
 };
 use anvil_platform::boxed::Box;
 use anvil_platform::os::linux;
+use anvil_platform::slice::SliceSort as _;
+use anvil_platform::string::StrExt as _;
+use anvil_platform::time::Duration;
 use anvil_platform::time::Instant;
 use anvil_platform::vec::Vec;
 use core::ffi::{c_int, c_void};
 use core::ptr::{NonNull, null, null_mut};
-use core::time::Duration;
 use sys::{Blob, Conn, Cookie, Core, Input, Randr, Render, XkbExt};
 
 /// The window never shrinks below this (logical pixels).
@@ -880,13 +882,12 @@ impl Inner {
         );
         let r = reply(self.conn, self.core.xcb_get_property_reply, cookie)?;
         let len = r.u32(16) as usize;
-        let text = core::str::from_utf8(r.bytes().get(32..32 + len)?).ok()?;
+        let text = anvil_platform::utf8::str(r.bytes().get(32..32 + len)?)?;
         let dpi = text
             .lines()
             .find_map(|l| l.strip_prefix("Xft.dpi:"))?
             .trim()
-            .parse::<f64>()
-            .ok()?;
+            .parse_as::<f64>()?;
         (dpi > 0.0).then_some(dpi / 96.0)
     }
 
@@ -953,7 +954,7 @@ impl Inner {
         // Every output's mode ids, requested together.
         let config_timestamp = resources.u32(12);
         let mut wanted: Vec<u32> = raw.iter().flat_map(|m| m.outputs.iter().copied()).collect();
-        wanted.sort_unstable();
+        wanted.unstable_sort();
         wanted.dedup();
         let cookies: Vec<(u32, Cookie)> = wanted
             .iter()

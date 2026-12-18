@@ -1,9 +1,7 @@
-lints.workspace = true
-
 [package]
 name = "anvil-tasks"
 version.workspace = true
-edition = "2024"
+edition.workspace = true
 description = "Fork-join unit-job pool and background jobs for the engine"
 license = "MIT OR Apache-2.0"
 
@@ -11,5 +9,9 @@ license = "MIT OR Apache-2.0"
 doctest = false
 
 [dependencies]
-anvil-base = { path = "../anvil-base" }
-anvil-platform = { path = "../anvil-platform" }
+core = { workspace = true }
+compiler_builtins = { workspace = true }
+anvil-platform = { workspace = true }
+
+[lints]
+workspace = true

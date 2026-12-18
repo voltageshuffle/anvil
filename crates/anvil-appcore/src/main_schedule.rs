@@ -7,44 +7,34 @@ use anvil_ecs::{
 use anvil_platform::{vec, vec::Vec};
 
 /// The schedule the app runs each update; it runs the [`MainScheduleOrder`] labels.
-#[derive(Clone, PartialEq, Eq, Hash, Default)]
 pub struct Main;
 anvil_ecs::schedule_labels!(Main);
 
-#[derive(Clone, PartialEq, Eq, Hash, Default)]
 pub struct PreStartup;
 anvil_ecs::schedule_labels!(PreStartup);
 
-#[derive(Clone, PartialEq, Eq, Hash, Default)]
 pub struct Startup;
 anvil_ecs::schedule_labels!(Startup);
 
-#[derive(Clone, PartialEq, Eq, Hash, Default)]
 pub struct PostStartup;
 anvil_ecs::schedule_labels!(PostStartup);
 
-#[derive(Clone, PartialEq, Eq, Hash, Default)]
 pub struct First;
 anvil_ecs::schedule_labels!(First);
 
-#[derive(Clone, PartialEq, Eq, Hash, Default)]
 pub struct PreUpdate;
 anvil_ecs::schedule_labels!(PreUpdate);
 
 /// Once per frame, after [`PreUpdate`] and before [`Update`].
-#[derive(Clone, PartialEq, Eq, Hash, Default)]
 pub struct BeforeUpdate;
 anvil_ecs::schedule_labels!(BeforeUpdate);
 
-#[derive(Clone, PartialEq, Eq, Hash, Default)]
 pub struct Update;
 anvil_ecs::schedule_labels!(Update);
 
-#[derive(Clone, PartialEq, Eq, Hash, Default)]
 pub struct PostUpdate;
 anvil_ecs::schedule_labels!(PostUpdate);
 
-#[derive(Clone, PartialEq, Eq, Hash, Default)]
 pub struct Last;
 anvil_ecs::schedule_labels!(Last);
 

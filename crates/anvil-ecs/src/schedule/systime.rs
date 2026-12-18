@@ -6,9 +6,10 @@
 
 use anvil_platform::fmt;
 use anvil_platform::fmt::Fixed;
+use anvil_platform::slice::SliceSort as _;
 use anvil_platform::string::String;
+use anvil_platform::sync::atomic::{AtomicBool, Ordering};
 use anvil_platform::vec::Vec;
-use core::sync::atomic::{AtomicBool, Ordering};
 
 use anvil_platform::log::info;
 use anvil_platform::time::Instant;
@@ -80,7 +81,7 @@ impl SysTimes {
         self.order
             .extend((0..self.ns.len() as u32).filter(|&i| self.ns[i as usize] > 0));
         self.order
-            .sort_unstable_by_key(|&i| core::cmp::Reverse(self.ns[i as usize]));
+            .unstable_sort_by_key(|&i| core::cmp::Reverse(self.ns[i as usize]));
         let mut line = String::new();
         let mut listed = 0;
         for &i in self.order.iter().take(TOP) {

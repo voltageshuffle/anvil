@@ -1,11 +1,8 @@
-lints.workspace = true
-
 # ANVIL-PATCH: forked from the upstream ECS 0.20.1; see src/lib.rs for what changed.
-
 [package]
 name = "anvil-ecs"
 version.workspace = true
-edition = "2024"
+edition.workspace = true
 description = "Entity component system of the engine"
 license = "MIT OR Apache-2.0"
 
@@ -18,8 +15,12 @@ debug = ["anvil-utils/debug"]
 systime = ["anvil-utils/debug"]
 
 [dependencies]
-anvil-platform = { path = "../anvil-platform" }
-anvil-base = { path = "../anvil-base" }
-anvil-ptr = { path = "../anvil-ptr" }
-anvil-tasks = { path = "../anvil-tasks" }
-anvil-utils = { path = "../anvil-utils" }
+core = { workspace = true }
+compiler_builtins = { workspace = true }
+anvil-platform = { workspace = true }
+anvil-ptr = { workspace = true }
+anvil-tasks = { workspace = true }
+anvil-utils = { workspace = true }
+
+[lints]
+workspace = true

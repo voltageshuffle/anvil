@@ -1,7 +1,5 @@
-use core::{
-    cell::UnsafeCell,
-    sync::atomic::{AtomicU32, Ordering},
-};
+use anvil_platform::sync::atomic::{AtomicU32, Ordering};
+use core::cell::UnsafeCell;
 
 use crate::change_detection::MAX_CHANGE_AGE;
 

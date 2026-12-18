@@ -127,7 +127,7 @@ impl ComponentSparseSet {
         self.entities.len()
     }
 
-    /// Inserts the `entity` key and component `value` pair into this sparse
+    /// Inserts the `entity` key and component `value` pair into this sparse set.
     /// # Safety
     /// The `value` pointer must point to a valid address that matches the [`Layout`](core::alloc::Layout)
     /// inside the [`ComponentInfo`] given when constructing this sparse set.

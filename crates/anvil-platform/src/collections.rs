@@ -23,6 +23,7 @@
 //! engine uses; `IdMap` iterators yield keys by value. Items must not be zero-sized in [`HashMap`]. There is no
 //! raw-entry API: look up with `get`, then `insert`. The hashers are in [`crate::hash`].
 
+pub mod aligned_vec;
 pub mod array_vec;
 pub mod binary_heap;
 pub mod dense;
@@ -36,6 +37,7 @@ pub mod small;
 pub mod small_set;
 pub mod sorted;
 
+pub use aligned_vec::AlignedVec;
 pub use array_vec::ArrayVec;
 pub use binary_heap::BinaryHeap;
 pub use dense::{DenseMap, DenseSet};

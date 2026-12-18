@@ -41,7 +41,7 @@ fn make(
     volume: f32,
     speed: f32,
 ) -> (BusVoice, VoiceId) {
-    let (v, id) = voice.start(starter, speed).expect("voice starts");
+    let (v, id) = voice.start(starter, speed).unwrap();
     id.set_volume(volume);
     id.set_paused(false);
     (v, id)
@@ -55,7 +55,7 @@ fn play(rig: &mut Rig, voice: Voice3d, volume: f32, speed: f32) -> VoiceId {
 
 /// A voice of bank file `bytes` / `pcm`.
 fn file(bytes: Vec<u8>, pcm: Option<Pcm>, looped: bool, ears: Option<[f32; 2]>) -> Voice3d {
-    let id = bank::insert(bytes, pcm).expect("bank slot");
+    let id = bank::insert(bytes, pcm).unwrap();
     Voice3d::new(id, looped, ears)
 }
 
@@ -123,7 +123,7 @@ fn pcm_stream_and_live_voices_sound_alike() {
                         0 => pcm(&floats, channels, looped, None),
                         1 => file(wav.clone(), None, looped, None),
                         _ => {
-                            let (mut live, input) = LiveAudio::new(OUT_HZ).expect("a free stream");
+                            let (mut live, input) = LiveAudio::new(OUT_HZ).unwrap();
                             assert!(live.push(&floats) == floats.len() / 2);
                             live.close();
                             Voice3d::live(input)
@@ -176,12 +176,9 @@ fn finished_voices_wait_for_the_grave_and_come_back_once() {
     assert!(a.finished() && b.finished());
     assert!(rig.voices() == 1);
     assert!(rig.block().iter().all(|&s| s == 0.0));
-    let first = rig.grave.pop().expect("a voice came back");
+    let first = rig.grave.pop().unwrap();
     rig.block();
-    let second = rig
-        .grave
-        .pop()
-        .expect("the other follows once there is room");
+    let second = rig.grave.pop().unwrap();
     assert!(first.id != second.id);
     assert!(rig.voices() == 0);
 
@@ -282,7 +279,7 @@ fn pump_is_chunk_size_independent_and_never_leaves_the_range() {
 /// and the clock a video follows counts exactly the frames taken.
 #[test_case]
 fn live_voice_hears_every_frame_in_order_across_underruns() {
-    let (mut live, input) = LiveAudio::new(OUT_HZ).expect("a free stream");
+    let (mut live, input) = LiveAudio::new(OUT_HZ).unwrap();
     let mut rig = Rig::new(2, 2, 2);
     let ctl = play(&mut rig, Voice3d::live(input), 1.0, 1.0);
     let frame = |k: usize| 1.0 + k as f32 / 1000.0;

@@ -20,6 +20,7 @@
 //! not bounded by 256), positions stay `f32`; so does the 20-byte shadow stream. The format is not mandatory
 //! for vertex buffers in Vulkan; the desktop GPUs this engine targets support it.
 
+use anvil_platform::slice::SliceSort as _;
 use anvil_platform::vec::Vec;
 use core::mem::offset_of;
 
@@ -104,7 +105,7 @@ struct Vertex {
     weights: Weights,
 }
 
-anvil_base::unsafe_pod!(Vertex);
+anvil_platform::unsafe_pod!(Vertex);
 
 const _: () = assert!(size_of::<Vertex>() as u64 == VERTEX_STRIDE);
 
@@ -230,7 +231,7 @@ impl GpuMeshes {
         changed.clear();
         changed.extend(events.into_iter().map(|event| event.id()));
         // Index order, oldest generation first: a slot's removal lands before its successor's upload.
-        changed.sort_unstable();
+        changed.unstable_sort();
         changed.dedup();
         for &id in changed.iter() {
             let old = entries.remove(id);
@@ -320,14 +321,20 @@ fn upload_mesh(
     };
     let welded = &mesh.shadow;
     let shadow_bytes: &[u8] = if welded.is_empty() {
-        anvil_base::pod::cast_slice(shadow)
+        anvil_platform::pod::cast_slice(shadow)
     } else {
-        anvil_base::pod::cast_slice(&welded.vertices)
+        anvil_platform::pod::cast_slice(&welded.vertices)
     };
     let index_count = mesh.indices.len() as u32;
     let (index_bytes, index_format): (&[u8], _) = match &mesh.indices {
-        Indices::U16(v) => (anvil_base::pod::cast_slice(v), gpu::vk::IndexType::UINT16),
-        Indices::U32(v) => (anvil_base::pod::cast_slice(v), gpu::vk::IndexType::UINT32),
+        Indices::U16(v) => (
+            anvil_platform::pod::cast_slice(v),
+            gpu::vk::IndexType::UINT16,
+        ),
+        Indices::U32(v) => (
+            anvil_platform::pod::cast_slice(v),
+            gpu::vk::IndexType::UINT32,
+        ),
     };
     let index_buffer = fill_buffer(
         gfx,
@@ -344,8 +351,14 @@ fn upload_mesh(
             (index_buffer, index_format, index_count, (0, index_count))
         } else {
             let (bytes, format): (&[u8], _) = match &welded.indices {
-                Indices::U16(v) => (anvil_base::pod::cast_slice(v), gpu::vk::IndexType::UINT16),
-                Indices::U32(v) => (anvil_base::pod::cast_slice(v), gpu::vk::IndexType::UINT32),
+                Indices::U16(v) => (
+                    anvil_platform::pod::cast_slice(v),
+                    gpu::vk::IndexType::UINT16,
+                ),
+                Indices::U32(v) => (
+                    anvil_platform::pod::cast_slice(v),
+                    gpu::vk::IndexType::UINT32,
+                ),
             };
             let buffer = fill_buffer(
                 gfx,
@@ -365,7 +378,7 @@ fn upload_mesh(
         old_vertices,
         "anvil_gfx_mesh_vertices",
         gpu::BufferUsages::VERTEX | gpu::BufferUsages::COPY_DST,
-        anvil_base::pod::cast_slice(vertices),
+        anvil_platform::pod::cast_slice(vertices),
     );
     let shadow_buffer = fill_buffer(
         gfx,

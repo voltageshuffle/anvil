@@ -170,7 +170,7 @@ impl Subset {
 
 fn parse_version(s: &str) -> Option<(u32, u32)> {
     let (a, b) = s.split_once('.')?;
-    Some((a.parse().ok()?, b.parse().ok()?))
+    Some((a.parse_as()?, b.parse_as()?))
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -256,10 +256,10 @@ fn parse_int(s: &str) -> i64 {
     let s = s.trim().trim_end_matches(['U', 'L']);
     let (neg, s) = s.strip_prefix('-').map_or((false, s), |r| (true, r));
     let v = match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
-        Some(h) => i64::from_str_radix(h, 16),
-        None => s.parse(),
+        Some(h) => anvil_platform::parse::radix_u64(h.as_bytes(), 16).map(|v| v as i64),
+        None => s.parse_as(),
     }
-    .unwrap_or_else(|_| panic!());
+    .unwrap();
     if neg { -v } else { v }
 }
 
@@ -299,7 +299,7 @@ impl<'a> Registry<'a> {
                 "enums" => r.load_enums(section),
                 "commands" => r.load_commands(section),
                 "feature" if api_ok(section) => {
-                    let number = parse_version(attr(section, "number")).expect("feature number");
+                    let number = parse_version(attr(section, "number")).unwrap();
                     r.features
                         .push((attr(section, "name").to_string(), number, section));
                 }
@@ -411,7 +411,7 @@ impl<'a> Registry<'a> {
             if let (Some(n), Some(a)) = (c.attribute("name"), c.attribute("alias")) {
                 self.command_aliases.insert(n.to_string(), a.to_string());
             } else if let Some(p) = c.children().find(|x| x.has_tag_name("proto")) {
-                let name = child_text(p, "name").expect("command name");
+                let name = child_text(p, "name").unwrap();
                 self.commands.insert(name.to_string(), c);
             }
         }
@@ -463,11 +463,7 @@ impl<'a> Registry<'a> {
                 let target = self.res(attr(e, "extends")).to_string();
                 let name = attr(e, "name").to_string();
                 let v = enum_val(e).unwrap_or_else(|| {
-                    let number = e
-                        .attribute("extnumber")
-                        .map(parse_int)
-                        .or(ext_num)
-                        .expect("extension number");
+                    let number = e.attribute("extnumber").map(parse_int).or(ext_num).unwrap();
                     let off = parse_int(attr(e, "offset"));
                     let v = 1_000_000_000 + (number - 1) * 1000 + off;
                     Val::Num(if attr(e, "dir") == "-" { -v } else { v })
@@ -639,7 +635,7 @@ fn struct_fields(node: Node<'_>) -> Vec<Field> {
         .filter(|c| c.has_tag_name("member") && api_ok(*c))
     {
         let d = parse_decl(&flat(m));
-        let name = d.name.expect("member name");
+        let name = d.name.unwrap();
         let s_type = (name == "sType")
             .then(|| m.attribute("values"))
             .flatten()
@@ -659,10 +655,7 @@ struct Command {
 }
 
 fn command_sig(node: Node<'_>) -> Command {
-    let proto = node
-        .children()
-        .find(|c| c.has_tag_name("proto"))
-        .expect("proto");
+    let proto = node.children().find(|c| c.has_tag_name("proto")).unwrap();
     let ret = parse_decl(&flat(proto)).ty;
     let mut params = Vec::new();
     for p in node
@@ -684,15 +677,11 @@ fn funcpointer_sig(node: Node<'_>) -> Command {
         return command_sig(node);
     }
     let s = flat(node);
-    let head = s.find("(VKAPI_PTR").expect("VKAPI_PTR");
-    let ret_text = s[..head]
-        .trim()
-        .strip_prefix("typedef")
-        .expect("typedef")
-        .trim();
+    let head = s.find("(VKAPI_PTR").unwrap();
+    let ret_text = s[..head].trim().strip_prefix("typedef").unwrap().trim();
     let ret = parse_decl(ret_text).ty;
-    let args_start = s[head..].find(")(").expect(")(") + head + 2;
-    let args_end = s.rfind(')').expect("closing paren");
+    let args_start = s[head..].find(")(").unwrap() + head + 2;
+    let args_end = s.rfind(')').unwrap();
     let mut params = Vec::new();
     for p in s[args_start..args_end].split(',') {
         if p.trim().is_empty() {

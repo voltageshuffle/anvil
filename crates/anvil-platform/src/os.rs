@@ -7,8 +7,8 @@
 #[cfg(target_os = "linux")]
 pub mod linux {
     use crate::sys::linux::*;
+    use crate::time::Duration;
     use core::ffi::{CStr, c_void};
-    use core::time::Duration;
 
     /// A file descriptor.
     pub type Fd = i32;

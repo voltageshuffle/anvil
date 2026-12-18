@@ -67,7 +67,7 @@ impl<'w> BundleSpawner<'w> {
     /// # Safety
     /// - `entity` must be allocated (but non-existent),
     /// - `T` must match this [`BundleSpawner`]'s type
-    /// - If `T::Effect: !NoBundleEffect.`, then [`apply_effect`](crate::bundle::DynamicBundle::apply_effect) must  be called exactly once on `bundle`
+    /// - If `T::Effect: !NoBundleEffect.`, then [`apply_effect`](crate::bundle::DynamicBundle::apply_effect) must be called exactly once on `bundle`
     ///   after this function returns before returning to safe code.
     /// - The value pointed to by `bundle` must not be accessed for anything other than [`apply_effect`](crate::bundle::DynamicBundle::apply_effect)
     ///   or dropped.

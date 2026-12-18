@@ -1,14 +1,17 @@
-lints.workspace = true
-
 [package]
 name = "anvil-codec"
 version.workspace = true
-edition = "2024"
-description = "Media codecs without std: the Ogg container and Vorbis audio"
+edition.workspace = true
+description = "Codecs without std: the LZ4 block format, the Ogg container and Vorbis audio"
 license = "MIT"
 
 [lib]
 doctest = false
 
 [dependencies]
-anvil-platform = { path = "../anvil-platform" }
+core = { workspace = true }
+compiler_builtins = { workspace = true }
+anvil-platform = { workspace = true }
+
+[lints]
+workspace = true

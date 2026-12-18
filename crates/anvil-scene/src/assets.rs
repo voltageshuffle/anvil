@@ -23,8 +23,8 @@ use core::hash::{Hash, Hasher};
 use core::marker::PhantomData;
 use core::mem;
 
+use anvil_platform::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use core::ptr;
-use core::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 
 use anvil_appcore::{App, PostUpdate};
 use anvil_ecs::prelude::*;
@@ -496,7 +496,6 @@ impl<T: Asset> Assets<T> {
 }
 
 /// Runs every registered type's [`Assets::flush`] in `PostUpdate`; order against it with this set.
-#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct AssetFlushSystems;
 anvil_ecs::system_sets!(AssetFlushSystems);
 

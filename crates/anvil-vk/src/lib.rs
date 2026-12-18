@@ -1,6 +1,6 @@
 //! Vulkan 1.3 bindings for the renderer, `no_std` and dependency-free.
 //!
-//! [`generated`] is produced by `anvil-vkgen` (the `anvil-vkgen` tool) from Khronos' `vk.xml`: only
+//! [`generated`] is produced by the `anvil-vkgen` tool from Khronos' `vk.xml`: only
 //! the commands listed in `subset.txt` and the types they reach. Handles, enums and bitmasks are transparent
 //! integer newtypes, structs are `#[repr(C)]` with a `Default` that zeroes them and sets `s_type`, and the
 //! commands are plain function pointers in three tables loaded by name: [`EntryFns`] (global), [`InstanceFns`]

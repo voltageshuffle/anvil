@@ -67,7 +67,6 @@ impl<S: States> ScheduleLabel for OnExit<S> {
     }
 }
 
-#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct StateTransition;
 anvil_ecs::schedule_labels!(StateTransition);
 

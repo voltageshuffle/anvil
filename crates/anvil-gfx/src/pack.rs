@@ -5,8 +5,8 @@
 //! Results are not bit-identical to a scalar `round()` where ties are concerned: the hardware rounds to nearest
 //! even (the Vulkan conversion rule for the formats below, so the GPU agrees with a CPU-side decode).
 
+use anvil_platform::arch::*;
 use anvil_platform::simd::{max_ps, min_ps};
-use core::arch::x86_64::*;
 
 // rustdoc (docs, doctests) takes no target flags and generates no code.
 #[cfg(not(any(doc, doctest, all(target_feature = "f16c", target_feature = "sse4.1"))))]

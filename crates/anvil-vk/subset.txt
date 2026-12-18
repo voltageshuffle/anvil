@@ -137,5 +137,7 @@ command vkGetSwapchainImagesKHR
 command vkAcquireNextImageKHR
 command vkQueuePresentKHR
 
-# Device: debug names
+# Device: debug names and command-buffer labels
 command vkSetDebugUtilsObjectNameEXT
+command vkCmdBeginDebugUtilsLabelEXT
+command vkCmdEndDebugUtilsLabelEXT

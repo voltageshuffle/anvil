@@ -10,7 +10,7 @@
 // Every function here is an AVX2 + FMA kernel called in a build and on a CPU that have them (the engine's baseline).
 #![allow(unsafe_op_in_unsafe_fn)]
 
-use core::arch::x86_64::*;
+use anvil_platform::arch::*;
 
 /// `dst[i] = src[i]` clamped to ±1; a NaN becomes -1.0 (`vmaxps` returns its second operand on NaN), so no NaN
 /// reaches the device. `src.len() == dst.len()`.
@@ -104,8 +104,7 @@ pub(super) fn interp(
 /// `a * b + c`, fused (the kernels' position arithmetic).
 #[inline(always)]
 fn fma(a: f64, b: f64, c: f64) -> f64 {
-    // SAFETY: FMA is the build baseline.
-    unsafe { _mm_cvtsd_f64(_mm_fmadd_sd(_mm_set_sd(a), _mm_set_sd(b), _mm_set_sd(c))) }
+    _mm_cvtsd_f64(_mm_fmadd_sd(_mm_set_sd(a), _mm_set_sd(b), _mm_set_sd(c)))
 }
 
 /// The position of the last lane of the last chunk of a fractional dispatch of `chunks` (> 0) chunks from `pos`,
@@ -246,8 +245,8 @@ unsafe fn ramp_pairs(gl: f32, gr: f32, dl: f32, dr: f32, skip: f32) -> __m256 {
 }
 
 /// The 8 positions `p + [0, .., 7] * step` of a chunk: their frames (i32 lanes) and fractions (f32 lanes). No
-/// gathers anywhere below: `vgather*` is microcoded slow on Intel parts with the Downfall mitigation (about 4x)
-/// and on Zen 2, while a load per frame plus shuffles is fast everywhere.
+/// gathers anywhere below: `vgather*` is microcoded slow on Intel parts with the Downfall mitigation and on Zen 2,
+/// while a load per frame plus shuffles is fast everywhere.
 #[inline(always)]
 unsafe fn taps(p: f64, step: f64) -> (__m256i, __m256) {
     let pv = _mm256_set1_pd(p);

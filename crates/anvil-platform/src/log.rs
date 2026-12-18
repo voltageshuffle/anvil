@@ -13,8 +13,8 @@
 use crate::fmt::{Fixed, Left, Right};
 use crate::io::Line;
 use crate::sync::Once;
+use crate::sync::atomic::{AtomicU8, Ordering::Relaxed};
 use crate::time::Instant;
-use core::sync::atomic::{AtomicU8, Ordering::Relaxed};
 
 pub use crate::{debug, error, info, trace, warn};
 

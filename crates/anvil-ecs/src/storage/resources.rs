@@ -140,9 +140,7 @@ impl Resources {
         if let Some(index) = self.index_of(component) {
             return index;
         }
-        let info = components
-            .get_info(component)
-            .expect("resource component is registered");
+        let info = components.get_info(component).unwrap();
         // SAFETY: `drop` is valid for the resource's values; a type's size is a multiple of its alignment.
         let data = unsafe { BlobArray::with_capacity(info.layout(), info.drop(), 1) };
         let index = self.slots.len() as u32;

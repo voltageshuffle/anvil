@@ -273,7 +273,10 @@ impl Bindless {
         let slot = match s.free.pop() {
             Some(slot) => slot,
             None => {
-                assert!(s.next < s.cap);
+                // Out of slots is out of descriptors: the live views depend on the content loaded.
+                if s.next >= s.cap {
+                    anvil_platform::process::abort();
+                }
                 s.next += 1;
                 s.next - 1
             }

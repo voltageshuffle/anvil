@@ -1,9 +1,9 @@
 use super::futex;
-use core::sync::atomic::{
+use crate::sync::atomic::{
     AtomicU32,
     Ordering::{Acquire, Relaxed, Release},
 };
-use core::time::Duration;
+use crate::time::Duration;
 
 const PARKED: u32 = u32::MAX;
 const EMPTY: u32 = 0;

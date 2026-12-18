@@ -264,7 +264,7 @@ impl Xkb {
             return Logical::None;
         }
         // `n` is the full length; a longer string was cut to the 15 bytes before the NUL.
-        let text = core::str::from_utf8(&buf[..(n as usize).min(15)]).unwrap_or("");
+        let text = anvil_platform::utf8::str(&buf[..(n as usize).min(15)]).unwrap_or("");
         // Control characters (Ctrl+letter, Return as "\r", ...) are not text.
         if text.chars().all(|c| !c.is_control()) && !text.is_empty() {
             Logical::Text(TextBuf::new(text))

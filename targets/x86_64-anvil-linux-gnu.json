@@ -1,0 +1,51 @@
+{
+  "arch": "x86_64",
+  "cpu": "x86-64-v3",
+  "crt-static-respected": true,
+  "data-layout": "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128",
+  "default-uwtable": false,
+  "dynamic-linking": true,
+  "eh-frame-header": false,
+  "env": "gnu",
+  "has-rpath": true,
+  "has-thread-local": true,
+  "linker-flavor": "gnu-cc",
+  "llvm-target": "x86_64-unknown-linux-gnu",
+  "max-atomic-width": 64,
+  "merge-functions": "aliases",
+  "os": "linux",
+  "panic-strategy": "abort",
+  "plt-by-default": false,
+  "position-independent-executables": false,
+  "pre-link-args": {
+    "gnu-cc": [
+      "-m64",
+      "-nostartfiles",
+      "-fuse-ld=mold",
+      "-no-pie",
+      "-Wl,-z,pack-relative-relocs",
+      "-Wl,--icf=all",
+      "-Wl,--build-id=none",
+      "-Wl,--hash-style=gnu",
+      "-Wl,--no-eh-frame-hdr"
+    ]
+  },
+  "relocation-model": "static",
+  "relro-level": "off",
+  "stack-probes": {
+    "kind": "none"
+  },
+  "static-position-independent-executables": false,
+  "supported-split-debuginfo": [
+    "packed",
+    "unpacked",
+    "off"
+  ],
+  "supports-fentry": true,
+  "supports-xray": true,
+  "target-family": [
+    "unix"
+  ],
+  "target-pointer-width": 64,
+  "trap-unreachable": false
+}

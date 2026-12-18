@@ -1,10 +1,10 @@
 use super::futex;
-use core::cell::UnsafeCell;
-use core::ops::{Deref, DerefMut};
-use core::sync::atomic::{
+use crate::sync::atomic::{
     AtomicU32,
     Ordering::{Acquire, Relaxed, Release},
 };
+use core::cell::UnsafeCell;
+use core::ops::{Deref, DerefMut};
 
 const UNLOCKED: u32 = 0;
 const LOCKED: u32 = 1;

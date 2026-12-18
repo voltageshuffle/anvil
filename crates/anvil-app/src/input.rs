@@ -255,7 +255,6 @@ anvil_ecs::resources!(AccumulatedMouseScroll);
 
 /// The system that folds the frame's input messages into the sets, in `PreUpdate`: what reads the sets
 /// orders `.after(InputSystems)`.
-#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct InputSystems;
 anvil_ecs::system_sets!(InputSystems);
 

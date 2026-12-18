@@ -50,14 +50,14 @@
 //! The hasher, `Eq` and `Drop` of the items must not panic while the table is rebuilt, cloned or cleared (no
 //! unwinding in any profile; a test that unwinds there leaks or double-drops).
 
-use crate::heap::{alloc, dealloc};
-use core::alloc::Layout;
-use core::arch::x86_64::{
+use crate::arch::{
     __m128i, __m256i, _mm_cmpeq_epi8, _mm_cmpgt_epi8, _mm_loadu_si128, _mm_movemask_epi8,
     _mm_set1_epi8, _mm256_blendv_epi8, _mm256_castsi128_si256, _mm256_castsi256_si128,
     _mm256_cmpeq_epi8, _mm256_cmpgt_epi8, _mm256_cvtsi256_si32, _mm256_load_si256,
     _mm256_movemask_epi8, _mm256_set1_epi8, _mm256_store_si256,
 };
+use crate::heap::{alloc, dealloc};
+use core::alloc::Layout;
 use core::clone::TrivialClone;
 use core::marker::PhantomData;
 use core::mem::{align_of, needs_drop, size_of};
@@ -153,15 +153,13 @@ impl<const W: usize> Group<W> {
 
     #[inline(always)]
     fn narrow(self) -> __m128i {
-        // SAFETY: a register cast.
-        unsafe { _mm256_castsi256_si128(self.0) }
+        _mm256_castsi256_si128(self.0)
     }
 
     /// Bit `i` set when byte `i` equals the probe pattern (lowest lane of the pattern for windows).
     #[inline(always)]
     fn match_pattern(self, pattern: __m256i) -> u32 {
-        // SAFETY: x86-64-v3 baseline (AVX2).
-        unsafe {
+        {
             if W == GROUP {
                 _mm256_movemask_epi8(_mm256_cmpeq_epi8(self.0, pattern)) as u32
             } else {
@@ -174,8 +172,7 @@ impl<const W: usize> Group<W> {
     /// Bit `i` set when byte `i` is `EMPTY`.
     #[inline(always)]
     fn match_empty(self) -> u32 {
-        // SAFETY: x86-64-v3 baseline (AVX2).
-        unsafe {
+        {
             if W == GROUP {
                 _mm256_movemask_epi8(_mm256_cmpeq_epi8(self.0, _mm256_set1_epi8(EMPTY as i8)))
                     as u32
@@ -188,8 +185,7 @@ impl<const W: usize> Group<W> {
     /// Bit `i` set when slot `i` is `EMPTY` or `DELETED`.
     #[inline(always)]
     fn match_free(self) -> u32 {
-        // SAFETY: x86-64-v3 baseline (AVX2).
-        unsafe {
+        {
             if W == GROUP {
                 _mm256_movemask_epi8(_mm256_cmpgt_epi8(_mm256_set1_epi8(MIN_TAG), self.0)) as u32
             } else {
@@ -202,8 +198,7 @@ impl<const W: usize> Group<W> {
 /// Bit `i` set when slot `i` is full.
 #[inline(always)]
 fn match_full(g: __m256i) -> u32 {
-    // SAFETY: x86-64-v3 baseline (AVX2).
-    unsafe { _mm256_movemask_epi8(_mm256_cmpgt_epi8(g, _mm256_set1_epi8(DELETED as i8))) as u32 }
+    _mm256_movemask_epi8(_mm256_cmpgt_epi8(g, _mm256_set1_epi8(DELETED as i8))) as u32
 }
 
 /// Bit `i` set when slot `i` of the iteration span at `p` (aligned, [`ITER_SPAN`] readable bytes) is full.
@@ -239,7 +234,7 @@ unsafe fn fill_empty(ctrl: *mut u8, len: usize, small: usize) {
 #[cold]
 #[inline(never)]
 pub(super) fn capacity_overflow() -> ! {
-    panic!()
+    crate::heap::oom()
 }
 
 /// Items a table of `mask + 1` buckets holds before it grows: 7/8 of the buckets, one free below 8 (0 for the
@@ -335,8 +330,8 @@ impl<T, const W: usize> RawTable<T, W> {
     }
 
     /// The allocation layout of a table: the slots, the control bytes and the bytes to align them (16 when the
-    /// slots end 16-aligned, else up to 31). 16-byte alignment keeps tables of ordinary items on `malloc`'s fast
-    /// path; the control bytes are aligned by hand.
+    /// slots end 16-aligned, else up to 31). 16-byte alignment keeps tables of ordinary items in the heap's
+    /// size classes (`align > 16` rounds the size up to a power of two); the control bytes are aligned by hand.
     fn table_layout(buckets: usize) -> Layout {
         let slots = buckets.wrapping_mul(size_of::<T>());
         let slack = if slots.is_multiple_of(16) {

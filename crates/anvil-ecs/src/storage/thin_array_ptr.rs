@@ -44,8 +44,7 @@ impl<T> ThinArrayPtr<T> {
     pub fn alloc(&mut self, capacity: NonZeroUsize) {
         self.set_capacity(capacity.get());
         if size_of::<T>() != 0 {
-            let new_layout = Layout::array::<T>(capacity.get())
-                .expect("layout should be valid (arithmetic overflow)");
+            let new_layout = Layout::array::<T>(capacity.get()).unwrap();
             // SAFETY: layout has non-zero size, `capacity` > 0, `size` > 0 (`size_of::<T>() != 0`)
             // SAFETY: the heap never returns null.
             self.data = unsafe { NonNull::new_unchecked(alloc(new_layout)) }.cast();
@@ -61,8 +60,7 @@ impl<T> ThinArrayPtr<T> {
         assert!(self.capacity == current_capacity.get());
         self.set_capacity(new_capacity.get());
         if size_of::<T>() != 0 {
-            let new_layout =
-                Layout::array::<T>(new_capacity.get()).expect("overflow while allocating memory");
+            let new_layout = Layout::array::<T>(new_capacity.get()).unwrap();
             // SAFETY: ptr was be allocated via this allocator.
             self.data = unsafe {
                 NonNull::new_unchecked(realloc(
@@ -151,7 +149,7 @@ impl<T> ThinArrayPtr<T> {
         // SAFETY: The pointer is properly aligned; It is dereferenceable (all in the same allocation).
         unsafe {
             ptr.as_mut()
-                // SAFETY: We can use `unwarp_unchecked` because the pointer isn't null)
+                // SAFETY: We can use `unwrap_unchecked` because the pointer isn't null.
                 .unwrap_unchecked()
         }
     }
@@ -214,7 +212,7 @@ impl<T> ThinArrayPtr<T> {
         (current_len != 0).then_some(self.data.as_ptr().add(current_len - 1))
     }
 
-    /// Clears the array, removing (and dropping) Note that this method has no effect on the allocated capacity of the vector.
+    /// Drops every element; the allocated capacity is kept.
     /// # Safety
     /// - `current_len` is indeed the length of the array
     /// -   The caller should update their saved length value
@@ -237,7 +235,7 @@ impl<T> ThinArrayPtr<T> {
         assert!(self.capacity == current_capacity);
         if current_capacity != 0 {
             self.clear_elements(current_len);
-            let layout = Layout::array::<T>(current_capacity).expect("layout should be valid");
+            let layout = Layout::array::<T>(current_capacity).unwrap();
             anvil_platform::heap::dealloc(self.data.as_ptr().cast(), layout);
         }
         self.set_capacity(0);

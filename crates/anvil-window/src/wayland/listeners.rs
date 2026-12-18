@@ -7,10 +7,10 @@ use super::protocols::{self, iface};
 use super::{Inner, NULL, Output, fixed};
 use crate::{Button, Event};
 use anvil_platform::os::linux;
+use anvil_platform::time::Duration;
 use anvil_platform::time::Instant;
 use core::ffi::{CStr, c_char, c_int, c_void};
 use core::ptr::null_mut;
-use core::time::Duration;
 
 /// # Safety
 /// `data` is the `Inner` the listener was registered with, and no other reference to it is live (dispatch runs

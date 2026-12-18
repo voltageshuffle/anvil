@@ -1,6 +1,7 @@
 //! Query archetype caching and required-component constructors (unsafe fn-pointer erasure).
 
 use crate::prelude::*;
+use anvil_platform::slice::SliceSort as _;
 use anvil_platform::vec::Vec;
 
 struct A(u32);
@@ -51,7 +52,7 @@ fn query_sees_archetypes_created_after_the_state() {
     world.spawn((A(4), B, C));
     world.spawn(B);
     let mut sum: Vec<u32> = q.iter(&world).map(|a| a.0).collect();
-    sum.sort_unstable();
+    sum.unstable_sort();
     assert!(sum == [1, 2, 3, 4]);
     let mut with_b = world.query_filtered::<&A, With<B>>();
     assert!(with_b.iter(&world).count() == 2);

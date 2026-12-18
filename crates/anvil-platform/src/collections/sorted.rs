@@ -4,6 +4,7 @@
 //! engine and game hold (tens of entries at run time; a few thousand in the generators). For large sets built in
 //! bulk, collect (`FromIterator` sorts once, the last duplicate wins) instead of inserting one by one.
 
+use crate::slice::SliceSort as _;
 use crate::vec::{IntoIter as VecIntoIter, Vec};
 use core::borrow::Borrow;
 use core::cmp::Ordering;
@@ -104,7 +105,7 @@ impl<K: Ord, V> SortedMap<K, V> {
     where
         K: Borrow<Q>,
     {
-        self.keys.binary_search_by(|k| k.borrow().cmp(q))
+        self.keys.search_by(|k| k.borrow().cmp(q))
     }
 
     #[inline]
@@ -253,7 +254,7 @@ where
     type Output = V;
     #[inline]
     fn index(&self, q: &Q) -> &V {
-        self.get(q).expect("SortedMap: no such key")
+        self.get(q).unwrap()
     }
 }
 
@@ -376,12 +377,12 @@ impl<K: Ord> SortedSet<K> {
     where
         K: Borrow<Q>,
     {
-        self.keys.binary_search_by(|k| k.borrow().cmp(q)).is_ok()
+        self.keys.search_by(|k| k.borrow().cmp(q)).is_ok()
     }
 
     /// Adds `k`; false if present.
     pub fn insert(&mut self, k: K) -> bool {
-        match self.keys.binary_search(&k) {
+        match self.keys.search(&k) {
             Ok(_) => false,
             Err(i) => {
                 self.keys.insert(i, k);
@@ -394,7 +395,7 @@ impl<K: Ord> SortedSet<K> {
     where
         K: Borrow<Q>,
     {
-        match self.keys.binary_search_by(|k| k.borrow().cmp(q)) {
+        match self.keys.search_by(|k| k.borrow().cmp(q)) {
             Ok(i) => {
                 self.keys.remove(i);
                 true
@@ -444,7 +445,7 @@ impl<'a, K: Ord + Copy + 'a> Extend<&'a K> for SortedSet<K> {
 impl<K: Ord> FromIterator<K> for SortedSet<K> {
     fn from_iter<I: IntoIterator<Item = K>>(it: I) -> Self {
         let mut keys: Vec<K> = it.into_iter().collect();
-        keys.sort_unstable();
+        keys.unstable_sort();
         keys.dedup();
         Self { keys }
     }

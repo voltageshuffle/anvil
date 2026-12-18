@@ -28,14 +28,14 @@
 #![cfg_attr(test, test_runner(anvil_platform::test::runner))]
 
 use anvil_platform::string::String;
+#[cfg(any(windows, feature = "wayland", feature = "x11"))]
+use anvil_platform::time::Duration;
 use anvil_platform::vec::Vec;
 use core::ffi::CStr;
 #[cfg(any(windows, feature = "wayland", feature = "x11"))]
 use core::ffi::c_void;
 #[cfg(any(windows, feature = "wayland", feature = "x11"))]
 use core::ptr::NonNull;
-#[cfg(any(windows, feature = "wayland", feature = "x11"))]
-use core::time::Duration;
 
 #[cfg(all(unix, feature = "wayland"))]
 mod wayland;
@@ -138,7 +138,7 @@ impl TextBuf {
 
     pub fn as_str(&self) -> &str {
         // SAFETY: only `new` writes the bytes, from a `&str` cut on a char boundary.
-        unsafe { core::str::from_utf8_unchecked(self.bytes.get_unchecked(..self.len as usize)) }
+        unsafe { anvil_platform::utf8::unchecked(self.bytes.get_unchecked(..self.len as usize)) }
     }
 
     pub fn is_empty(&self) -> bool {

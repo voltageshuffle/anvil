@@ -8,7 +8,6 @@ use anvil_platform::sync::PerThread;
 
 use super::{GlobalTransform, StaticTransform, Transform};
 
-#[derive(Clone, Eq, Hash, PartialEq)]
 pub enum TransformSystems {
     Propagate,
 }
@@ -65,8 +64,8 @@ fn propagate(
     let shared = &*found;
     scan.par_iter()
         .batching_strategy(BatchingStrategy::new().min_batch_size(8192))
-        // SAFETY: the accumulator is created inside a task and used only by that task's synchronous fold, never
-        // across an await or return; no callback reenters the slot; merging below happens after the scope joins.
+        // SAFETY: the accumulator is created inside a task and used only by that task's fold, which never
+        // reenters the slot; merging below happens after the scope joins.
         .for_each_init(
             || unsafe { shared.get_or_init_ptr(Vec::new) },
             |local, entity| unsafe { (**local).push(entity) },

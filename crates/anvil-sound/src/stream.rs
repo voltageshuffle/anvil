@@ -6,7 +6,7 @@
 //! consumer gone, the clock of a live voice, the start-up handshake of a decode job) sit beside its ring, so the
 //! ends share nothing by pointer.
 use crate::ring::{Ring, Rx, Tx};
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use anvil_platform::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 /// Streams alive at once.
 pub(crate) const STREAMS: usize = 32;
@@ -33,7 +33,7 @@ struct Slot {
     ends: AtomicU32,
     /// A decode job's start-up result, published by the job.
     #[cfg(feature = "vorbis")]
-    prefill: core::sync::atomic::AtomicU8,
+    prefill: anvil_platform::sync::atomic::AtomicU8,
     /// Wakes the thread waiting for `prefill`.
     #[cfg(feature = "vorbis")]
     wake: anvil_platform::sync::Parker,

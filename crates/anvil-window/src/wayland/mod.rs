@@ -25,11 +25,11 @@ use anvil_platform::boxed::Box;
 use anvil_platform::dylib::Library;
 use anvil_platform::os::linux;
 use anvil_platform::string::CString;
+use anvil_platform::time::Duration;
 use anvil_platform::time::Instant;
 use anvil_platform::vec::Vec;
 use core::ffi::{c_int, c_void};
 use core::ptr::{NonNull, null, null_mut};
-use core::time::Duration;
 use ffi::{Core, Fns, Proxy, create, send};
 use protocols::iface;
 

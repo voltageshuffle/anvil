@@ -3,6 +3,7 @@
 
 use super::Error;
 use super::bits::Bits;
+use anvil_platform::slice::{SliceExt as _, SliceSort as _};
 use anvil_platform::vec;
 use anvil_platform::vec::Vec;
 
@@ -24,6 +25,7 @@ pub(super) fn ilog(x: u32) -> u32 {
 }
 
 /// A codeword longer than [`FAST_BITS`]: its code left-aligned in 32 bits (first bit read = top bit).
+#[derive(Clone, Copy)]
 pub(super) struct Long {
     code: u32,
     len: u8,
@@ -82,7 +84,8 @@ impl Codebook {
         unsafe { self.vq.get_unchecked(at..at + d) }
     }
 
-    fn read(br: &mut Bits) -> Result<Codebook, Error> {
+    /// `scratch`: the radix buffer, shared by the header's codebooks.
+    fn read(br: &mut Bits, scratch: &mut Vec<Long>) -> Result<Codebook, Error> {
         if br.read(24) != 0x56_43_42 {
             return Err(Error::Header);
         }
@@ -144,7 +147,8 @@ impl Codebook {
                 });
             }
         }
-        long.sort_unstable_by_key(|c| c.code);
+        // Unique u32 codes, up to thousands per book.
+        long.radix_sort_by_key(scratch, |c| c.code);
 
         let vq = match br.read(4) {
             0 => Vec::new(),
@@ -374,7 +378,7 @@ impl Floor1 {
             *o = i as u8;
         }
         let xs = f.xs;
-        f.order[..n].sort_unstable_by_key(|&i| xs[i as usize]);
+        f.order[..n].unstable_sort_by_key(|&i| xs[i as usize]);
         for i in 2..n {
             let (mut lo, mut hi) = (0usize, 1usize);
             for j in 0..i {
@@ -501,8 +505,9 @@ impl Setup {
         }
         let nbooks = br.read(8) as usize + 1;
         let mut books = Vec::with_capacity(nbooks);
+        let mut scratch = Vec::new();
         for _ in 0..nbooks {
-            books.push(Codebook::read(&mut br)?);
+            books.push(Codebook::read(&mut br, &mut scratch)?);
         }
         for _ in 0..br.read(6) + 1 {
             if br.read(16) != 0 {

@@ -7,11 +7,11 @@
 use crate::decode::Decoder;
 use crate::stream::{self, Consumer, PREFILL_FAILED, PREFILL_READY, Producer};
 use anvil_platform::boxed::Box;
+use anvil_platform::sync::atomic::{AtomicBool, Ordering};
 use anvil_platform::sync::{Mutex, Parker};
 use anvil_platform::thread::{self, JoinHandle};
+use anvil_platform::time::Duration;
 use anvil_platform::vec::Vec;
-use core::sync::atomic::{AtomicBool, Ordering};
-use core::time::Duration;
 
 /// Frames of one voice's ring.
 const RING_FRAMES: usize = stream::FRAMES;

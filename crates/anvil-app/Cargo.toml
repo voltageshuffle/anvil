@@ -1,9 +1,7 @@
-lints.workspace = true
-
 [package]
 name = "anvil-app"
 version.workspace = true
-edition = "2024"
+edition.workspace = true
 description = "The engine's app basics over the engine's ECS and app crates: message helpers, clock, states, input messages, window handles and the window shell"
 license = "MIT"
 
@@ -18,10 +16,14 @@ wayland = ["anvil-window/wayland"]
 x11 = ["anvil-window/x11"]
 
 [dependencies]
-anvil-appcore = { path = "../anvil-appcore" }
-anvil-ecs = { path = "../anvil-ecs" }
-anvil-base = { path = "../anvil-base" }
-anvil-utils = { path = "../anvil-utils" }
-anvil-platform = { path = "../anvil-platform" }
-anvil-scene = { path = "../anvil-scene" }
-anvil-window = { path = "../anvil-window" }
+core = { workspace = true }
+compiler_builtins = { workspace = true }
+anvil-appcore = { workspace = true }
+anvil-ecs = { workspace = true }
+anvil-platform = { workspace = true }
+anvil-scene = { workspace = true }
+anvil-utils = { workspace = true }
+anvil-window = { workspace = true }
+
+[lints]
+workspace = true

@@ -4079,6 +4079,8 @@ pub type PFN_vkBindBufferMemory =
     unsafe extern "system" fn(Device, Buffer, DeviceMemory, DeviceSize) -> VkResult;
 pub type PFN_vkBindImageMemory =
     unsafe extern "system" fn(Device, Image, DeviceMemory, DeviceSize) -> VkResult;
+pub type PFN_vkCmdBeginDebugUtilsLabelEXT =
+    unsafe extern "system" fn(CommandBuffer, *const DebugUtilsLabelEXT);
 pub type PFN_vkCmdBeginRendering = unsafe extern "system" fn(CommandBuffer, *const RenderingInfo);
 pub type PFN_vkCmdBindDescriptorSets = unsafe extern "system" fn(
     CommandBuffer,
@@ -4123,6 +4125,7 @@ pub type PFN_vkCmdDraw = unsafe extern "system" fn(CommandBuffer, u32, u32, u32,
 pub type PFN_vkCmdDrawIndexed = unsafe extern "system" fn(CommandBuffer, u32, u32, u32, i32, u32);
 pub type PFN_vkCmdDrawIndexedIndirect =
     unsafe extern "system" fn(CommandBuffer, Buffer, DeviceSize, u32, u32);
+pub type PFN_vkCmdEndDebugUtilsLabelEXT = unsafe extern "system" fn(CommandBuffer);
 pub type PFN_vkCmdEndRendering = unsafe extern "system" fn(CommandBuffer);
 pub type PFN_vkCmdExecuteCommands =
     unsafe extern "system" fn(CommandBuffer, u32, *const CommandBuffer);
@@ -4654,6 +4657,7 @@ pub struct DeviceFns {
     pub begin_command_buffer: PFN_vkBeginCommandBuffer,
     pub bind_buffer_memory: PFN_vkBindBufferMemory,
     pub bind_image_memory: PFN_vkBindImageMemory,
+    pub cmd_begin_debug_utils_label_ext: Option<PFN_vkCmdBeginDebugUtilsLabelEXT>,
     pub cmd_begin_rendering: PFN_vkCmdBeginRendering,
     pub cmd_bind_descriptor_sets: PFN_vkCmdBindDescriptorSets,
     pub cmd_bind_index_buffer: PFN_vkCmdBindIndexBuffer,
@@ -4669,6 +4673,7 @@ pub struct DeviceFns {
     pub cmd_draw: PFN_vkCmdDraw,
     pub cmd_draw_indexed: PFN_vkCmdDrawIndexed,
     pub cmd_draw_indexed_indirect: PFN_vkCmdDrawIndexedIndirect,
+    pub cmd_end_debug_utils_label_ext: Option<PFN_vkCmdEndDebugUtilsLabelEXT>,
     pub cmd_end_rendering: PFN_vkCmdEndRendering,
     pub cmd_execute_commands: PFN_vkCmdExecuteCommands,
     pub cmd_fill_buffer: PFN_vkCmdFillBuffer,
@@ -4786,6 +4791,13 @@ impl DeviceFns {
                 },
                 None => return Err(c"vkBindImageMemory"),
             },
+            cmd_begin_debug_utils_label_ext:
+                get(c"vkCmdBeginDebugUtilsLabelEXT").map(|f| unsafe {
+                    core::mem::transmute::<
+                        unsafe extern "system" fn(),
+                        PFN_vkCmdBeginDebugUtilsLabelEXT,
+                    >(f)
+                }),
             cmd_begin_rendering: match get(c"vkCmdBeginRendering") {
                 Some(f) => unsafe {
                     core::mem::transmute::<unsafe extern "system" fn(), PFN_vkCmdBeginRendering>(f)
@@ -4889,6 +4901,11 @@ impl DeviceFns {
                 },
                 None => return Err(c"vkCmdDrawIndexedIndirect"),
             },
+            cmd_end_debug_utils_label_ext: get(c"vkCmdEndDebugUtilsLabelEXT").map(|f| unsafe {
+                core::mem::transmute::<unsafe extern "system" fn(), PFN_vkCmdEndDebugUtilsLabelEXT>(
+                    f,
+                )
+            }),
             cmd_end_rendering: match get(c"vkCmdEndRendering") {
                 Some(f) => unsafe {
                     core::mem::transmute::<unsafe extern "system" fn(), PFN_vkCmdEndRendering>(f)

@@ -1,7 +1,7 @@
 use super::*;
+use anvil_platform::sync::atomic::AtomicU32;
+use anvil_platform::sync::atomic::Ordering;
 use anvil_platform::vec::Vec;
-use core::sync::atomic::AtomicU32;
-use core::sync::atomic::Ordering;
 
 /// Counts its drops.
 struct Counted(u32, &'static AtomicU32);
@@ -40,7 +40,7 @@ fn indices_wrap_at_usize_max() {
             // Even rounds leave one value queued across the next fill, odd ones drain everything.
             let keep = usize::from(round % 2 == 0 && cap > 1);
             for _ in 0..cap - keep {
-                let v = rx.pop().expect("queued value");
+                let v = rx.pop().unwrap();
                 assert!(v.0 == popped);
                 popped += 1;
             }
@@ -80,6 +80,6 @@ fn threads_hand_values_over_in_order() {
             None => anvil_platform::thread::yield_now(),
         }
     }
-    producer.ok().expect("spawn").join();
+    producer.unwrap().join();
     assert!(rx.pop().is_none());
 }

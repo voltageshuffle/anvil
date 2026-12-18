@@ -25,7 +25,7 @@ impl BlobArray {
         capacity: usize,
     ) -> Self {
         if capacity == 0 {
-            let align = NonZeroUsize::new(item_layout.align()).expect("alignment must be > 0");
+            let align = NonZeroUsize::new(item_layout.align()).unwrap();
             debug_assert!(item_layout.pad_to_align() == item_layout);
 
             let data = NonNull::without_provenance(align);
@@ -142,7 +142,7 @@ impl BlobArray {
             self.clear(len);
             if !self.is_zst() {
                 let layout = self.item_layout.repeat_packed(cap);
-                let layout = layout.expect("array layout should be valid");
+                let layout = layout.unwrap();
                 anvil_platform::heap::dealloc(self.data.as_ptr().cast(), layout);
             }
             #[cfg(debug_assertions)]
@@ -154,14 +154,16 @@ impl BlobArray {
 
     /// Drops the last element in this [`BlobArray`].
     /// # Safety
+    /// - `last_element_index` must be the index of the last (initialized) element.
+    /// - The caller must update the saved length afterwards (decrement it by 1).
     pub unsafe fn drop_last_element(&mut self, last_element_index: usize) {
         #[cfg(debug_assertions)]
         debug_assert!(self.capacity > last_element_index);
         if let Some(drop) = self.drop {
             self.drop = None;
-            // SAFETY:
+            // SAFETY: the caller guarantees the element is initialized, and it is not used again.
             let item = self.get_unchecked_mut(last_element_index).promote();
-            // SAFETY:
+            // SAFETY: `drop` is valid for the item type (`new`'s contract).
             unsafe { drop(item) };
             self.drop = Some(drop);
         }
@@ -172,7 +174,7 @@ impl BlobArray {
         debug_assert!(self.capacity == 0);
         if !self.is_zst() {
             let new_layout = self.item_layout.repeat_packed(capacity.get());
-            let new_layout = new_layout.expect("array layout should be valid");
+            let new_layout = new_layout.unwrap();
             // SAFETY: layout has non-zero size because capacity > 0, and the blob isn't ZST (`self.is_zst` == false)
             // SAFETY: as above; the heap never returns null.
             self.data = unsafe { NonNull::new_unchecked(anvil_platform::heap::alloc(new_layout)) };
@@ -196,7 +198,7 @@ impl BlobArray {
         debug_assert!(self.capacity == current_capacity.get());
         if !self.is_zst() {
             let new_layout = self.item_layout.repeat_packed(new_capacity.get());
-            let new_layout = new_layout.expect("array layout should be valid");
+            let new_layout = new_layout.unwrap();
             let layout = self.item_layout.repeat_packed(current_capacity.get());
             // SAFETY: `ptr` came from this allocator with the layout of `current_capacity`; the new size is non-zero and cannot overflow once rounded (item size is a multiple of its align).
             let new_data = unsafe {

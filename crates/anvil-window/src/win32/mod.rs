@@ -15,11 +15,11 @@ use crate::{
     RawWindow, TextBuf,
 };
 use anvil_platform::boxed::Box;
+use anvil_platform::time::Duration;
 use anvil_platform::vec::Vec;
 use core::ffi::c_void;
 use core::mem::{size_of, zeroed};
 use core::ptr::{NonNull, null, null_mut};
-use core::time::Duration;
 use sys::*;
 
 /// Minimum client size, logical pixels.
@@ -145,7 +145,7 @@ unsafe fn take_chars(hwnd: HWND, message: u32) -> TextBuf {
         }
         len += c.encode_utf8(&mut bytes[len..]).len();
     }
-    TextBuf::new(core::str::from_utf8(&bytes[..len]).unwrap_or(""))
+    TextBuf::new(anvil_platform::utf8::str(&bytes[..len]).unwrap_or(""))
 }
 
 unsafe fn on_key(st: *mut State, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -597,9 +597,7 @@ unsafe fn apply_mode(st: *mut State, mode: Mode) {
 }
 
 fn ceil_ms(d: Duration) -> u32 {
-    d.as_nanos()
-        .div_ceil(1_000_000)
-        .min(u128::from(u32::MAX - 1)) as u32
+    d.as_millis_ceil().min(u64::from(u32::MAX - 1)) as u32
 }
 
 impl Window {

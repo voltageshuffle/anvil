@@ -13,12 +13,12 @@
 
 use super::{Fill, OUT_HZ, OutputDevice, Startup};
 use anvil_platform::string::String;
+use anvil_platform::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use anvil_platform::thread::{self, JoinHandle};
+use anvil_platform::time::Duration;
 use anvil_platform::vec::Vec;
 use core::ffi::c_void;
 use core::ptr::{self, NonNull};
-use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use core::time::Duration;
 
 type HRESULT = i32;
 type HANDLE = *mut c_void;

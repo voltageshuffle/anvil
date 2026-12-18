@@ -114,9 +114,7 @@ impl KeyEq for [u8] {
 /// overlapping words. Longer slices go to `memcmp`.
 #[inline(always)]
 fn bytes_eq(a: &[u8], b: &[u8]) -> bool {
-    use core::arch::x86_64::{
-        _mm256_loadu_si256, _mm256_or_si256, _mm256_testz_si256, _mm256_xor_si256,
-    };
+    use crate::arch::{_mm256_loadu_si256, _mm256_or_si256, _mm256_testz_si256, _mm256_xor_si256};
     let n = a.len();
     if n != b.len() {
         return false;
@@ -406,7 +404,7 @@ where
 
     #[inline]
     fn index(&self, key: &Q) -> &V {
-        self.get(key).expect("no entry found for key")
+        self.get(key).unwrap()
     }
 }
 

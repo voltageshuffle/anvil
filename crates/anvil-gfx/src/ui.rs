@@ -9,8 +9,7 @@
 //! ancestor, `UiTransform` (translation/scale/rotation) about the node's centre, `Display::None` and
 //! `Visibility::Hidden` hiding the subtree.
 //!
-//! Blending is gamma-space (see the crate doc): vertex colours are sRGB, textures sampled raw. The frame's final
-//! `ui_to_linear` ramp covers the UI too.
+//! Blending is gamma-space (see the crate doc): vertex colours are sRGB, textures sampled raw.
 //!
 //! Draw order: the tree in depth-first spawn order, roots sorted by (`GlobalZIndex`, local `ZIndex`, [`UiSeq`]).
 //! Spawn order is the explicit [`UiSeq`] counter, not the entity index (the entity free list is LIFO, so a rebuild
@@ -279,7 +278,6 @@ impl Plugin for UiPlugin {
 
 /// The UI layout set: consumers that project world positions into nodes run before it; consumers that
 /// toggle roots run before [`UiSystems::Prepare`] (the collection boundary).
-#[derive(Clone, PartialEq, Eq, Hash)]
 pub enum UiSystems {
     Layout,
     Prepare,
@@ -362,7 +360,7 @@ fn layout(
             seq.map_or(0, |s| s.0),
         ))
     }));
-    scratch.sort_unstable_by_key(|&(e, g, z, seq)| (g, z, seq, e.index().index()));
+    scratch.unstable_sort_by_key(|&(e, g, z, seq)| (g, z, seq, e.index().index()));
     let mut order = 0u32;
     // The roots stay at the bottom of the scratch; each tree's children stack above them.
     for i in 0..scratch.len() {
@@ -507,7 +505,8 @@ fn resolve(
             let (_, _, _, _, _, z, seq, _) = nodes.get(k).ok()?;
             Some((k, 0, z.map_or(0, |z| z.0), seq.map_or(0, |s| s.0)))
         }));
-        scratch[start..].sort_unstable_by_key(|&(k, g, z, seq)| (g, z, seq, k.index().index()));
+        // Children are kept in spawn order (ascending seq); few siblings carry a ZIndex.
+        scratch[start..].sort_presorted_by_key(|&(k, g, z, seq)| (g, z, seq, k.index().index()));
         let pass_xf = own.or(xf);
         let inner_min = rect.min + Vec2::new(pl, pt);
         let inner_size = (rect.size() - Vec2::new(pl + pr, pt + pb)).max(Vec2::ZERO);
@@ -588,42 +587,14 @@ pub mod pass {
     }
     anvil_ecs::resources!(ExtractedUi);
 
-    /// Sorts `keys` by their high 32 bits (the quad's draw order; the low half carries the quad index): an LSD
-    /// radix sort of 11-bit digits with as many passes as the largest order needs, a comparison sort when there
-    /// are few keys. `scratch` is the ping-pong buffer; the result is in `keys`.
+    /// Sorts `keys` by their high 32 bits (the quad's draw order; the low half carries the quad index, ascending
+    /// on entry, so the stable radix sort leaves equal orders in quad order). `scratch` is the radix buffer.
     fn sort_by_order(keys: &mut Vec<u64>, scratch: &mut Vec<u64>) {
-        const DIGIT: u32 = 11;
-        let n = keys.len();
-        if keys.is_sorted() {
+        if keys.is_ascending() {
             return;
         }
-        if n < 512 {
-            keys.sort_unstable();
-            return;
-        }
-        let bits = 32 - ((keys.iter().fold(0, |a, &k| a | k) >> 32) as u32).leading_zeros();
-        scratch.clear();
-        scratch.resize(n, 0);
-        let mut shift = 32;
-        while shift < 32 + bits {
-            let mut next = [0u32; 1 << DIGIT];
-            for &k in keys.iter() {
-                next[(k >> shift) as usize & ((1 << DIGIT) - 1)] += 1;
-            }
-            let mut sum = 0;
-            for c in &mut next {
-                let count = *c;
-                *c = sum;
-                sum += count;
-            }
-            for &k in keys.iter() {
-                let slot = &mut next[(k >> shift) as usize & ((1 << DIGIT) - 1)];
-                scratch[*slot as usize] = k;
-                *slot += 1;
-            }
-            core::mem::swap(keys, scratch);
-            shift += DIGIT;
-        }
+        // u32 draw orders, thousands of quads.
+        keys.radix_sort_by_key(scratch, |&k| (k >> 32) as u32);
     }
 
     /// The scissor rectangle `[x, y, width, height]` of `clip` in a `viewport`, `None` when it covers no pixel.

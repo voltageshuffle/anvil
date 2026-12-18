@@ -283,7 +283,7 @@ pub struct DrawIndexedIndirectCommand {
     pub first_instance: u32,
 }
 
-anvil_base::unsafe_pod!(DrawIndexedIndirectCommand);
+anvil_platform::unsafe_pod!(DrawIndexedIndirectCommand);
 
 impl DrawIndexedIndirectCommand {
     pub const STRIDE: u32 = core::mem::size_of::<Self>() as u32;

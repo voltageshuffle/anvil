@@ -1,7 +1,7 @@
 use anvil_platform::{vec, vec::Vec};
 use core::ops::{Deref, DerefMut};
 
-use crate::dense::Bits;
+use crate::bitset::BitSet;
 use crate::schedule::graph::{
     DiGraph, DiGraphToposortError,
     Direction::{Incoming, Outgoing},
@@ -159,7 +159,7 @@ impl<K: GraphNodeId, V: GraphNodeId> DagGroups<K, V> {
             values: Vec::new(),
             slot: Vec::new(),
         };
-        let mut seen = Bits::default();
+        let mut seen = BitSet::new();
 
         for &id in toposort.iter().rev() {
             let Ok(key) = id.try_into() else {

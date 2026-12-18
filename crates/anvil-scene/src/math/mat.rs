@@ -1,7 +1,7 @@
 //! Rotations and transforms: the unit quaternion [`Quat`], the 3×3 matrices [`Mat3`] / [`Mat3A`], the 4×4 [`Mat4`]
 //! and the affine [`Affine3A`], all column-major and over the SSE vectors of `vec.rs` (same invariant: x86-64-v3,
 //! AVX2 + FMA, no detection). `Quat`, `Mat4` and `Affine3A` are 16-byte aligned `f32` data in the shader layout
-//! (`Mat4`: four `Vec4` columns, 64 bytes; `anvil_base::pod::Pod`).
+//! (`Mat4`: four `Vec4` columns, 64 bytes; `anvil_platform::pod::Pod`).
 //!
 //! Precision: products and transforms are fused multiply-adds (one rounding per term). Rotation constructors use
 //! fast trigonometry: quaternion angles must have magnitude at most 16384 radians, matrix angles at most 8192.
@@ -9,7 +9,7 @@
 //! [`Affine3A::inverse`] are Cramer's rule in `f32`: a singular matrix gives infinities or NaNs, and the error grows
 //! with the condition number.
 
-use core::arch::x86_64::*;
+use anvil_platform::arch::*;
 use core::ops::{Mul, MulAssign};
 
 #[cfg_attr(test, allow(unused_imports))]
@@ -27,33 +27,28 @@ const fn m(lanes: [f32; 4]) -> __m128 {
 
 #[inline(always)]
 fn sx(v: __m128) -> __m128 {
-    // SAFETY: x86-64-v3 is the build baseline (module docs); the intrinsics take and return values.
-    unsafe { _mm_permute_ps::<0x00>(v) }
+    _mm_permute_ps::<0x00>(v)
 }
 
 #[inline(always)]
 fn sy(v: __m128) -> __m128 {
-    // SAFETY: x86-64-v3 is the build baseline (module docs); the intrinsics take and return values.
-    unsafe { _mm_permute_ps::<0x55>(v) }
+    _mm_permute_ps::<0x55>(v)
 }
 
 #[inline(always)]
 fn sz(v: __m128) -> __m128 {
-    // SAFETY: x86-64-v3 is the build baseline (module docs); the intrinsics take and return values.
-    unsafe { _mm_permute_ps::<0xAA>(v) }
+    _mm_permute_ps::<0xAA>(v)
 }
 
 #[inline(always)]
 fn sw(v: __m128) -> __m128 {
-    // SAFETY: x86-64-v3 is the build baseline (module docs); the intrinsics take and return values.
-    unsafe { _mm_permute_ps::<0xFF>(v) }
+    _mm_permute_ps::<0xFF>(v)
 }
 
 /// `c0 * x + c1 * y + c2 * z` with `x`, `y`, `z` already broadcast.
 #[inline(always)]
 fn comb3(c0: __m128, c1: __m128, c2: __m128, x: __m128, y: __m128, z: __m128) -> __m128 {
-    // SAFETY: x86-64-v3 is the build baseline (module docs); the intrinsics take and return values.
-    unsafe { _mm_fmadd_ps(c2, z, _mm_fmadd_ps(c1, y, _mm_mul_ps(c0, x))) }
+    _mm_fmadd_ps(c2, z, _mm_fmadd_ps(c1, y, _mm_mul_ps(c0, x)))
 }
 
 /// `c0 * x + c1 * y + c2 * z + add` with `x`, `y`, `z` already broadcast.
@@ -67,8 +62,7 @@ fn comb3_add(
     z: __m128,
     add: __m128,
 ) -> __m128 {
-    // SAFETY: x86-64-v3 is the build baseline (module docs); the intrinsics take and return values.
-    unsafe { _mm_fmadd_ps(c2, z, _mm_fmadd_ps(c1, y, _mm_fmadd_ps(c0, x, add))) }
+    _mm_fmadd_ps(c2, z, _mm_fmadd_ps(c1, y, _mm_fmadd_ps(c0, x, add)))
 }
 
 /// The first three lanes as a `Vec3`.
@@ -80,16 +74,14 @@ fn to_vec3(v: __m128) -> Vec3 {
 /// `(v.x, v.y, v.z, 0)`.
 #[inline(always)]
 fn load3(v: Vec3) -> __m128 {
-    // SAFETY: x86-64-v3 is the build baseline (module docs); the intrinsics take and return values.
-    unsafe { _mm_set_ps(0.0, v.z, v.y, v.x) }
+    _mm_set_ps(0.0, v.z, v.y, v.x)
 }
 
 /// The columns of the rotation matrix of the unit quaternion `q` (their fourth lanes are junk): one fused
 /// multiply-add pair each over permutations of `q`.
 #[inline(always)]
 fn rotation_cols(q: __m128) -> [__m128; 3] {
-    // SAFETY: x86-64-v3 is the build baseline (module docs); the intrinsics take and return values.
-    unsafe {
+    {
         let q2 = _mm_add_ps(q, q);
         let (x2, y2, z2) = (sx(q2), sy(q2), sz(q2));
         // With (x, y, z, w) = q and the doubled products: column 0 = e0 + y2·a + z2·b,
@@ -322,8 +314,7 @@ impl Quat {
     #[inline]
     pub fn inverse(self) -> Self {
         debug_assert!(self.is_normalized());
-        // SAFETY: x86-64-v3 is the build baseline (module docs).
-        Self(unsafe { _mm_xor_ps(self.0, m([-0.0, -0.0, -0.0, 0.0])) })
+        Self(_mm_xor_ps(self.0, m([-0.0, -0.0, -0.0, 0.0])))
     }
 
     /// Unit length by division by the length (exact to rounding). Zero, infinite and NaN quaternions give NaNs.
@@ -342,8 +333,7 @@ impl Quat {
     /// Whether every component is finite.
     #[inline]
     pub fn is_finite(self) -> bool {
-        // SAFETY: x86-64-v3 is the build baseline (module docs); the intrinsics take and return values.
-        unsafe {
+        {
             let abs = _mm_andnot_ps(_mm_set1_ps(-0.0), self.0);
             _mm_movemask_ps(_mm_cmple_ps(abs, _mm_set1_ps(f32::MAX))) == 15
         }
@@ -363,8 +353,7 @@ impl Quat {
     /// permutations of `r`.
     #[inline]
     pub fn mul_quat(self, r: Self) -> Self {
-        // SAFETY: x86-64-v3 is the build baseline (module docs); the intrinsics take and return values.
-        unsafe {
+        {
             let (a, b) = (self.0, r.0);
             // r.x = w1x2 + x1w2 + y1z2 − z1y2, r.y = w1y2 − x1z2 + y1w2 + z1x2,
             // r.z = w1z2 + x1y2 − y1x2 + z1w2, r.w = w1w2 − x1x2 − y1y2 − z1z2.
@@ -394,8 +383,7 @@ impl Default for Quat {
 impl PartialEq for Quat {
     #[inline]
     fn eq(&self, r: &Self) -> bool {
-        // SAFETY: x86-64-v3 is the build baseline (module docs); the intrinsics take and return values.
-        unsafe { _mm_movemask_ps(_mm_cmpeq_ps(self.0, r.0)) == 15 }
+        _mm_movemask_ps(_mm_cmpeq_ps(self.0, r.0)) == 15
     }
 }
 
@@ -590,8 +578,7 @@ impl Mat3A {
     /// The inverse as the transposed cross products over the determinant.
     #[inline]
     pub fn inverse(&self) -> Self {
-        // SAFETY: x86-64-v3 is the build baseline (module docs); the intrinsics take and return values.
-        unsafe {
+        {
             let t0 = self.y_axis.cross(self.z_axis);
             let t1 = self.z_axis.cross(self.x_axis);
             let t2 = self.x_axis.cross(self.y_axis);
@@ -645,8 +632,7 @@ impl Mul<Vec3> for Mat3A {
     type Output = Vec3;
     #[inline]
     fn mul(self, v: Vec3) -> Vec3 {
-        // SAFETY: x86-64-v3 is the build baseline (module docs); the intrinsics take and return values.
-        unsafe {
+        {
             to_vec3(comb3(
                 self.x_axis.into(),
                 self.y_axis.into(),
@@ -669,7 +655,7 @@ pub struct Mat4 {
     pub w_axis: Vec4,
 }
 
-anvil_base::unsafe_pod!(Mat4);
+anvil_platform::unsafe_pod!(Mat4);
 
 impl Mat4 {
     pub const ZERO: Self = Self::from_cols(Vec4::ZERO, Vec4::ZERO, Vec4::ZERO, Vec4::ZERO);
@@ -715,8 +701,7 @@ impl Mat4 {
     /// The rotation of the unit quaternion `q`.
     #[inline]
     pub fn from_quat(q: Quat) -> Self {
-        // SAFETY: x86-64-v3 is the build baseline (module docs); the intrinsics take and return values.
-        unsafe {
+        {
             let [c0, c1, c2] = rotation_cols(q.0);
             let zero = _mm_setzero_ps();
             Self::from_cols(
@@ -803,8 +788,7 @@ impl Mat4 {
     /// Whether every element is finite.
     #[inline]
     pub fn is_finite(&self) -> bool {
-        // SAFETY: x86-64-v3 is the build baseline (module docs).
-        unsafe {
+        {
             let ok = |c: Vec4| {
                 let abs = _mm_andnot_ps(_mm_set1_ps(-0.0), c.into());
                 _mm_cmple_ps(abs, _mm_set1_ps(f32::MAX))
@@ -819,8 +803,7 @@ impl Mat4 {
 
     #[inline]
     pub fn transpose(&self) -> Self {
-        // SAFETY: x86-64-v3 is the build baseline (module docs).
-        unsafe {
+        {
             let (c0, c1, c2, c3): (__m128, __m128, __m128, __m128) = (
                 self.x_axis.into(),
                 self.y_axis.into(),
@@ -843,8 +826,7 @@ impl Mat4 {
     /// `self * v`.
     #[inline]
     pub fn mul_vec4(&self, v: Vec4) -> Vec4 {
-        // SAFETY: x86-64-v3 is the build baseline (module docs).
-        unsafe {
+        {
             let v: __m128 = v.into();
             _mm_fmadd_ps(
                 self.w_axis.into(),
@@ -893,8 +875,7 @@ impl Mat4 {
     /// `self * (x, y, z, 1)` for the affine matrix `self` (the last row is not read).
     #[inline]
     pub fn transform_point3(&self, p: Vec3) -> Vec3 {
-        // SAFETY: x86-64-v3 is the build baseline (module docs); the intrinsics take and return values.
-        unsafe {
+        {
             to_vec3(comb3_add(
                 self.x_axis.into(),
                 self.y_axis.into(),
@@ -926,8 +907,7 @@ impl Mat4 {
     /// `self * (v, 0)`: the linear part of the affine matrix `self` only.
     #[inline]
     pub fn transform_vector3(&self, v: Vec3) -> Vec3 {
-        // SAFETY: x86-64-v3 is the build baseline (module docs).
-        unsafe {
+        {
             to_vec3(comb3(
                 self.x_axis.into(),
                 self.y_axis.into(),
@@ -942,8 +922,7 @@ impl Mat4 {
     /// `self * (x, y, z, 1)` divided by the resulting `w` (a perspective projection's point).
     #[inline]
     pub fn project_point3(&self, p: Vec3) -> Vec3 {
-        // SAFETY: x86-64-v3 is the build baseline (module docs); the intrinsics take and return values.
-        unsafe {
+        {
             let r = comb3_add(
                 self.x_axis.into(),
                 self.y_axis.into(),
@@ -971,8 +950,7 @@ impl Mat4 {
     /// The inverse by Cramer's rule over the 2×2 sub-determinants (GLM's scheme, four columns per step).
     #[inline]
     pub fn inverse(&self) -> Self {
-        // SAFETY: x86-64-v3 is the build baseline (module docs); the intrinsics take and return values.
-        unsafe {
+        {
             let (c0, c1, c2, c3): (__m128, __m128, __m128, __m128) = (
                 self.x_axis.into(),
                 self.y_axis.into(),
@@ -1116,8 +1094,7 @@ impl Mul<Affine3A> for Mat4 {
 impl From<Affine3A> for Mat4 {
     #[inline]
     fn from(a: Affine3A) -> Self {
-        // SAFETY: x86-64-v3 is the build baseline (module docs); the intrinsics take and return values.
-        unsafe {
+        {
             let zero = _mm_setzero_ps();
             Self::from_cols(
                 _mm_blend_ps::<8>(a.matrix3.x_axis.into(), zero).into(),
@@ -1208,8 +1185,7 @@ impl Affine3A {
     /// `scale`, then `rotation` (a unit quaternion), then `translation`.
     #[inline]
     pub fn from_scale_rotation_translation(scale: Vec3, rotation: Quat, translation: Vec3) -> Self {
-        // SAFETY: x86-64-v3 is the build baseline (module docs); the intrinsics take and return values.
-        unsafe {
+        {
             let [c0, c1, c2] = rotation_cols(rotation.0);
             Self {
                 matrix3: Mat3A::from_cols(
@@ -1225,8 +1201,7 @@ impl Affine3A {
     /// `self * (p, 1)`.
     #[inline]
     pub fn transform_point3(&self, p: Vec3) -> Vec3 {
-        // SAFETY: x86-64-v3 is the build baseline (module docs); the intrinsics take and return values.
-        unsafe {
+        {
             to_vec3(comb3_add(
                 self.matrix3.x_axis.into(),
                 self.matrix3.y_axis.into(),

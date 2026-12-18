@@ -1,6 +1,6 @@
 use core::{any::TypeId, iter};
 
-use anvil_base::all_tuples_enumerated;
+use anvil_platform::all_tuples_enumerated;
 use anvil_ptr::{MovingPtr, OwningPtr};
 use core::mem::MaybeUninit;
 

@@ -38,7 +38,7 @@ impl<'w, 's, D: QueryData, F: QueryFilter> QueryIter<'w, 's, D, F> {
         }
     }
 
-    /// Executes the equivalent of [`Iterator::fold`] over a contiguous segment
+    /// Executes the equivalent of [`Iterator::fold`] over a contiguous segment of the current storage.
     ///  # Safety
     ///  - `range` must be in `[0, storage::entity_count)` or None.
     #[inline]
@@ -85,7 +85,7 @@ impl<'w, 's, D: QueryData, F: QueryFilter> QueryIter<'w, 's, D, F> {
         accum
     }
 
-    /// Executes the equivalent of [`Iterator::fold`] over a contiguous segment
+    /// Executes the equivalent of [`Iterator::fold`] over a contiguous segment of a table.
     /// # Safety
     ///  - all `rows` must be in `[0, table.entity_count)`.
     ///  - `table` must match D and F
@@ -149,7 +149,7 @@ impl<'w, 's, D: QueryData, F: QueryFilter> QueryIter<'w, 's, D, F> {
         accum
     }
 
-    /// Executes the equivalent of [`Iterator::fold`] over a contiguous segment
+    /// Executes the equivalent of [`Iterator::fold`] over a contiguous segment of an archetype.
     /// # Safety
     ///  - all `indices` must be in `[0, archetype.len())`.
     ///  - `archetype` must match D and F
@@ -219,7 +219,8 @@ impl<'w, 's, D: QueryData, F: QueryFilter> QueryIter<'w, 's, D, F> {
         accum
     }
 
-    /// Executes the equivalent of [`Iterator::fold`] over a contiguous segment
+    /// Executes the equivalent of [`Iterator::fold`] over a contiguous segment of an archetype that holds every
+    /// row of its table.
     /// # Safety
     ///  - all `indices` must be in `[0, archetype.len())`.
     ///  - `archetype` must match D and F

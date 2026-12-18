@@ -19,10 +19,10 @@ use crate::output::{self, OUT_HZ};
 use crate::ring::{Rx, Tx, channel};
 use crate::stream::{self, Consumer, Producer};
 use anvil_platform::boxed::Box;
+use anvil_platform::sync::atomic::{AtomicBool, Ordering};
 use anvil_platform::vec::Vec;
 use core::cell::UnsafeCell;
 use core::ffi::CStr;
-use core::sync::atomic::{AtomicBool, Ordering};
 
 mod ctl;
 mod simd;
@@ -200,7 +200,7 @@ impl Default for VoiceStarter {
     }
 }
 
-/// Frames mixed at a time (5.8 ms at 44.1 kHz); a voice's volume and pan changes ramp across one.
+/// Frames mixed at a time (5.3 ms at [`OUT_HZ`]); a voice's volume and pan changes ramp across one.
 pub const BLOCK: usize = 256;
 
 /// The mixer: every voice summed in blocks of [`BLOCK`] frames into one endless stereo span at the device's

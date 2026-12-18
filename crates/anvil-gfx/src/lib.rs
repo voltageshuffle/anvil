@@ -19,8 +19,8 @@
 //! - `Image` is CPU-authoritative and re-uploadable per frame (video frames, procedural images);
 //!   GPU-only targets (no CPU data) are created once.
 //!
-//! Features (none on by default) are documented in `Cargo.toml`: `ui`, `gputime`, the window surfaces `wayland` /
-//! `x11`, and the compile-time algorithm/layout switches `frames3`, `upload-rebar`, `sync-timeline`,
+//! Features (none on by default) are documented in `Cargo.toml`: `ui`, `gputime`, `labels`, the window surfaces
+//! `wayland` / `x11`, and the compile-time algorithm/layout switches `frames3`, `upload-rebar`, `sync-timeline`,
 //! `packed-vertex`, `skin-affine`.
 #![no_std]
 #![cfg_attr(
@@ -35,10 +35,10 @@
 pub mod prelude {
     pub use anvil_app::{EntityPut, InitDefault};
     pub use anvil_appcore::prelude::*;
-    pub use anvil_base::prelude::*;
     pub use anvil_ecs::prelude::*;
     pub use anvil_platform::log::{debug, error, info, warn};
     pub use anvil_platform::math::Float as _;
+    pub use anvil_platform::prelude::*;
     pub use anvil_scene::color::{Color, LinearRgba, Srgba};
     pub use anvil_scene::math::prelude::*;
     pub use anvil_scene::prelude::*;

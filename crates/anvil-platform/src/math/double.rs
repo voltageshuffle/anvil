@@ -23,7 +23,7 @@
     clippy::many_single_char_names
 )]
 
-use core::arch::x86_64::*;
+use crate::arch::*;
 
 use super::fast::{MAGIC_F64, fma_f64, max_f64, min_f64, sqrt_f64, trunc_f64};
 
@@ -233,64 +233,60 @@ const S1_LO: f64 = -9.25185853854297e-18;
 /// derivative.
 #[inline(always)]
 fn sincos_kernel<const LO: bool>(rh: f64, rl: f64) -> (__m128d, __m128d) {
-    unsafe {
-        let rhv = _mm_set1_pd(rh);
-        let z = _mm_mul_pd(rhv, rhv);
-        let zl = _mm_fmsub_pd(rhv, rhv, z);
-        let g = _mm_move_sd(_mm_set1_pd(1.0), rhv); // (rh, 1)
-        let uh = _mm_mul_pd(g, z);
-        let ul = _mm_fmadd_pd(g, zl, _mm_fmsub_pd(g, z, uh));
-        let kh = _mm_set_pd(-0.5, S1_HI);
-        let kl = _mm_set_pd(0.0, S1_LO);
-        let th = _mm_mul_pd(kh, uh);
-        let tl = _mm_fmadd_pd(kh, ul, _mm_fmadd_pd(kl, uh, _mm_fmsub_pd(kh, uh, th)));
-        let h = _mm_add_pd(g, th); // |g| >= |th|
-        let e = _mm_sub_pd(th, _mm_sub_pd(h, g));
-        let z2 = _mm_mul_pd(z, z);
-        let gz2 = _mm_mul_pd(g, z2);
-        let c = |i: usize| _mm_set_pd(COS_P[i], SIN_P[i]);
-        // `q = c0 + c1 z + z^2 (c2 + c3 z + z^2 (c4 + c5 z))`: the two leading terms are summed last, so only
-        // they and the final fma round at the size of `q`
-        let a = _mm_fmadd_pd(z, c(1), c(0));
-        let b = _mm_fmadd_pd(z, c(3), c(2));
-        let cc = _mm_fmadd_pd(z, c(5), c(4));
-        let q = _mm_fmadd_pd(z2, _mm_fmadd_pd(z2, cc, b), a);
-        let x = if LO {
-            // rl * d(value)/dr: cos r (lane 0) or -sin r (lane 1), each to 4 terms
-            let m0 = _mm_set_pd(-rh, 1.0);
-            let m = _mm_mul_pd(
-                m0,
+    let rhv = _mm_set1_pd(rh);
+    let z = _mm_mul_pd(rhv, rhv);
+    let zl = _mm_fmsub_pd(rhv, rhv, z);
+    let g = _mm_move_sd(_mm_set1_pd(1.0), rhv); // (rh, 1)
+    let uh = _mm_mul_pd(g, z);
+    let ul = _mm_fmadd_pd(g, zl, _mm_fmsub_pd(g, z, uh));
+    let kh = _mm_set_pd(-0.5, S1_HI);
+    let kl = _mm_set_pd(0.0, S1_LO);
+    let th = _mm_mul_pd(kh, uh);
+    let tl = _mm_fmadd_pd(kh, ul, _mm_fmadd_pd(kl, uh, _mm_fmsub_pd(kh, uh, th)));
+    let h = _mm_add_pd(g, th); // |g| >= |th|
+    let e = _mm_sub_pd(th, _mm_sub_pd(h, g));
+    let z2 = _mm_mul_pd(z, z);
+    let gz2 = _mm_mul_pd(g, z2);
+    let c = |i: usize| _mm_set_pd(COS_P[i], SIN_P[i]);
+    // `q = c0 + c1 z + z^2 (c2 + c3 z + z^2 (c4 + c5 z))`: the two leading terms are summed last, so only
+    // they and the final fma round at the size of `q`
+    let a = _mm_fmadd_pd(z, c(1), c(0));
+    let b = _mm_fmadd_pd(z, c(3), c(2));
+    let cc = _mm_fmadd_pd(z, c(5), c(4));
+    let q = _mm_fmadd_pd(z2, _mm_fmadd_pd(z2, cc, b), a);
+    let x = if LO {
+        // rl * d(value)/dr: cos r (lane 0) or -sin r (lane 1), each to 4 terms
+        let m0 = _mm_set_pd(-rh, 1.0);
+        let m = _mm_mul_pd(
+            m0,
+            _mm_fmadd_pd(
+                z,
                 _mm_fmadd_pd(
                     z,
                     _mm_fmadd_pd(
                         z,
-                        _mm_fmadd_pd(
-                            z,
-                            _mm_set_pd(-1.0 / 5040.0, -1.0 / 720.0),
-                            _mm_set_pd(1.0 / 120.0, 1.0 / 24.0),
-                        ),
-                        _mm_set_pd(-1.0 / 6.0, -0.5),
+                        _mm_set_pd(-1.0 / 5040.0, -1.0 / 720.0),
+                        _mm_set_pd(1.0 / 120.0, 1.0 / 24.0),
                     ),
-                    _mm_set1_pd(1.0),
+                    _mm_set_pd(-1.0 / 6.0, -0.5),
                 ),
-            );
-            _mm_add_pd(_mm_add_pd(e, tl), _mm_mul_pd(_mm_set1_pd(rl), m))
-        } else {
-            _mm_add_pd(e, tl)
-        };
-        (h, _mm_fmadd_pd(gz2, q, x))
-    }
+                _mm_set1_pd(1.0),
+            ),
+        );
+        _mm_add_pd(_mm_add_pd(e, tl), _mm_mul_pd(_mm_set1_pd(rl), m))
+    } else {
+        _mm_add_pd(e, tl)
+    };
+    (h, _mm_fmadd_pd(gz2, q, x))
 }
 
 /// Lane `i & 1` of `v`.
 #[inline(always)]
 fn lane(v: __m128d, i: u32) -> f64 {
-    unsafe {
-        _mm_cvtsd_f64(_mm_permutevar_pd(
-            v,
-            _mm_cvtsi64_si128(i64::from(i & 1) << 1),
-        ))
-    }
+    _mm_cvtsd_f64(_mm_permutevar_pd(
+        v,
+        _mm_cvtsi64_si128(i64::from(i & 1) << 1),
+    ))
 }
 
 /// The `sin(x)` / `cos(x)` result from the kernel value and quadrant `k`: lane `k & 1`, negated when bit 1 is set.
@@ -379,7 +375,7 @@ pub(super) fn sin_f64(x: f64) -> f64 {
         return if ax < TRIG_TINY { x } else { sin_small(x) }; // `x` also keeps the sign of zero
     }
     let (h, t, k) = trig_kernel(x, ax);
-    quadrant(unsafe { _mm_add_pd(h, t) }, k)
+    quadrant(_mm_add_pd(h, t), k)
 }
 
 /// `cos x`: 0.56 ulp.
@@ -390,7 +386,7 @@ pub(super) fn cos_f64(x: f64) -> f64 {
         return if ax < TRIG_TINY { 1.0 } else { cos_small(x) };
     }
     let (h, t, k) = trig_kernel(x, ax);
-    quadrant(unsafe { _mm_add_pd(h, t) }, k.wrapping_add(1))
+    quadrant(_mm_add_pd(h, t), k.wrapping_add(1))
 }
 
 /// `sin_cos x`: the `sin` and `cos` bounds, from one reduction.
@@ -405,7 +401,7 @@ pub(super) fn sin_cos_f64(x: f64) -> (f64, f64) {
         };
     }
     let (h, t, k) = trig_kernel(x, ax);
-    let v = unsafe { _mm_add_pd(h, t) };
+    let v = _mm_add_pd(h, t);
     (quadrant(v, k), quadrant(v, k.wrapping_add(1)))
 }
 
@@ -417,29 +413,27 @@ pub(super) fn tan_f64(x: f64) -> f64 {
         return if ax < TRIG_TINY { x } else { tan_small(x) };
     }
     let (h, t, k) = trig_kernel(x, ax);
-    unsafe {
-        // (numerator, denominator) = (sin, cos) or (cos, sin); the kernel value is `h + t` with `t` up to 0.4% of
-        // `h`, so the residual below is formed against the unrounded pair and `1 / (h + t)` only needs 2^-53
-        let odd = i64::from(k & 1);
-        let ctrl = _mm_set_epi64x((odd ^ 1) << 1, odd << 1);
-        let nd_h = _mm_permutevar_pd(h, ctrl);
-        let nd_t = _mm_permutevar_pd(t, ctrl);
-        let nd = _mm_add_pd(nd_h, nd_t);
-        let (n, d) = (_mm_cvtsd_f64(nd), _mm_cvtsd_f64(_mm_unpackhi_pd(nd, nd)));
-        let (nh, dh) = (
-            _mm_cvtsd_f64(nd_h),
-            _mm_cvtsd_f64(_mm_unpackhi_pd(nd_h, nd_h)),
-        );
-        let (nt, dt) = (
-            _mm_cvtsd_f64(nd_t),
-            _mm_cvtsd_f64(_mm_unpackhi_pd(nd_t, nd_t)),
-        );
-        let inv = 1.0 / d;
-        let q0 = n * inv;
-        let r = fma_f64(-q0, dt, fma_f64(-q0, dh, nh) + nt);
-        let q = fma_f64(r, inv, q0);
-        f64::from_bits(q.to_bits() ^ ((odd as u64) << 63))
-    }
+    // (numerator, denominator) = (sin, cos) or (cos, sin); the kernel value is `h + t` with `t` up to 0.4% of
+    // `h`, so the residual below is formed against the unrounded pair and `1 / (h + t)` only needs 2^-53
+    let odd = i64::from(k & 1);
+    let ctrl = _mm_set_epi64x((odd ^ 1) << 1, odd << 1);
+    let nd_h = _mm_permutevar_pd(h, ctrl);
+    let nd_t = _mm_permutevar_pd(t, ctrl);
+    let nd = _mm_add_pd(nd_h, nd_t);
+    let (n, d) = (_mm_cvtsd_f64(nd), _mm_cvtsd_f64(_mm_unpackhi_pd(nd, nd)));
+    let (nh, dh) = (
+        _mm_cvtsd_f64(nd_h),
+        _mm_cvtsd_f64(_mm_unpackhi_pd(nd_h, nd_h)),
+    );
+    let (nt, dt) = (
+        _mm_cvtsd_f64(nd_t),
+        _mm_cvtsd_f64(_mm_unpackhi_pd(nd_t, nd_t)),
+    );
+    let inv = 1.0 / d;
+    let q0 = n * inv;
+    let r = fma_f64(-q0, dt, fma_f64(-q0, dh, nh) + nt);
+    let q = fma_f64(r, inv, q0);
+    f64::from_bits(q.to_bits() ^ ((odd as u64) << 63))
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -1275,7 +1269,7 @@ fn pow_special(x: f64, y: f64) -> f64 {
 }
 
 // ---------------------------------------------------------------------------------------------------------
-// hypot / fmod
+// hypot
 
 /// `sqrt(a² + b²)` for scaled inputs `a >= b > 0` (no overflow or underflow in the squares): the sum of squares is
 /// carried as a double-double and the square root gets one Newton correction, so the result is correctly rounded
@@ -1330,7 +1324,17 @@ fn hypot_cold(a: f64, b: f64) -> f64 {
         let a = u128::from(a.to_bits());
         let b = u128::from(b.to_bits());
         let sum = a * a + b * b;
-        let r = sum.isqrt();
+        // `isqrt(sum)` (< 2^53) without 128-bit division or conversion (`compiler_builtins` calls): the `f64`
+        // square root of the two halves is within 2 of it, then exact corrections by multiplication.
+        const TWO64: f64 = 18_446_744_073_709_551_616.0;
+        let f = fma_f64((sum >> 64) as u64 as f64, TWO64, sum as u64 as f64);
+        let mut r = u128::from(sqrt_f64(f) as u64);
+        while r * r > sum {
+            r -= 1;
+        }
+        while (r + 1) * (r + 1) <= sum {
+            r += 1;
+        }
         return f64::from_bits((r + u128::from(sum - r * r > r)) as u64);
     }
     // below 2^-959 scale up by 2^600, from 2^1021 scale down; both land in the fast path
@@ -1340,47 +1344,4 @@ fn hypot_cold(a: f64, b: f64) -> f64 {
         (pow2(-600), pow2(600))
     };
     hypot_f64(a * s, b * s) * inv
-}
-
-/// `(m, e)` with `a = m * 2^e` for finite non-negative `a`.
-#[inline(always)]
-fn parts(a: f64) -> (u64, i32) {
-    let bits = a.to_bits();
-    let biased = (bits >> 52) as i32;
-    let mant = bits & ((1 << 52) - 1);
-    if biased == 0 {
-        (mant, -1074)
-    } else {
-        (mant | (1 << 52), biased - 1075)
-    }
-}
-
-/// The C `fmod`, exact, by integer long division.
-#[cold]
-#[inline(never)]
-pub(super) fn fmod_slow_f64(x: f64, y: f64) -> f64 {
-    if y == 0.0 || !x.is_finite() || y.is_nan() {
-        return f64::NAN;
-    }
-    let (ax, ay) = (x.abs(), y.abs());
-    if ax < ay {
-        return x;
-    }
-    let ((mx, ex), (my, ey)) = (parts(ax), parts(ay));
-    let mut r = mx % my;
-    let mut d = ex - ey;
-    while d > 0 && r != 0 {
-        let sh = d.min(64);
-        r = (((r as u128) << sh) % my as u128) as u64;
-        d -= sh;
-    }
-    if r == 0 {
-        return 0.0_f64.copysign(x);
-    }
-    let scale = if ey >= -1022 {
-        pow2(ey)
-    } else {
-        f64::from_bits(1u64 << (ey + 1074))
-    };
-    (r as f64 * scale).copysign(x)
 }

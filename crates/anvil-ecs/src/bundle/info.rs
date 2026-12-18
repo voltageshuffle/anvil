@@ -5,12 +5,12 @@ use core::{any::TypeId, ptr::NonNull};
 
 use crate::{
     archetype::{Archetype, BundleComponentStatus, ComponentStatus},
+    bitset::BitSet,
     bundle::{Bundle, DynamicBundle},
     change_detection::Tick,
     component::{
         ComponentId, Components, ComponentsRegistrator, RequiredComponentConstructor, StorageType,
     },
-    dense::Bits,
     entity::Entity,
     query::DebugCheckedUnwrap as _,
     storage::{SparseSetIndex, SparseSets, Storages, Table, TableRow},
@@ -45,7 +45,8 @@ pub enum InsertMode {
 pub struct BundleInfo {
     pub(super) id: BundleId,
 
-    /// The list of all components contributed by the bundle (including Required Components). This is in
+    /// The list of all components contributed by the bundle: its explicit components, then its required ones.
+    ///
     /// # Safety
     /// Every ID in this list must be valid within the World that owns the [`BundleInfo`],
     /// must have its storage initialized (i.e. columns created in tables, sparse set created),
@@ -69,7 +70,7 @@ impl BundleInfo {
         id: BundleId,
     ) -> BundleInfo {
         // Membership of the explicit ids, by dense component index; doubles as duplicate detection.
-        let mut explicit_component_ids = Bits::default();
+        let mut explicit_component_ids = BitSet::new();
         for &id in &component_ids {
             if explicit_component_ids.put(id.index()) {
                 panic!();
@@ -78,7 +79,7 @@ impl BundleInfo {
 
         // Required components in depth-first order, first occurrence wins.
         let mut depth_first_components = Vec::new();
-        let mut depth_first_seen = Bits::default();
+        let mut depth_first_seen = BitSet::new();
         for &component_id in &component_ids {
             // SAFETY: caller has verified that all ids are valid
             let info = unsafe { components.get_info_unchecked(component_id) };
@@ -105,7 +106,8 @@ impl BundleInfo {
             .map(|(_, required_component)| required_component.constructor)
             .collect::<Vec<_>>();
 
-        // SAFETY: The caller ensures that component_ids:; is valid for the associated world; has had its storage initialized.
+        // SAFETY: The caller ensures that `component_ids` are valid for the associated world and have their storage
+        // initialized.
         BundleInfo {
             id,
             contributed_component_ids: component_ids,
@@ -161,7 +163,7 @@ impl BundleInfo {
     /// For example, if the original archetype already has `ComponentA` and `T` also has `ComponentA`, the status
     /// should be `Existing`. If the original archetype does not have `ComponentA`, the status should be `Added`.
     ///
-    /// When "inserting" a bundle into an existing entity, [`ArchetypeAfterBundleInsert`](crate::archetype::SpawnBundleStatus)
+    /// When "inserting" a bundle into an existing entity, [`ArchetypeAfterBundleInsert`](crate::archetype::ArchetypeAfterBundleInsert)
     /// should be used, which will report `Added` vs `Existing` status based on the current archetype's structure.
     ///
     /// When spawning a bundle, [`SpawnBundleStatus`](crate::archetype::SpawnBundleStatus) can be used instead,
@@ -169,7 +171,7 @@ impl BundleInfo {
     /// in the archetype graph, which requires ownership of the entity's current archetype.
     ///
     /// Regardless of how this is used, if `T::Effect: !NoBundleEffect` then [`apply_effect`](crate::bundle::DynamicBundle::apply_effect) must be called
-    /// exactly once on `bundle` after this function is called  before returning to user-space safe code.
+    /// exactly once on `bundle` after this function is called, before returning to user-space safe code.
     /// This is currently only doable via use of [`MovingPtr::partial_move`].
     ///
     /// `table` must be the "new" table for `entity`. `table_row` must have space allocated for the
@@ -308,7 +310,8 @@ impl<S: BundleComponentStatus> ComponentWriter<'_, S> {
 }
 
 impl BundleInfo {
-    /// Internal method to initialize a required component from an [`OwningPtr`]. This should ultimately be called
+    /// Internal method to initialize a required component from an [`OwningPtr`].
+    ///
     /// # Safety
     ///
     /// `component_ptr` must point to a required component value that matches the given `component_id`. The `storage_type` must match
@@ -408,7 +411,7 @@ impl Bundles {
         let component_ids = component_ids(components);
         let id = BundleId(self.bundle_infos.len());
         let bundle_info =
-            // SAFETY: T::component_id ensures:; its info was created; appropriate storage for it has been initialized.
+            // SAFETY: `component_ids` registered every id, creating its info and storage.
             unsafe { BundleInfo::new(storages, components, component_ids, id) };
         self.bundle_infos.push(bundle_info);
         self.bundle_ids.insert(type_id, id);

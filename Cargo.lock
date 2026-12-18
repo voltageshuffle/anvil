@@ -4,10 +4,11 @@ version = 4
 
 [[package]]
 name = "anvil-app"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anvil-appcore",
- "anvil-base",
+ "anvil-builtins",
+ "anvil-core",
  "anvil-ecs",
  "anvil-platform",
  "anvil-scene",
@@ -17,33 +18,41 @@ dependencies = [
 
 [[package]]
 name = "anvil-appcore"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
- "anvil-base",
+ "anvil-builtins",
+ "anvil-core",
  "anvil-ecs",
  "anvil-platform",
  "anvil-tasks",
 ]
 
 [[package]]
-name = "anvil-base"
-version = "0.5.0"
+name = "anvil-builtins"
+version = "0.6.0"
 dependencies = [
- "anvil-platform",
+ "anvil-core",
 ]
 
 [[package]]
 name = "anvil-codec"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
+ "anvil-builtins",
+ "anvil-core",
  "anvil-platform",
 ]
 
 [[package]]
+name = "anvil-core"
+version = "0.6.0"
+
+[[package]]
 name = "anvil-ecs"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
- "anvil-base",
+ "anvil-builtins",
+ "anvil-core",
  "anvil-platform",
  "anvil-ptr",
  "anvil-tasks",
@@ -52,12 +61,13 @@ dependencies = [
 
 [[package]]
 name = "anvil-gfx"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anvil-app",
  "anvil-appcore",
- "anvil-base",
+ "anvil-builtins",
  "anvil-codec",
+ "anvil-core",
  "anvil-ecs",
  "anvil-platform",
  "anvil-scene",
@@ -69,73 +79,92 @@ dependencies = [
 
 [[package]]
 name = "anvil-platform"
-version = "0.5.0"
+version = "0.6.0"
+dependencies = [
+ "anvil-builtins",
+ "anvil-core",
+]
 
 [[package]]
 name = "anvil-ptr"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
+ "anvil-builtins",
+ "anvil-core",
  "anvil-platform",
 ]
 
 [[package]]
 name = "anvil-scene"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anvil-appcore",
- "anvil-base",
+ "anvil-builtins",
+ "anvil-core",
  "anvil-ecs",
  "anvil-platform",
 ]
 
 [[package]]
 name = "anvil-shader-build"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
+ "anvil-builtins",
+ "anvil-core",
  "anvil-platform",
 ]
 
 [[package]]
 name = "anvil-sound"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
+ "anvil-builtins",
  "anvil-codec",
+ "anvil-core",
  "anvil-platform",
 ]
 
 [[package]]
 name = "anvil-tasks"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
- "anvil-base",
+ "anvil-builtins",
+ "anvil-core",
  "anvil-platform",
 ]
 
 [[package]]
 name = "anvil-utils"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
- "anvil-base",
+ "anvil-builtins",
+ "anvil-core",
  "anvil-platform",
 ]
 
 [[package]]
 name = "anvil-vk"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
+ "anvil-builtins",
+ "anvil-core",
  "anvil-platform",
 ]
 
 [[package]]
 name = "anvil-vkgen"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
+ "anvil-builtins",
+ "anvil-core",
  "anvil-platform",
 ]
 
 [[package]]
 name = "anvil-window"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
+ "anvil-builtins",
+ "anvil-core",
  "anvil-platform",
 ]

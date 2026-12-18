@@ -12,8 +12,8 @@
 use anvil_appcore::{App, BeforeUpdate, First, Plugin};
 use anvil_ecs::message::{MessageRegistry, ShouldUpdateMessages};
 use anvil_ecs::prelude::*;
+use anvil_platform::time::Duration;
 use anvil_platform::time::Instant;
-use core::time::Duration;
 
 pub const MESSAGE_STEP: Duration = Duration::from_micros(15_625);
 

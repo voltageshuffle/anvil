@@ -1,9 +1,7 @@
-lints.workspace = true
-
 [package]
 name = "anvil-vkgen"
 version.workspace = true
-edition = "2024"
+edition.workspace = true
 description = "Generates anvil-vk's Vulkan bindings from vk.xml and a subset file"
 license = "MIT"
 
@@ -12,4 +10,9 @@ name = "anvil-vkgen"
 path = "src/main.rs"
 
 [dependencies]
-anvil-platform = { path = "../anvil-platform" }
+core = { workspace = true }
+compiler_builtins = { workspace = true }
+anvil-platform = { workspace = true }
+
+[lints]
+workspace = true

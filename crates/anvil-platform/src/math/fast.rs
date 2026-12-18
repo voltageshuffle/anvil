@@ -18,13 +18,7 @@
 )]
 
 use super::double;
-use core::arch::x86_64::*;
-
-#[cold]
-#[inline(never)]
-fn fmod_slow_f32(x: f32, y: f32) -> f32 {
-    double::fmod_slow_f64(f64::from(x), f64::from(y)) as f32
-}
+use crate::arch::*;
 
 pub(super) const MAGIC_F64: f64 = 6_755_399_441_055_744.0; // 1.5 * 2^52
 
@@ -232,10 +226,8 @@ fn sin_wide(r: f64) -> f64 {
 /// `v` negated when the lowest bit of `parity` is set.
 #[inline(always)]
 fn flip_by(v: f64, parity: f64) -> f64 {
-    unsafe {
-        let sign = _mm_slli_epi64::<63>(_mm_castpd_si128(_mm_set_sd(parity)));
-        _mm_cvtsd_f64(_mm_xor_pd(_mm_set_sd(v), _mm_castsi128_pd(sign)))
-    }
+    let sign = _mm_slli_epi64::<63>(_mm_castpd_si128(_mm_set_sd(parity)));
+    _mm_cvtsd_f64(_mm_xor_pd(_mm_set_sd(v), _mm_castsi128_pd(sign)))
 }
 
 /// `sin r` for `2^-12 <= |r| <= pi/4`, relative error <= 6e-12 (`r = ±0` would lose its sign).
@@ -299,16 +291,14 @@ pub(super) fn cos_f32(x: f32) -> f32 {
 /// two-lane evaluation, `w(z) = 1 + c1 z + c2 z² + c3 z³ + c4 z⁴` times `[r, 1]`.
 #[inline(always)]
 fn sincos_lanes(r: f64) -> __m128d {
-    unsafe {
-        let z = r * r;
-        let zv = _mm_set1_pd(z);
-        let zzv = _mm_mul_pd(zv, zv);
-        let c = |a: f64, b: f64| _mm_set_pd(b, a);
-        let a1 = _mm_fmadd_pd(c(SIN_N[0], -0.5), zv, _mm_set1_pd(1.0));
-        let b1 = _mm_fmadd_pd(c(SIN_N[2], COS_Q[1]), zv, c(SIN_N[1], COS_Q[0]));
-        let w = _mm_fmadd_pd(zzv, _mm_fmadd_pd(zzv, c(SIN_N[3], COS_Q[2]), b1), a1);
-        _mm_mul_pd(w, _mm_unpacklo_pd(_mm_set_sd(r), _mm_set1_pd(1.0)))
-    }
+    let z = r * r;
+    let zv = _mm_set1_pd(z);
+    let zzv = _mm_mul_pd(zv, zv);
+    let c = |a: f64, b: f64| _mm_set_pd(b, a);
+    let a1 = _mm_fmadd_pd(c(SIN_N[0], -0.5), zv, _mm_set1_pd(1.0));
+    let b1 = _mm_fmadd_pd(c(SIN_N[2], COS_Q[1]), zv, c(SIN_N[1], COS_Q[0]));
+    let w = _mm_fmadd_pd(zzv, _mm_fmadd_pd(zzv, c(SIN_N[3], COS_Q[2]), b1), a1);
+    _mm_mul_pd(w, _mm_unpacklo_pd(_mm_set_sd(r), _mm_set1_pd(1.0)))
 }
 
 /// `(r, k)` for any `f32` with `x = r + k * pi/2`, `|r| <= pi/4`; `k mod 4` is in the low bits of the float.
@@ -326,59 +316,53 @@ fn reduce_quad(x: f32) -> (f64, f64) {
 /// `[k, k + 1]` (the quadrants of `sin` and `cos`) from the float carrying `k`.
 #[inline(always)]
 fn quadrants(k: f64) -> __m128i {
-    unsafe {
-        _mm_add_epi64(
-            _mm_castpd_si128(_mm_movedup_pd(_mm_set_sd(k))),
-            _mm_set_epi64x(1, 0),
-        )
-    }
+    _mm_add_epi64(
+        _mm_castpd_si128(_mm_movedup_pd(_mm_set_sd(k))),
+        _mm_set_epi64x(1, 0),
+    )
 }
 
 /// `(sin x, cos x)` from one range reduction by pi/2 and one two-lane polynomial evaluation in `f64`, rounded once
 /// each: error <= 0.501 ulp for every finite `x`.
 #[inline]
 pub(super) fn sin_cos_f32(x: f32) -> (f32, f32) {
-    unsafe {
-        if abs_bits(x) < NARROW_BITS {
-            // below 2^-12 `sin x` rounds to `x` and `cos x` to 1
-            if abs_bits(x) < TINY_BITS {
-                return (x, 1.0);
-            }
-            let f = _mm_cvtpd_ps(sincos_lanes(f64::from(x)));
-            return (_mm_cvtss_f32(f), _mm_cvtss_f32(_mm_movehdup_ps(f)));
+    if abs_bits(x) < NARROW_BITS {
+        // below 2^-12 `sin x` rounds to `x` and `cos x` to 1
+        if abs_bits(x) < TINY_BITS {
+            return (x, 1.0);
         }
-        let (r, k) = reduce_quad(x);
-        let y = sincos_lanes(r);
-        // lane i holds quadrant `k + i`: odd quadrants swap sin and cos, bit 1 negates
-        let kv = quadrants(k);
-        let swapped = _mm_permutevar_pd(y, _mm_slli_epi64::<1>(kv));
-        let sign = _mm_and_si128(_mm_slli_epi64::<62>(kv), _mm_set1_epi64x(i64::MIN));
-        let f = _mm_cvtpd_ps(_mm_xor_pd(swapped, _mm_castsi128_pd(sign)));
-        (_mm_cvtss_f32(f), _mm_cvtss_f32(_mm_movehdup_ps(f)))
+        let f = _mm_cvtpd_ps(sincos_lanes(f64::from(x)));
+        return (_mm_cvtss_f32(f), _mm_cvtss_f32(_mm_movehdup_ps(f)));
     }
+    let (r, k) = reduce_quad(x);
+    let y = sincos_lanes(r);
+    // lane i holds quadrant `k + i`: odd quadrants swap sin and cos, bit 1 negates
+    let kv = quadrants(k);
+    let swapped = _mm_permutevar_pd(y, _mm_slli_epi64::<1>(kv));
+    let sign = _mm_and_si128(_mm_slli_epi64::<62>(kv), _mm_set1_epi64x(i64::MIN));
+    let f = _mm_cvtpd_ps(_mm_xor_pd(swapped, _mm_castsi128_pd(sign)));
+    (_mm_cvtss_f32(f), _mm_cvtss_f32(_mm_movehdup_ps(f)))
 }
 
 /// `tan x` in `f64` (`sin / cos` of the reduced argument, `-cos / sin` in odd quadrants) and one rounding: error
 /// <= 0.501 ulp for every finite `x`, also next to the poles.
 #[inline]
 pub(super) fn tan_f32(x: f32) -> f32 {
-    unsafe {
-        if abs_bits(x) < NARROW_BITS {
-            // below 2^-12 `tan x` rounds to `x` (x³/3 is under a third of an ulp)
-            if abs_bits(x) < TINY_BITS {
-                return x;
-            }
-            let y = sincos_lanes(f64::from(x));
-            return (_mm_cvtsd_f64(y) / _mm_cvtsd_f64(_mm_unpackhi_pd(y, y))) as f32;
+    if abs_bits(x) < NARROW_BITS {
+        // below 2^-12 `tan x` rounds to `x` (x³/3 is under a third of an ulp)
+        if abs_bits(x) < TINY_BITS {
+            return x;
         }
-        let (r, k) = reduce_quad(x);
-        let y = sincos_lanes(r);
-        // [num, den]: [s, c] for even k, [c, s] for odd k with num negated
-        let p = _mm_permutevar_pd(y, _mm_slli_epi64::<1>(quadrants(k)));
-        let num = flip_by(_mm_cvtsd_f64(p), k);
-        let den = _mm_cvtsd_f64(_mm_unpackhi_pd(p, p));
-        (num / den) as f32
+        let y = sincos_lanes(f64::from(x));
+        return (_mm_cvtsd_f64(y) / _mm_cvtsd_f64(_mm_unpackhi_pd(y, y))) as f32;
     }
+    let (r, k) = reduce_quad(x);
+    let y = sincos_lanes(r);
+    // [num, den]: [s, c] for even k, [c, s] for odd k with num negated
+    let p = _mm_permutevar_pd(y, _mm_slli_epi64::<1>(quadrants(k)));
+    let num = flip_by(_mm_cvtsd_f64(p), k);
+    let den = _mm_cvtsd_f64(_mm_unpackhi_pd(p, p));
+    (num / den) as f32
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -1117,44 +1101,3 @@ pub(super) fn hypot_f32(x: f32, y: f32) -> f32 {
         h
     }
 }
-
-// ---------------------------------------------------------------------------------------------------------
-// fmod
-
-macro_rules! fmod_fn {
-    ($name:ident, $t:ty, $u:ty, $trunc:ident, $fma:ident, $limit:expr, $slow:path) => {
-        /// `x % y` (the C `fmod`, exact: exact) through one division and one FMA when
-        /// `|x / y| < 2^22` (`f64`: `2^51`); larger quotients, infinities, zero and NaN take the integer long division.
-        #[inline]
-        pub(super) fn $name(x: $t, y: $t) -> $t {
-            let (ax, ya) = (x.abs(), y.abs());
-            let q = ax / ya;
-            if !(q < $limit && ya < <$t>::INFINITY) {
-                return $slow(x, y);
-            }
-            // `|x| - trunc(q) * |y|` is exact under FMA when the truncated quotient is right; when `q` rounded up
-            // across an integer the result is `|y|` too small (negative, still exact) and adding `|y|` back is exact.
-            let r = $fma(-$trunc(q), ya, ax);
-            let r = r + <$t>::from_bits(ya.to_bits() & ((r < 0.0) as $u).wrapping_neg());
-            r.copysign(x)
-        }
-    };
-}
-fmod_fn!(
-    fmod_f32,
-    f32,
-    u32,
-    trunc_f32,
-    fma_f32,
-    4_194_304.0,
-    fmod_slow_f32
-);
-fmod_fn!(
-    fmod_f64,
-    f64,
-    u64,
-    trunc_f64,
-    fma_f64,
-    2_251_799_813_685_248.0,
-    double::fmod_slow_f64
-);

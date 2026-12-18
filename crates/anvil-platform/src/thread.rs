@@ -1,11 +1,11 @@
 //! Threads and per-thread storage without std.
 
 use crate::boxed::Box;
+use crate::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use crate::vec::Vec;
 use core::cell::Cell;
 use core::ffi::c_void;
 use core::marker::PhantomData;
-use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 pub const STACK_SIZE: usize = 2 * 1024 * 1024;
 
@@ -118,9 +118,7 @@ impl<'env> Scope<'env> {
     pub fn spawn(&self, name: &str, f: impl FnOnce() + Send + 'env) {
         // SAFETY: `scope` joins every thread it started before it returns, so nothing the closure borrows for
         // `'env` is gone while the thread runs.
-        let h = unsafe { spawn_unbound(name, STACK_SIZE, f) }
-            .ok()
-            .expect("thread spawn");
+        let h = unsafe { spawn_unbound(name, STACK_SIZE, f) }.or_abort();
         self.handles.lock().push(h);
     }
 }
@@ -163,9 +161,8 @@ pub fn current_id() -> ThreadId {
     if id != 0 {
         return ThreadId(id);
     }
-    let id = NEXT_ID
-        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
-        .expect("thread id space exhausted");
+    // 2^64 ids never run out (that many thread starts would take centuries), so no wrap check.
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     ID.set(id);
     ThreadId(id)
 }
@@ -186,7 +183,11 @@ static INDEX: Cell<usize> = Cell::new(usize::MAX);
 
 fn next_index() -> usize {
     let i = NEXT_INDEX.fetch_add(1, Ordering::Relaxed);
-    assert!(i < MAX_THREADS);
+    // More threads than slots is a machine with more than `MAX_THREADS` CPUs (task pools size to it): end, since
+    // `PerThread` indexes unchecked.
+    if i >= MAX_THREADS {
+        crate::process::abort();
+    }
     i
 }
 

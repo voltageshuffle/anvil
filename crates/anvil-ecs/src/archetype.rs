@@ -1,4 +1,4 @@
-//! Types for defining [`Archetype`]s, collections of entities that have the same set of
+//! Types for defining [`Archetype`]s, collections of entities that have the same set of components.
 
 use crate::nonmax::NonMaxU32;
 use crate::{
@@ -9,7 +9,7 @@ use crate::{
     query::DebugCheckedUnwrap,
     storage::{ImmutableSparseSet, SparseArray, SparseSet, TableId, TableRow},
 };
-use anvil_base::collections::{HashMap, hash_map::Entry};
+use anvil_platform::collections::{Entry, HashMap};
 use anvil_platform::vec::Vec;
 use core::{
     hash::Hash,

@@ -77,14 +77,14 @@ impl NonSendData {
         })
     }
 
-    /// Inserts a value into the non-send data. If a value is already present
+    /// Inserts a value into the non-send data, replacing (and dropping) one already present.
     /// # Safety
     /// - `value` must be valid for the underlying type for the data.
     #[inline]
     pub(crate) unsafe fn insert(&mut self, value: OwningPtr<'_>, change_tick: Tick) {
         if self.is_present() {
             self.validate_access();
-            // SAFETY: The caller ensures that the provided value is valid for the underlying type and.
+            // SAFETY: The caller ensures that the provided value is valid for the underlying type.
             unsafe { self.data.replace_unchecked(Self::ROW, value) };
         } else {
             self.origin_thread_id = Some(anvil_platform::thread::current_id());

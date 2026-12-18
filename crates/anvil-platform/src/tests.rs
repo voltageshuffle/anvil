@@ -10,19 +10,19 @@ use crate::slice::SliceExt as _;
 #[cfg(target_os = "linux")]
 use crate::string::StrExt as _;
 use crate::string::String;
+use crate::sync::atomic::{
+    AtomicBool, AtomicUsize,
+    Ordering::{Acquire, Relaxed, Release, SeqCst},
+};
 use crate::sync::{Mutex, Parker, PerThread};
 use crate::thread;
+use crate::time::Duration;
 use crate::time::Instant;
 use crate::vec::Vec;
 #[cfg(target_os = "linux")]
 use crate::{env, fs, path, process};
 use core::alloc::Layout;
 use core::hint::black_box;
-use core::sync::atomic::{
-    AtomicBool, AtomicUsize,
-    Ordering::{Acquire, Relaxed, Release, SeqCst},
-};
-use core::time::Duration;
 
 // ---------------------------------------------------------------------------------------------------------
 // math
@@ -135,7 +135,7 @@ macro_rules! libc_impl {
     };
 }
 
-/// The `powi` reference: compiler_builtins' `__powidf2` / `__powisf2`, which `powi` lowers to on Linux. Called
+/// The `powi` reference: `__powidf2` / `__powisf2` (anvil-builtins), which `powi` lowers to on Linux. Called
 /// directly because on MSVC LLVM lowers `powi` to `pow(x, n as float)` instead (an `i32` exponent rounded to
 /// `f32` loses its low bits, and `pow` is not the repeated product).
 mod builtins {
@@ -143,7 +143,7 @@ mod builtins {
         pub fn __powidf2(x: f64, n: i32) -> f64;
         pub fn __powisf2(x: f32, n: i32) -> f32;
     }
-    // SAFETY (both): pure compiler_builtins functions.
+    // SAFETY (both): pure anvil-builtins functions.
     pub fn powi64(x: f64, n: i32) -> f64 {
         unsafe { __powidf2(x, n) }
     }
@@ -168,7 +168,7 @@ fn close(a: f64, b: f64, tol: f64) -> bool {
 
 /// `Float::m(x)` (hardware instructions, polynomial approximations) against [`Libc`]'s `m(x)` (std's definition over
 /// the C library) for every method named, to the tolerance given: exact for the hardware-exact methods, `1e-5` relative for
-/// the `f32` approximations (their documented bounds are 6e-8 to 4e-7).
+/// the `f32` approximations (their bounds are the `math` module table's).
 macro_rules! unary {
     ($fails:ident, $t:ty, $tol:expr, $xs:expr; $($m:ident)*) => {
         for &x in $xs.iter() {
@@ -481,9 +481,9 @@ unsafe fn holds_pattern(p: *const u8, n: usize) -> bool {
     (0..n).all(|i| unsafe { p.add(i).read() } == pattern(i))
 }
 
-/// Every (size, align) pair, `size < align` and `align > 16` included, and every `realloc` between the plain
-/// `malloc` layouts and the `posix_memalign` ones: aligned, contents carried over, `alloc_zeroed` really zero even on
-/// a recycled dirty block.
+/// Every (size, align) pair, `size < align` and `align > 16` included, and every `realloc` between small classes,
+/// power-of-two (`align > 16`) classes and large mappings: aligned, contents carried over, `alloc_zeroed` really zero
+/// even on a recycled dirty block.
 #[test_case]
 fn malloc_aligns_every_layout_and_realloc_keeps_bytes() {
     let sizes = [1usize, 3, 8, 15, 16, 17, 24, 33, 64, 100, 4096, 5000];
@@ -809,4 +809,47 @@ fn child_processes_capture_wait_and_run_concurrently() {
         .err()
         .unwrap();
     assert!(e.kind() == fs::ErrorKind::NotFound);
+}
+
+fn is_aligned(v: &crate::collections::AlignedVec, align: usize) -> bool {
+    (v.as_ptr() as usize).is_multiple_of(align)
+}
+
+/// Odd-sized appends cross several reallocations at every alignment (the buffer must stay aligned and keep its
+/// bytes), a clone and a cleared-and-reused vector keep the alignment, and a `Vec` adopted into an `AlignedVec` grows
+/// with the layout it was allocated with.
+#[test_case]
+fn aligned_vec_keeps_alignment_and_bytes_across_growth_clone_and_adoption() {
+    for align in [1usize, 2, 8, 64, 4096] {
+        let mut v = crate::collections::AlignedVec::new(align);
+        assert!(is_aligned(&v, align) && v.is_empty());
+        let mut reference: crate::vec::Vec<u8> = crate::vec::Vec::new();
+        let mut chunk = 1usize;
+        for round in 0..40usize {
+            let data: crate::vec::Vec<u8> = (0..chunk).map(|i| (round * 7 + i) as u8).collect();
+            v.extend_from_slice(&data);
+            reference.extend_from_slice(&data);
+            assert!(is_aligned(&v, align));
+            assert!(v[..] == reference[..]);
+            chunk = chunk * 3 % 97 + 1;
+        }
+        let copy = v.clone();
+        assert!(is_aligned(&copy, align) && copy[..] == reference[..]);
+        v.clear();
+        assert!(v.is_empty());
+        v.extend_from_slice(b"abc");
+        v.reserve(1 << 16);
+        assert!(is_aligned(&v, align) && v[..] == *b"abc");
+    }
+
+    {
+        let mut adopted = crate::collections::AlignedVec::from(crate::vec![1u64, 2, 3]);
+        assert!(adopted.len() == 24);
+        adopted.extend_from_slice(&9u64.to_ne_bytes());
+        assert!(is_aligned(&adopted, 8));
+        assert!((adopted.cast_slice::<u64>()) == [1, 2, 3, 9]);
+        assert!(crate::collections::AlignedVec::from(crate::vec::Vec::<u32>::new()).is_empty());
+        // A zero-sized element type reports capacity usize::MAX: no byte capacity, nothing to free.
+        assert!(crate::collections::AlignedVec::from(crate::vec![(); 5]).is_empty());
+    }
 }

@@ -1,10 +1,12 @@
 //! Per-stage GPU times from timestamp queries, logged once a second (dev builds).
 //!
-//! [`GpuTimes::mark`] writes a timestamp between two stages of the frame encoder; a stage's time is
-//! the gap since the previous mark, so a stage that recorded nothing reads ~0. The gpu layer keeps
+//! [`GpuTimes::mark`] writes a timestamp where a stage of the frame encoder starts; a stage's time is
+//! the gap to the next mark (or [`GpuTimes::end`]), so a stage that recorded nothing reads ~0. The gpu layer keeps
 //! the ticks per frame slot: [`GpuTimes::collect`] reads those of the frame that last used the slot
 //! (labels kept per slot alike) at the start of a frame, never stalling it. A mark belongs to the frame's primary
 //! encoder or a pass on it, never to a pass recorded into a [`gpu::Secondary`] (its timestamps would not be written).
+
+use core::ffi::CStr;
 
 use anvil_platform::collections::ArrayVec;
 use anvil_platform::fmt;
@@ -20,7 +22,7 @@ use super::gpu;
 const SLOTS: usize = 64;
 
 pub struct GpuTimes {
-    labels: [ArrayVec<&'static str, SLOTS>; gpu::FRAMES],
+    labels: [ArrayVec<&'static CStr, SLOTS>; gpu::FRAMES],
     slot: usize,
     period_ns: f32,
     sums: Vec<(&'static str, f64)>,
@@ -65,7 +67,8 @@ impl GpuTimes {
             let period = f64::from(self.period_ns);
             let ms_of = |a: u64, b: u64| b.saturating_sub(a) as f64 * period * 1e-6;
             for i in 1..n {
-                Self::add(&mut self.sums, labels[i], ms_of(ticks[i - 1], ticks[i]));
+                let label = labels[i - 1].to_str().unwrap();
+                Self::add(&mut self.sums, label, ms_of(ticks[i - 1], ticks[i]));
             }
             let total = ms_of(ticks[0], ticks[n - 1]);
             Self::add(&mut self.sums, "TOTAL", total);
@@ -87,13 +90,13 @@ impl GpuTimes {
         }
     }
 
-    pub fn begin(&mut self, frame: &mut gpu::Frame) {
+    pub fn begin(&mut self, frame: &gpu::Frame) {
         self.slot = frame.slot;
         self.labels[self.slot].clear();
-        self.mark(&mut frame.encoder, "start");
     }
 
-    pub fn mark(&mut self, encoder: &mut gpu::CommandEncoder, label: &'static str) {
+    /// Starts the stage `label`.
+    pub fn mark(&mut self, encoder: &mut gpu::CommandEncoder, label: &'static CStr) {
         let labels = &mut self.labels[self.slot];
         if labels.len() < SLOTS {
             encoder.write_timestamp(labels.len() as u32);
@@ -102,11 +105,16 @@ impl GpuTimes {
     }
 
     /// [`Self::mark`] between two draws of a render pass on the primary encoder (never a [`gpu::Secondary`]'s).
-    pub fn mark_pass(&mut self, pass: &mut gpu::RenderPass<'_>, label: &'static str) {
+    pub fn mark_pass(&mut self, pass: &mut gpu::RenderPass<'_>, label: &'static CStr) {
         let labels = &mut self.labels[self.slot];
         if labels.len() < SLOTS {
             pass.write_timestamp(labels.len() as u32);
             labels.push(label);
         }
+    }
+
+    /// Ends the frame's last stage.
+    pub fn end(&mut self, encoder: &mut gpu::CommandEncoder) {
+        self.mark(encoder, c"end");
     }
 }

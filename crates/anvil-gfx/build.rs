@@ -16,7 +16,7 @@ const UI_LAYOUTS: &[(&str, &str)] = &[("UiPush", "crate::ui_draw::UiPush")];
 const UI_ENTRIES: &[Entry] = &[entry("ui", &[])];
 
 fn run() -> i32 {
-    let manifest = env::var(c"CARGO_MANIFEST_DIR").expect("manifest dir");
+    let manifest = env::var(c"CARGO_MANIFEST_DIR").unwrap();
     let shaders = format!(manifest, "/src/shaders");
     println!("cargo:rerun-if-changed=build.rs");
     let ui = env::var(c"CARGO_FEATURE_UI").is_some();

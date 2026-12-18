@@ -28,10 +28,10 @@ pub mod window_handles;
 pub mod prelude {
     pub use super::{EntityPut, InitDefault};
     pub use anvil_appcore::prelude::*;
-    pub use anvil_base::prelude::*;
     pub use anvil_ecs::prelude::*;
     pub use anvil_platform::log::{debug, error, info, warn};
     pub use anvil_platform::math::Float as _;
+    pub use anvil_platform::prelude::*;
     pub use anvil_scene::math::prelude::*;
     pub use anvil_scene::prelude::*;
     pub use anvil_scene::transform::prelude::*;

@@ -327,10 +327,9 @@ impl ViewFrustum {
         intersect_near: bool,
         intersect_far: bool,
     ) -> bool {
-        use core::arch::x86_64::*;
+        use anvil_platform::arch::*;
         let (dist, reach) = self.obb_lanes(world_from_local, center, half_extents);
-        // SAFETY: AVX2 is the baseline (x86-64-v3).
-        let outside = unsafe {
+        let outside = {
             _mm256_movemask_ps(_mm256_cmp_ps::<_CMP_LT_OQ>(
                 _mm256_add_ps(dist, reach),
                 _mm256_setzero_ps(),
@@ -352,11 +351,10 @@ impl ViewFrustum {
         intersect_near: bool,
         intersect_far: bool,
     ) -> ObbClass {
-        use core::arch::x86_64::*;
+        use anvil_platform::arch::*;
         let (dist, reach) = self.obb_lanes(world_from_local, center, half_extents);
         let active = Self::active_planes(intersect_near, intersect_far);
-        // SAFETY: AVX2 is the baseline (x86-64-v3). Not `>=` (NaN included) fails the plane.
-        let (outside, short) = unsafe {
+        let (outside, short) = {
             (
                 _mm256_movemask_ps(_mm256_cmp_ps::<_CMP_LT_OQ>(
                     _mm256_add_ps(dist, reach),
@@ -384,8 +382,8 @@ impl ViewFrustum {
         world_from_local: &Affine3A,
         center: Vec3A,
         half_extents: Vec3A,
-    ) -> (core::arch::x86_64::__m256, core::arch::x86_64::__m256) {
-        use core::arch::x86_64::*;
+    ) -> (anvil_platform::arch::__m256, anvil_platform::arch::__m256) {
+        use anvil_platform::arch::*;
         let c = world_from_local.transform_point3a(center);
         let m = &world_from_local.matrix3;
         // SAFETY: AVX2 + FMA are the baseline (x86-64-v3); `self` is 32-byte aligned with 8-lane arrays.
@@ -436,7 +434,7 @@ impl ViewFrustum {
     /// asked for.
     #[inline]
     pub fn intersects_sphere(&self, center: Vec3A, radius: f32, intersect_far: bool) -> bool {
-        use core::arch::x86_64::*;
+        use anvil_platform::arch::*;
         // SAFETY: AVX2 + FMA are the baseline (x86-64-v3); `self` is 32-byte aligned with 8-lane arrays.
         unsafe {
             let nx = _mm256_load_ps(self.nx.as_ptr());

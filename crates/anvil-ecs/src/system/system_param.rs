@@ -14,14 +14,14 @@ use crate::{
     world::{DeferredWorld, FromWorld, World, unsafe_world_cell::UnsafeWorldCell},
 };
 
-use anvil_base::cell::SyncCell;
+use anvil_platform::cell::SyncCell;
 use anvil_ptr::UnsafeCellDeref;
 use core::{
     marker::PhantomData,
     ops::{Deref, DerefMut},
 };
 
-use anvil_base::{all_tuples, all_tuples_enumerated};
+use anvil_platform::{all_tuples, all_tuples_enumerated};
 
 /// A parameter that can be used in a [`System`](super::System); a plain struct of params is declared with [`system_param!`](crate::system_param).
 /// # Safety

@@ -1,26 +1,24 @@
 //! The entry point of `#![no_std] #![no_main]` binaries: apps, tools, build scripts and test binaries.
 //!
 //! `anvil_platform::entry!(run)` defines what such a binary needs and std would otherwise supply: the panic handler
-//! ([`panic`](fn@panic): `panic: {info}` on standard error, then abort), the Linux unwinder stubs the precompiled
-//! `core` names (`rust_eh_personality`, `_Unwind_Resume`; the MSVC CRT has its own), and the C `main` calling
-//! `run`, whose return value is the exit code. There is no global allocator: the containers call [`crate::heap`]
-//! directly. On Linux `main` first captures the start state (`init`: arguments, environment, vDSO). A binary
-//! invokes it once. Every unit that links it is built with `panic = "abort"`: nothing unwinds, the stubs only
-//! satisfy the linker.
+//! ([`panic`](fn@panic), which the compiler requires; our `core`'s panics trap in place and never reach it) and the
+//! C `main` calling `run`, whose return value is the exit code. There is no global allocator: the containers call
+//! [`crate::heap`] directly. On Linux `main` first captures the start state (`init`: arguments, environment,
+//! vDSO). A binary invokes it once. Every unit that links it is built with `panic = "abort"`: nothing unwinds.
 //!
 //! On Linux the process entry is our own `_start` (below): it reads `argc` / `argv` off the initial stack, calls
 //! `main`, and ends the process with `exit_group` (no C `atexit` handlers or library destructors run). glibc's
 //! `__libc_start_main` is not involved: the dynamic loader has already run libc's initialisers, all glibc needs to
-//! host the libraries opened at run time. Binaries link with `-nostartfiles` (`.cargo/config.toml`). `_start` is a
-//! weak symbol, so a link that keeps the C start files (build scripts, whose host flags omit it, or a `RUSTFLAGS`
+//! host the libraries opened at run time. Binaries, tests and build scripts link with `-nostartfiles`
+//! (`.cargo/config.toml`). `_start` is a weak symbol, so a link that keeps the C start files (a `RUSTFLAGS`
 //! override) takes crt1's strong `_start` instead and enters `main` through glibc; `main` captures the start state
 //! on both paths.
 //!
 //! On Windows there is no C runtime: `entry!` defines the image entry `mainCRTStartup` (runs `main`, then
 //! `ExitProcess`; the `main` symbol also lets the linker infer a console image, build scripts included),
-//! `_fltused` (named by floating-point code under the MSVC ABI), a `__CxxFrameHandler3` stub (the unwind
-//! personality the precompiled `core` / `alloc` name; nothing unwinds, and an SEH dispatch that reaches it is
-//! told to keep searching) and the TLS directory the CRT would supply: `_tls_index`, and `_tls_used` spanning the
+//! `_fltused` (named by floating-point code under the MSVC ABI), a `__CxxFrameHandler3` stub (the MSVC
+//! unwind personality, kept for any object that still names it; nothing unwinds, and an SEH dispatch that reaches
+//! it is told to keep searching) and the TLS directory the CRT would supply: `_tls_index`, and `_tls_used` spanning the
 //! `.tls` section between a `.tls` start marker and a `.tls$ZZZ` end marker (the linker sorts `.tls`, then every
 //! `.tls$` contribution, then `$ZZZ`). They live in the binary's own crate, so the linker always keeps them.
 //!
@@ -29,8 +27,7 @@
 
 use core::panic::PanicInfo;
 
-/// The panic handler: `panic` to standard error, then abort (every profile builds with `-Zlocation-detail=none` and
-/// immediate-abort panics, so there is no message or location to print).
+/// The panic handler: `panic` to standard error, then abort (our `core` carries no message or location to print).
 pub fn panic(_info: &PanicInfo) -> ! {
     crate::io::write_stderr(b"panic\n");
     crate::process::abort()
@@ -116,7 +113,7 @@ impl TlsDirectory {
     }
 }
 
-/// Defines the panic handler, unwinder stubs and C `main` of a `no_main` binary; `$run` is a path to a
+/// Defines the panic handler and C `main` (Windows: the image entry and CRT stand-ins) of a `no_main` binary; `$run` is a path to a
 /// `fn() -> i32` returning the exit code.
 #[macro_export]
 macro_rules! entry {
@@ -124,16 +121,6 @@ macro_rules! entry {
         #[panic_handler]
         fn __anvil_panic(info: &::core::panic::PanicInfo) -> ! {
             $crate::entry::panic(info)
-        }
-
-        #[cfg(target_os = "linux")]
-        #[unsafe(no_mangle)]
-        extern "C" fn rust_eh_personality() {}
-
-        #[cfg(target_os = "linux")]
-        #[unsafe(no_mangle)]
-        extern "C" fn _Unwind_Resume() -> ! {
-            $crate::process::abort()
         }
 
         /// References the weak process entry, so the linker pulls it out of `anvil-platform`.

@@ -103,6 +103,20 @@ impl BitSet {
         unsafe { self.blocks.get_unchecked_mut(block).0[(bit / 64) % 4] |= mask_of(bit) };
     }
 
+    /// Inserts `bit`, growing the set to hold it; returns whether it was already set.
+    #[inline]
+    pub(crate) fn put(&mut self, bit: usize) -> bool {
+        let block = bit / BLOCK_BITS;
+        if block >= self.blocks.len() {
+            self.grow(block + 1);
+        }
+        // SAFETY: just grown to hold `block`.
+        let word = unsafe { &mut self.blocks.get_unchecked_mut(block).0[(bit / 64) % 4] };
+        let was = *word & mask_of(bit) != 0;
+        *word |= mask_of(bit);
+        was
+    }
+
     /// Sets `bit` to `on` for a `bit` inside the set's size.
     #[inline(always)]
     pub(crate) fn set_in_range(&mut self, bit: usize, on: bool) {

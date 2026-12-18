@@ -10,9 +10,9 @@ use anvil_platform::slice::SliceExt;
 use anvil_platform::{vec, vec::Vec};
 use core::hash::Hash;
 
-use anvil_base::{
+use anvil_platform::{
     collections::{HashMap, HashSet},
-    hash::FixedHasher,
+    hash::FixedState,
 };
 
 use Direction::{Incoming, Outgoing};
@@ -52,7 +52,7 @@ impl<N: GraphNodeId> DiGraph<N> {
             keys: Vec::with_capacity(nodes),
             adjacent: Vec::with_capacity(nodes),
             slot: Vec::new(),
-            edges: HashSet::with_capacity_and_hasher(edges, FixedHasher::default()),
+            edges: HashSet::with_capacity_and_hasher(edges, FixedState),
         }
     }
 

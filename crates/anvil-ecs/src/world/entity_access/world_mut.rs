@@ -595,6 +595,6 @@ unsafe fn insert_dynamic_bundle<
 
     move_as_ptr!(bundle);
 
-    // SAFETY: `location` matches `entity`.  and thus must currently exist in the source archetype for this inserter and its location within the archetype.
+    // SAFETY: `location` matches `entity`, so the entity exists in the inserter's source archetype at that location.
     unsafe { bundle_inserter.insert(entity, location, bundle, mode) }
 }

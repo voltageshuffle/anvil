@@ -1,3 +1,4 @@
+use anvil_platform::slice::SliceSort as _;
 use anvil_platform::vec::Vec;
 use anvil_ptr::ConstNonNull;
 use core::ptr::NonNull;
@@ -328,8 +329,8 @@ impl BundleInfo {
                     }
                 }
 
-                removed_table_components.sort_unstable();
-                removed_sparse_set_components.sort_unstable();
+                removed_table_components.unstable_sort();
+                removed_sparse_set_components.unstable_sort();
                 next_table_components = current_archetype.table_components().collect();
                 next_sparse_set_components = current_archetype.sparse_set_components().collect();
                 sorted_remove(&mut next_table_components, &removed_table_components);

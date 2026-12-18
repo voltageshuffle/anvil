@@ -31,11 +31,11 @@ use crate::input::{
 };
 use crate::prelude::*;
 use anvil_appcore::AppExit;
+use anvil_platform::time::Duration;
 use anvil_platform::time::Instant;
 use anvil_scene::math::{DVec2, UVec2, Vec2};
 use anvil_scene::window::{Monitors, PresentMode, Window, WindowCloseRequested, WindowFocused};
 use anvil_window::{Event, ModState, Platform};
-use core::time::Duration;
 use window::MainWindow;
 
 const UNFOCUSED_TICK: Duration = Duration::from_micros(16_667);

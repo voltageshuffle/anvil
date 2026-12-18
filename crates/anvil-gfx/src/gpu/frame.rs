@@ -41,7 +41,7 @@ pub(super) const TIMESTAMPS: u32 = 64;
 /// command pool).
 pub const FRAMES: usize = if cfg!(feature = "frames3") { 3 } else { 2 };
 /// How long [`Surface::begin_frame`] polls the slot fence (the timeline counter) before blocking on it.
-const FENCE_SPIN: core::time::Duration = core::time::Duration::from_millis(4);
+const FENCE_SPIN: anvil_platform::time::Duration = anvil_platform::time::Duration::from_millis(4);
 /// The semaphores a frame's submit signals: the image's, and with `sync-timeline` the timeline.
 const SIGNALS: usize = if cfg!(feature = "sync-timeline") {
     2
@@ -242,7 +242,7 @@ pub struct Surface {
     /// Time the CPU spent blocked on the GPU or the presentation engine (slot fence, acquire, present) since
     /// [`Self::take_blocked`].
     #[cfg(feature = "gputime")]
-    blocked: core::time::Duration,
+    blocked: anvil_platform::time::Duration,
     slots: [Slot; FRAMES],
     /// Signalled by every submit with the frame's serial.
     #[cfg(feature = "sync-timeline")]
@@ -310,7 +310,7 @@ impl Surface {
             #[cfg(feature = "gputime")]
             timestamps_on: false,
             #[cfg(feature = "gputime")]
-            blocked: core::time::Duration::ZERO,
+            blocked: anvil_platform::time::Duration::ZERO,
             slots,
             #[cfg(feature = "sync-timeline")]
             timeline,
@@ -356,7 +356,7 @@ impl Surface {
     /// The time spent blocked in fence waits, acquire and present since the last call (frame pacing: a frame's
     /// CPU work is its wall time minus this).
     #[cfg(feature = "gputime")]
-    pub fn take_blocked(&mut self) -> core::time::Duration {
+    pub fn take_blocked(&mut self) -> anvil_platform::time::Duration {
         core::mem::take(&mut self.blocked)
     }
 
@@ -568,7 +568,7 @@ impl Surface {
         // The slot's previous frame completed: what it (and the ones before it) may have used can go.
         d.drain(slot.serial);
         slot.uploads.trim(d);
-        slot.arena.as_mut().expect("the slot's arena").reset();
+        slot.arena.as_mut().unwrap().reset();
         #[cfg(feature = "gputime")]
         if self.timestamps_on && slot.query_pool == vk::QueryPool::NULL {
             let mut info = vk::QueryPoolCreateInfo::default();
@@ -708,7 +708,7 @@ impl Surface {
             slot: index,
             #[cfg(feature = "gputime")]
             ts: core::mem::take(&mut slot.ts),
-            arena: slot.arena.take().expect("the slot's arena"),
+            arena: slot.arena.take().unwrap(),
         })
     }
 
@@ -744,6 +744,8 @@ impl Surface {
             );
             encoder.batch.flush(&d.fns, cb);
         }
+        #[cfg(feature = "labels")]
+        encoder.end_label(false);
         // SAFETY: `cb` is recording, outside a pass.
         check(
             unsafe { (d.fns.end_command_buffer)(cb) },

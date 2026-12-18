@@ -5,7 +5,7 @@
 //! on the game thread: the audio thread hands finished voices back instead of freeing them), which bumps the
 //! slot's generation. A handle whose generation is stale (its voice is gone, or the sentinel [`VoiceId::NONE`])
 //! reads as finished and ignores every write, so a reused slot is never touched through an old handle.
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use anvil_platform::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 /// Voices alive at once (queued, mixing or waiting in the grave).
 const VOICES: usize = 2048;

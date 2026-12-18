@@ -1,0 +1,18 @@
+# Every crate depends on this one as `compiler_builtins` (anvil-core's module doc: "How crates get it").
+[package]
+name = "anvil-builtins"
+version.workspace = true
+edition.workspace = true
+description = "The engine's compiler_builtins: memcpy and friends, fmod, powi, __chkstk"
+license = "MIT"
+
+[lib]
+name = "compiler_builtins"
+doctest = false
+test = false
+
+[dependencies]
+core = { workspace = true }
+
+[lints]
+workspace = true

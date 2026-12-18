@@ -34,9 +34,9 @@
 //! cache's lock is taken alone.
 
 use crate::sync::Mutex;
+use crate::sync::atomic::{AtomicUsize, Ordering::*};
 use core::alloc::Layout;
 use core::ptr::null_mut;
-use core::sync::atomic::{AtomicUsize, Ordering::*};
 
 /// The largest small class; larger blocks are mapped on their own.
 const MAX_SMALL: usize = 64 * 1024;

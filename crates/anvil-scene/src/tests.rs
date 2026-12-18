@@ -16,6 +16,7 @@ use crate::visibility::{InheritedVisibility, Visibility};
 use anvil_appcore::{App, PostUpdate, TaskPoolPlugin};
 use anvil_ecs::prelude::*;
 use anvil_platform::math::Float;
+use anvil_platform::slice::SliceSort as _;
 use anvil_platform::vec::Vec;
 
 struct Rng(u64);
@@ -201,7 +202,7 @@ fn hierarchy_systems_match_a_flat_oracle_over_random_edits() {
                 .iter()
                 .map(|e| ents.iter().position(|x| x == e).unwrap())
                 .collect();
-            written.sort_unstable();
+            written.unstable_sort();
             let expected: Vec<usize> = (0..NODES).filter(|&i| below_moved[i]).collect();
             assert!(written == expected);
         }
@@ -669,10 +670,7 @@ fn dynamic_skin_bounds_pose_joint_boxes_by_world_times_inverse_bind() {
         (llo, lhi)
     };
     let check = |app: &App, joint_world: &[Mat4; 2], entity_world: Mat4| {
-        let aabb = *app
-            .world()
-            .get::<Aabb>(entity)
-            .expect("the entity has a box");
+        let aabb = *app.world().get::<Aabb>(entity).unwrap();
         let (lo, hi) = expected(joint_world, entity_world);
         assert!(
             Vec3::from(aabb.min()).abs_diff_eq(lo, 1e-3)

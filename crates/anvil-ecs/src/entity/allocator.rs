@@ -2,7 +2,7 @@
 
 use crate::inline_stack::InlineStack;
 use crate::nonmax::NonMaxU32;
-use anvil_base::{
+use anvil_platform::{
     prelude::{Box, Vec},
     sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering},
 };

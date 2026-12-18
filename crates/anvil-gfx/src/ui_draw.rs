@@ -8,7 +8,6 @@
 
 use anvil_platform::vec::Vec;
 
-use anvil_platform::collections::HashSet;
 use anvil_scene::assets::AssetId;
 use anvil_scene::image::Image;
 use anvil_scene::math::{Rect, Vec2, Vec4};
@@ -33,7 +32,7 @@ struct UiVertex {
     bottom: u32,
 }
 
-anvil_base::unsafe_pod!(UiVertex);
+anvil_platform::unsafe_pod!(UiVertex);
 
 /// The push constants of `ui.slang`: the physical viewport size (px) in `viewport.xy`, then the bindless
 /// texture and mask indices (re-pushed per batch) and the sampler.
@@ -47,7 +46,7 @@ pub(super) struct UiPush {
     pub(super) _pad: u32,
 }
 
-anvil_base::unsafe_pod!(UiPush);
+anvil_platform::unsafe_pod!(UiPush);
 
 /// One draw: a run of indices with one texture, mask, pipeline kind and scissor `[x, y, width, height]`. `mask` is
 /// 0 for the pipelines that do not read it.
@@ -175,9 +174,8 @@ pub struct UiFrame {
     viewport: [f32; 2],
     batches: Vec<UiBatch>,
     /// The images the batches sample that live in the state tracker (render targets), in first-use order: `draw`
-    /// moves them to the sampled layout in the pass's own barrier.
+    /// moves them to the sampled layout in the pass's own barrier. A handful at most, so a scan dedups them.
     tracked_reads: Vec<AssetId<Image>>,
-    tracked_seen: HashSet<AssetId<Image>>,
 }
 
 /// A texture's bindless view index, size in texels, and whether the state tracker owns it (a render target).
@@ -222,7 +220,7 @@ impl UiFrame {
         if self.batches.is_empty() {
             return;
         }
-        let bytes: &[u8] = anvil_base::pod::cast_slice(&self.stream);
+        let bytes: &[u8] = anvil_platform::pod::cast_slice(&self.stream);
         let slot = &mut self.slots[arena.slot()];
         if slot
             .buffer
@@ -237,7 +235,7 @@ impl UiFrame {
             slot.buffer = Some(dev.create_stream_buffer(size, "anvil_gfx_ui_stream"));
             slot.held = None;
         }
-        let buffer = slot.buffer.as_mut().expect("the slot's buffer");
+        let buffer = slot.buffer.as_mut().unwrap();
         if slot.held != Some(key) {
             buffer.bytes_mut()[..bytes.len()].copy_from_slice(bytes);
             slot.held = Some(key);
@@ -250,7 +248,6 @@ impl UiFrame {
     fn rebuild(&mut self, quads: &ExtractedUi, textures: &GpuTextures) {
         self.batches.clear();
         self.tracked_reads.clear();
-        self.tracked_seen.clear();
         let n = quads.draw.len();
         if n == 0 {
             return;
@@ -261,8 +258,8 @@ impl UiFrame {
         // name only written indices and those only written vertices.
         let mut stream = core::mem::take(&mut self.stream);
         stream.resize((self.vertex_bytes + index_bytes) / size_of::<u32>(), 0);
-        let (vertices, indices) =
-            anvil_base::pod::cast_slice_mut::<u32, u8>(&mut stream).split_at_mut(self.vertex_bytes);
+        let (vertices, indices) = anvil_platform::pod::cast_slice_mut::<u32, u8>(&mut stream)
+            .split_at_mut(self.vertex_bytes);
         self.build(quads, vertices, indices, |id| {
             textures
                 .get(id)
@@ -404,7 +401,7 @@ impl UiFrame {
     }
 
     fn track(&mut self, id: AssetId<Image>) {
-        if self.tracked_seen.insert(id) {
+        if !self.tracked_reads.contains(&id) {
             self.tracked_reads.push(id);
         }
     }
@@ -432,12 +429,9 @@ impl UiFrame {
                 }],
                 depth: None,
             },
-            self.tracked_reads.iter().map(|&id| {
-                textures
-                    .get(id)
-                    .expect("prepared UI texture is still cached")
-                    .texture
-            }),
+            self.tracked_reads
+                .iter()
+                .map(|&id| textures.get(id).unwrap().texture),
         );
         pass.set_vertex_buffer(0, vb);
         pass.set_index_buffer(ib, gpu::vk::IndexType::UINT32);

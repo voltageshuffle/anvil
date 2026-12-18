@@ -31,6 +31,7 @@
 //! per command buffer. A pass draws from `INDIRECT` buffers ([`RenderPass::draw_indexed_indirect`]). A depth texture
 //! a compute shader samples is moved by [`CommandEncoder::read_barrier`] like any sampled texture.
 
+use core::ffi::CStr;
 use core::ops::Range;
 
 use anvil_vk as vk;
@@ -61,6 +62,11 @@ pub struct CommandEncoder {
     pub(super) timestamps: u32,
     #[cfg(feature = "gputime")]
     timestamps_on: bool,
+    /// The open [`Self::section`] label and the open [`RenderPass::section`] label inside it.
+    #[cfg(feature = "labels")]
+    label: bool,
+    #[cfg(feature = "labels")]
+    pass_label: bool,
     pub(super) batch: Batch,
     pipeline: vk::Pipeline,
     compute_pipeline: vk::Pipeline,
@@ -91,6 +97,10 @@ impl CommandEncoder {
             timestamps: 0,
             #[cfg(feature = "gputime")]
             timestamps_on: false,
+            #[cfg(feature = "labels")]
+            label: false,
+            #[cfg(feature = "labels")]
+            pass_label: false,
             batch,
             secondaries: SecondaryPools::default(),
             pipeline: vk::Pipeline::NULL,
@@ -120,6 +130,41 @@ impl CommandEncoder {
 
     pub(super) fn cb(&self) -> vk::CommandBuffer {
         self.cb
+    }
+
+    /// Starts the frame section `name`, which runs until the next section or the frame's end: a GPU profiler shows
+    /// it as a label over its commands. Only with the `labels` feature (dev builds); otherwise nothing.
+    #[inline]
+    pub fn section(&mut self, _name: &'static CStr) {
+        #[cfg(feature = "labels")]
+        {
+            self.end_label(false);
+            self.label = self.begin_label(_name);
+        }
+    }
+
+    /// Opens a label; `false` when the instance has no `VK_EXT_debug_utils`.
+    #[cfg(feature = "labels")]
+    fn begin_label(&mut self, name: &CStr) -> bool {
+        let d = self.dev.0;
+        let (true, Some(begin)) = (d.names, d.fns.cmd_begin_debug_utils_label_ext) else {
+            return false;
+        };
+        let mut label = vk::DebugUtilsLabelEXT::default();
+        label.p_label_name = name.as_ptr();
+        // SAFETY: `cb` is recording; the label outlives the call.
+        unsafe { begin(self.cb, &label) };
+        true
+    }
+
+    /// Closes the open pass label (`pass`) or the section label, if any.
+    #[cfg(feature = "labels")]
+    pub(super) fn end_label(&mut self, pass: bool) {
+        let open = if pass { &mut self.pass_label } else { &mut self.label };
+        if core::mem::take(open) {
+            // SAFETY: `cb` is recording; the label was opened on it, and the function with it.
+            unsafe { (self.dev.0.fns.cmd_end_debug_utils_label_ext.unwrap())(self.cb) };
+        }
     }
 
     #[cfg(feature = "gputime")]
@@ -457,13 +502,13 @@ impl CommandEncoder {
     /// Writes `v` into the push constants at byte `offset` (a multiple of 4, `offset + size_of::<T>()` within
     /// [`super::PUSH_BYTES`]) for the compute pipeline that dispatches next; the range is the same one
     /// [`RenderPass::push`] writes.
-    pub fn push<T: anvil_base::pod::Pod>(&mut self, offset: u32, v: &T) {
+    pub fn push<T: anvil_platform::pod::Pod>(&mut self, offset: u32, v: &T) {
         push_bytes(
             &self.dev.0.fns,
             self.dev.0.bindless.layout,
             self.cb,
             offset,
-            anvil_base::pod::bytes_of(v),
+            anvil_platform::pod::bytes_of(v),
         );
     }
 
@@ -531,6 +576,18 @@ pub struct RenderPass<'a> {
 }
 
 impl RenderPass<'_> {
+    /// [`CommandEncoder::section`] inside the pass, nested in the section that began it; closed at the next one or
+    /// at the pass's end. Never in a [`Secondary`]'s pass.
+    #[inline]
+    pub fn section(&mut self, _name: &'static CStr) {
+        #[cfg(feature = "labels")]
+        {
+            debug_assert!(!self.secondary);
+            self.enc.end_label(true);
+            self.enc.pass_label = self.enc.begin_label(_name);
+        }
+    }
+
     /// [`CommandEncoder::write_timestamp`] between two draws of the pass. Never in a [`Secondary`]'s pass: its
     /// encoder has no query pool, so the index would never be written.
     #[cfg(feature = "gputime")]
@@ -543,6 +600,8 @@ impl RenderPass<'_> {
 impl Drop for RenderPass<'_> {
     fn drop(&mut self) {
         if !self.secondary {
+            #[cfg(feature = "labels")]
+            self.enc.end_label(true);
             // SAFETY: closes the pass begun by `begin_rendering`.
             unsafe { (self.enc.dev.0.fns.cmd_end_rendering)(self.enc.cb) };
         }
@@ -716,8 +775,8 @@ impl RenderPass<'_> {
         );
     }
 
-    pub fn push<T: anvil_base::pod::Pod>(&mut self, offset: u32, v: &T) {
-        self.push_constants(offset, anvil_base::pod::bytes_of(v));
+    pub fn push<T: anvil_platform::pod::Pod>(&mut self, offset: u32, v: &T) {
+        self.push_constants(offset, anvil_platform::pod::bytes_of(v));
     }
 
     pub fn set_vertex_buffer(&mut self, slot: u32, range: BufferRange) {

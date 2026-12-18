@@ -1,5 +1,5 @@
 //! [`String`]: UTF-8 text over [`Vec<u8>`](crate::vec::Vec), in place of `alloc`'s; 16 bytes. It also serves where
-//! `alloc` code used `Box<str>`. [`format!`](crate::format) builds one from pieces, [`ToString`] from any
+//! `alloc` code uses `Box<str>`. [`format!`](crate::format) builds one from pieces, [`ToString`] from any
 //! [`Fmt`](crate::fmt::Fmt) value, and [`StrExt`] holds the `str` methods that return owned text.
 //!
 //! Hashing a `String` hashes its `str`, so maps keyed by `String` look up by `&str`.
@@ -36,30 +36,36 @@ impl String {
 
     /// Text from bytes that must be UTF-8.
     pub fn from_utf8(v: Vec<u8>) -> Result<Self, FromUtf8Error> {
-        match str::from_utf8(&v) {
-            Ok(_) => Ok(Self { v }),
-            Err(error) => Err(FromUtf8Error { bytes: v, error }),
+        let valid_up_to = crate::utf8::valid_up_to(&v);
+        if valid_up_to == v.len() {
+            Ok(Self { v })
+        } else {
+            Err(FromUtf8Error {
+                bytes: v,
+                valid_up_to,
+            })
         }
     }
 
-    /// Text from bytes, invalid sequences replaced by U+FFFD; borrows when the bytes are valid.
+    /// Text from bytes, each maximal ill-formed subpart replaced by one U+FFFD; borrows when the bytes are valid.
     pub fn from_utf8_lossy(b: &[u8]) -> Cow<'_, str> {
-        let mut chunks = b.utf8_chunks();
-        let Some(first) = chunks.next() else {
-            return Cow::Borrowed("");
-        };
-        if first.invalid().is_empty() {
-            debug_assert!(first.valid().len() == b.len());
-            return Cow::Borrowed(first.valid());
+        let (valid, bad) = crate::utf8::chunk(b);
+        if bad == 0 {
+            // SAFETY: all of `b` is UTF-8.
+            return Cow::Borrowed(unsafe { crate::utf8::unchecked(b) });
         }
-        let mut s = Self::with_capacity(b.len());
-        s.push_str(first.valid());
-        s.push_str("\u{FFFD}");
-        for c in chunks {
-            s.push_str(c.valid());
-            if !c.invalid().is_empty() {
-                s.push_str("\u{FFFD}");
+        let mut s = Self::with_capacity(b.len() + 2);
+        let mut rest = b;
+        let (mut valid, mut bad) = (valid, bad);
+        loop {
+            // SAFETY: `chunk`'s prefix is UTF-8.
+            s.push_str(unsafe { crate::utf8::unchecked(&rest[..valid]) });
+            if bad == 0 {
+                break;
             }
+            s.push_str("\u{FFFD}");
+            rest = &rest[valid + bad..];
+            (valid, bad) = crate::utf8::chunk(rest);
         }
         Cow::Owned(s)
     }
@@ -110,13 +116,13 @@ impl String {
     #[inline]
     pub fn as_str(&self) -> &str {
         // SAFETY: always UTF-8.
-        unsafe { str::from_utf8_unchecked(&self.v) }
+        unsafe { crate::utf8::unchecked(&self.v) }
     }
 
     #[inline]
     pub fn as_mut_str(&mut self) -> &mut str {
         // SAFETY: always UTF-8; a `&mut str` keeps it so.
-        unsafe { str::from_utf8_unchecked_mut(&mut self.v) }
+        unsafe { crate::utf8::unchecked_mut(&mut self.v) }
     }
 
     #[inline]
@@ -180,7 +186,7 @@ impl String {
 
     /// Removes and returns the character at byte `i`.
     pub fn remove(&mut self, i: usize) -> char {
-        let c = self[i..].chars().next().expect("remove past the end");
+        let c = self[i..].chars().next().unwrap();
         self.v.drain(i..i + c.len_utf8());
         c
     }
@@ -194,7 +200,7 @@ impl String {
         unsafe {
             let p = self.v.as_mut_ptr();
             while r < len {
-                let c = str::from_utf8_unchecked(core::slice::from_raw_parts(p.add(r), len - r))
+                let c = crate::utf8::unchecked(core::slice::from_raw_parts(p.add(r), len - r))
                     .chars()
                     .next()
                     .unwrap_unchecked();
@@ -252,7 +258,7 @@ impl String {
     /// Leaks the buffer as `'static` text.
     pub fn leak(self) -> &'static mut str {
         // SAFETY: UTF-8.
-        unsafe { str::from_utf8_unchecked_mut(self.v.leak()) }
+        unsafe { crate::utf8::unchecked_mut(self.v.leak()) }
     }
 }
 
@@ -260,7 +266,7 @@ impl String {
 #[derive(Clone, PartialEq, Eq)]
 pub struct FromUtf8Error {
     bytes: Vec<u8>,
-    error: str::Utf8Error,
+    valid_up_to: usize,
 }
 
 impl FromUtf8Error {
@@ -271,7 +277,7 @@ impl FromUtf8Error {
 
 impl crate::fmt::Fmt for FromUtf8Error {
     fn fmt<S: crate::fmt::Sink + ?Sized>(&self, out: &mut S) {
-        self.error.fmt(out);
+        crate::fmt!(out, "invalid utf-8 sequence from index ", self.valid_up_to);
     }
 }
 
@@ -325,14 +331,6 @@ impl Hash for String {
     #[inline]
     fn hash<H: Hasher>(&self, h: &mut H) {
         self.as_str().hash(h);
-    }
-}
-
-impl str::FromStr for String {
-    type Err = core::convert::Infallible;
-    #[inline]
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Ok(Self::from(s))
     }
 }
 
@@ -570,23 +568,22 @@ impl CStrExt for core::ffi::CStr {
 }
 
 /// `&String` searches like the `&str` it holds (`text.contains(&name)`).
-// SAFETY: every method forwards to `&str`'s implementation, whose searcher upholds the contract.
-unsafe impl<'b> Pattern for &'b String {
-    type Searcher<'a> = <&'b str as Pattern>::Searcher<'a>;
-
-    #[inline]
-    fn into_searcher(self, haystack: &str) -> Self::Searcher<'_> {
-        self.as_str().into_searcher(haystack)
+impl Pattern for &String {
+    #[inline(always)]
+    fn find_in(&mut self, haystack: &str) -> Option<(usize, usize)> {
+        self.as_str().find_in(haystack)
     }
-
-    #[inline]
-    fn is_contained_in(self, haystack: &str) -> bool {
-        self.as_str().is_contained_in(haystack)
+    #[inline(always)]
+    fn rfind_in(&mut self, haystack: &str) -> Option<(usize, usize)> {
+        self.as_str().rfind_in(haystack)
     }
-
-    #[inline]
-    fn is_prefix_of(self, haystack: &str) -> bool {
-        self.as_str().is_prefix_of(haystack)
+    #[inline(always)]
+    fn prefix_len(&mut self, haystack: &str) -> Option<usize> {
+        self.as_str().prefix_len(haystack)
+    }
+    #[inline(always)]
+    fn suffix_len(&mut self, haystack: &str) -> Option<usize> {
+        self.as_str().suffix_len(haystack)
     }
 }
 
@@ -604,8 +601,10 @@ impl<T: crate::fmt::Fmt + ?Sized> ToString for T {
     }
 }
 
-/// The `str` methods that return owned text.
+/// The `str` methods that return owned text, and [`StrExt::parse_as`].
 pub trait StrExt {
+    /// The whole text as a `T` ([`crate::parse`]: fast floats; `parse::f64_exact` / `f32_exact` round exactly).
+    fn parse_as<T: crate::parse::Parse>(&self) -> Option<T>;
     fn to_lowercase(&self) -> String;
     fn to_uppercase(&self) -> String;
     fn to_ascii_lowercase(&self) -> String;
@@ -618,6 +617,11 @@ pub trait StrExt {
 }
 
 impl StrExt for str {
+    #[inline]
+    fn parse_as<T: crate::parse::Parse>(&self) -> Option<T> {
+        T::parse(self.as_bytes())
+    }
+
     fn to_lowercase(&self) -> String {
         let mut s = String::with_capacity(self.len());
         for c in self.chars() {

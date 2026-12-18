@@ -11,6 +11,7 @@
 //! handles inert). Spawning costs one allocation. There are no futures, wakers or executor: this is not the
 //! fork-join [`TaskPool`](crate::TaskPool) the ECS schedules run on.
 
+use anvil_platform::sync::atomic::{AtomicPtr, AtomicU32, AtomicUsize, Ordering};
 use anvil_platform::text;
 use anvil_platform::{boxed::Box, collections::Deque, vec::Vec};
 use anvil_platform::{
@@ -22,7 +23,6 @@ use core::{
     marker::PhantomData,
     mem::{ManuallyDrop, MaybeUninit},
     ptr,
-    sync::atomic::{AtomicPtr, AtomicU32, AtomicUsize, Ordering},
 };
 
 // A slot's state word is `generation << 3 | status`; the generation advances every time the slot is freed.
@@ -298,9 +298,7 @@ pub fn start_jobs(threads: usize) {
     }
     for i in 0..threads {
         let parker: &'static Parker = Box::leak(Box::new(Parker::new()));
-        thread::spawn(&text!("Job (", i, ")"), move || worker(parker))
-            .ok()
-            .expect("Failed to spawn thread.");
+        thread::spawn(&text!("Job (", i, ")"), move || worker(parker)).or_abort();
     }
 }
 

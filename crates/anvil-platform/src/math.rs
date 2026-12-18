@@ -74,19 +74,7 @@ mod approx;
 mod double;
 mod fast;
 
-/// `fmod` / `fmodf`, which the compiler calls for a float `%`. Windows links no C runtime and its
-/// `compiler_builtins` lacks them (Linux takes `compiler_builtins`' own): the exact kernels below.
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-pub extern "C" fn fmod(x: f64, y: f64) -> f64 {
-    fast::fmod_f64(x, y)
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-pub extern "C" fn fmodf(x: f32, y: f32) -> f32 {
-    fast::fmod_f32(x, y)
-}
+use core::num::fmod::{fmod_f32, fmod_f64};
 
 /// The std-only methods of `f32` and `f64`, with std's names and signatures.
 pub trait Float: Copy {
@@ -170,13 +158,7 @@ macro_rules! shared_fns {
 }
 
 impl Float for f32 {
-    shared_fns!(
-        f32,
-        fast::trunc_f32,
-        fast::fmod_f32,
-        fast::fma_f32,
-        4_194_304.0
-    );
+    shared_fns!(f32, fast::trunc_f32, fmod_f32, fast::fma_f32, 4_194_304.0);
     #[inline]
     fn sqrt(self) -> Self {
         fast::sqrt_f32(self)
@@ -356,7 +338,7 @@ impl Float for f64 {
     shared_fns!(
         f64,
         fast::trunc_f64,
-        fast::fmod_f64,
+        fmod_f64,
         fast::fma_f64,
         2_251_799_813_685_248.0
     );

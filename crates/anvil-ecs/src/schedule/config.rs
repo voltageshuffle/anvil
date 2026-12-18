@@ -1,4 +1,4 @@
-use anvil_base::all_tuples;
+use anvil_platform::all_tuples;
 use anvil_platform::{vec, vec::Vec};
 
 use crate::{

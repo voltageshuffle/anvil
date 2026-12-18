@@ -6,8 +6,8 @@
 //! when it no longer wants the file; that succeeds only once every reader is gone, so a voice or decode job
 //! never reads freed memory, and a `false` just means "ask again later". [`Reader`]s are made only by the owner's
 //! thread (the playing voice is built there), so a free cannot race a new reader.
+use anvil_platform::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use anvil_platform::vec::Vec;
-use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 /// Files the bank holds at once.
 pub const SOUNDS: usize = 1 << 15;

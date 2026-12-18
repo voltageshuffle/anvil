@@ -3,7 +3,7 @@
 //! Data, plus [`ShaderBufferFrame`]: the frame's device addresses of the assets the shaders read (particles,
 //! weather ribbons, ripples), each pushed into the frame arena once per frame.
 
-use anvil_base::collections::AlignedVec;
+use anvil_platform::collections::AlignedVec;
 use anvil_platform::vec::Vec;
 use anvil_scene::assets::{AssetId, AssetTable, Assets};
 
@@ -42,7 +42,7 @@ impl Default for ShaderBufferData {
 }
 
 impl ShaderBuffer {
-    pub fn new<T: anvil_base::pod::Pod>(data: Vec<T>) -> Self {
+    pub fn new<T: anvil_platform::pod::Pod>(data: Vec<T>) -> Self {
         let data = AlignedVec::from(data);
         let buffer_size = data.len() as u64;
         ShaderBuffer {
@@ -56,18 +56,18 @@ impl ShaderBuffer {
         }
     }
 
-    /// Extends the data with a slice of [`anvil_base::pod::Pod`], initializing it with alignment `align_of::<T>()` if
+    /// Extends the data with a slice of [`anvil_platform::pod::Pod`], initializing it with alignment `align_of::<T>()` if
     /// uninitialized; `buffer_size` becomes the data length.
     pub fn extend_from_slice<T>(&mut self, values: &[T])
     where
-        T: anvil_base::pod::Pod,
+        T: anvil_platform::pod::Pod,
     {
         let data = core::mem::take(&mut self.data);
         let mut data = match data {
             ShaderBufferData::Uninitialized(_) => AlignedVec::new(align_of::<T>()),
             ShaderBufferData::Initialized { data, .. } => data,
         };
-        data.extend_from_slice(anvil_base::pod::cast_slice(values));
+        data.extend_from_slice(anvil_platform::pod::cast_slice(values));
         let buffer_size = data.len() as u64;
         self.data = ShaderBufferData::Initialized { data, buffer_size };
     }
@@ -76,7 +76,7 @@ impl ShaderBuffer {
     /// or returns `None` if it's [`ShaderBufferData::Uninitialized`].
     ///
     /// `T` must be no more aligned than the `AlignedVec` and its size a multiple of `size_of::<T>()` (`debug_assert!`ed).
-    pub fn cast_slice<T: anvil_base::pod::Pod>(&self) -> Option<&[T]> {
+    pub fn cast_slice<T: anvil_platform::pod::Pod>(&self) -> Option<&[T]> {
         match &self.data {
             ShaderBufferData::Uninitialized(_) => None,
             ShaderBufferData::Initialized { data, .. } => Some(data.cast_slice()),
